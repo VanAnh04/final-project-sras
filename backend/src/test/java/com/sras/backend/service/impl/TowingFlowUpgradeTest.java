@@ -11,6 +11,7 @@ import com.sras.backend.repository.*;
 import com.sras.backend.service.NotificationService;
 import com.sras.backend.service.RescuePricingConfigService;
 import com.sras.backend.service.RoutingService;
+import com.sras.backend.service.InventoryService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -74,6 +75,8 @@ class TowingFlowUpgradeTest {
     private LocationTrackRepository locationTrackRepository;
     @Mock
     private RescueNotifier rescueNotifier;
+    @Mock
+    private InventoryService inventoryService;
 
     @InjectMocks
     private RescueRequestServiceImpl service;

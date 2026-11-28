@@ -78,6 +78,12 @@ public interface InventoryService {
 
     /**
      * Tự động Giải phóng tạm giữ (nếu đang RESERVED) hoặc Hoàn nhập kho (nếu đã DEDUCTED)
+     * cho danh sách phụ tùng cụ thể (khi khách từ chối phụ tùng phát sinh, hoặc thợ xóa món nhầm).
+     */
+    void releaseOrReturnStockForItems(RescueRequest req, List<RescueRequestItem> items, User actor, String reason);
+
+    /**
+     * Tự động Giải phóng tạm giữ (nếu đang RESERVED) hoặc Hoàn nhập kho (nếu đã DEDUCTED)
      * khi Khách từ chối báo giá, Thợ gửi lại báo giá mới, hoặc Đơn bị hủy.
      */
     void releaseOrReturnStockForOrder(RescueRequest req, User actor, String reason);

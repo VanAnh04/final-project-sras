@@ -1202,11 +1202,8 @@ public class InventoryServiceImpl implements InventoryService {
 
     @Override
     @Transactional
-    public void releaseOrReturnStockForOrder(RescueRequest req, User actor, String reason) {
-        if (req == null || req.getGarage() == null) return;
-
-        List<RescueRequestItem> items = rescueRequestItemRepository.findByRequestOrderByIdAsc(req);
-        if (items == null || items.isEmpty()) return;
+    public void releaseOrReturnStockForItems(RescueRequest req, List<RescueRequestItem> items, User actor, String reason) {
+        if (req == null || req.getGarage() == null || items == null || items.isEmpty()) return;
 
         for (RescueRequestItem qItem : items) {
             QuoteItemInventoryStatus st = qItem.getInventoryStatus();
@@ -1255,6 +1252,14 @@ public class InventoryServiceImpl implements InventoryService {
             qItem.setInventoryStatus(QuoteItemInventoryStatus.RELEASED);
             rescueRequestItemRepository.save(qItem);
         }
+    }
+
+    @Override
+    @Transactional
+    public void releaseOrReturnStockForOrder(RescueRequest req, User actor, String reason) {
+        if (req == null || req.getGarage() == null) return;
+        List<RescueRequestItem> items = rescueRequestItemRepository.findByRequestOrderByIdAsc(req);
+        releaseOrReturnStockForItems(req, items, actor, reason);
     }
 
     // ────────────────────────── HELPERS ──────────────────────────

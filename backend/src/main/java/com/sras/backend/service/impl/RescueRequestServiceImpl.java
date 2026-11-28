@@ -981,6 +981,14 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         req.setCancelledBy(CancelledBy.GARAGE);
         req.setCancelledAt(now);
         req.setCancelReason("Khách bom đơn: " + reportReq.getReason().trim());
+
+        if (inventoryService != null) {
+            try {
+                inventoryService.releaseOrReturnStockForOrder(req, actor, "Kỹ thuật viên báo khách bom đơn");
+            } catch (Exception e) {
+                log.warn("Lỗi nhả kho khi báo khách bom đơn #{}: {}", req.getId(), e.getMessage());
+            }
+        }
         req.setBomReportedAt(now);
         req.setBomWaitingMinutes(waitingMinutes);
         req.setBomReason(reportReq.getReason().trim());
@@ -1873,11 +1881,19 @@ public class RescueRequestServiceImpl implements RescueRequestService {
 
         List<RescueRequestItem> oldItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req);
         if (oldItems != null && !oldItems.isEmpty()) {
+            if (inventoryService != null) {
+                try {
+                    inventoryService.releaseOrReturnStockForOrder(req, actor, "Gửi lại báo giá mới");
+                } catch (Exception e) {
+                    log.warn("Lỗi nhả kho khi gửi lại báo giá đơn #{}: {}", req.getId(), e.getMessage());
+                }
+            }
             rescueRequestItemRepository.deleteAll(oldItems);
         }
 
         Object itemsObj = body != null ? body.get("repairItems") : null;
         long repairSum = 0L;
+        List<RescueRequestItem> savedQuoteItems = new ArrayList<>();
         if (itemsObj instanceof List<?> list) {
             for (Object o : list) {
                 if (o instanceof Map<?, ?> itemMap) {
@@ -1901,10 +1917,19 @@ public class RescueRequestServiceImpl implements RescueRequestService {
                         if (serviceIdNum != null) {
                             serviceRepository.findById(serviceIdNum.longValue()).ifPresent(item::setService);
                         }
-                        rescueRequestItemRepository.save(item);
+                        savedQuoteItems.add(rescueRequestItemRepository.save(item));
                         repairSum += itemTotal;
                     }
                 }
+            }
+        }
+
+        // Tạm giữ tồn kho (RESERVED) cho các phụ tùng trong báo giá
+        if (!savedQuoteItems.isEmpty() && req.getGarage() != null && inventoryService != null) {
+            try {
+                inventoryService.reserveStockForQuoteItems(req.getGarage(), req, savedQuoteItems, actor);
+            } catch (Exception e) {
+                log.warn("Lỗi tạm giữ tồn kho cho báo giá đơn #{}: {}", req.getId(), e.getMessage());
             }
         }
 
@@ -2128,6 +2153,15 @@ public class RescueRequestServiceImpl implements RescueRequestService {
                     "RESCUE_REQUEST",
                     req.getId());
         }
+
+        if (req.getGarage() != null && inventoryService != null) {
+            try {
+                inventoryService.deductStockImmediatelyForApprovedItem(req, item, actor);
+            } catch (Exception e) {
+                log.warn("Lỗi giữ chỗ tồn kho khi thêm phụ tùng #{}: {}", item.getId(), e.getMessage());
+            }
+        }
+
         return toResponse(req);
     }
 
@@ -2149,6 +2183,14 @@ public class RescueRequestServiceImpl implements RescueRequestService {
             req.setServiceFee(Math.max(0L, curServiceFee - item.getAmount()));
             recalcTotalAmount(req);
             rescueRequestRepository.save(req);
+        }
+
+        if (inventoryService != null) {
+            try {
+                inventoryService.releaseOrReturnStockForItems(req, List.of(item), actor, "Thợ xóa hạng mục phát sinh do thêm nhầm");
+            } catch (Exception e) {
+                log.warn("Lỗi nhả kho khi xóa hạng mục #{}: {}", itemId, e.getMessage());
+            }
         }
 
         rescueRequestItemRepository.delete(item);
@@ -2232,6 +2274,14 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         item.setApprovedBy("CUSTOMER");
         item.setRespondedAt(OffsetDateTime.now());
         rescueRequestItemRepository.save(item);
+
+        if (inventoryService != null) {
+            try {
+                inventoryService.releaseOrReturnStockForItems(req, List.of(item), customer, "Khách hàng từ chối hạng mục phát sinh");
+            } catch (Exception e) {
+                log.warn("Lỗi nhả kho khi khách từ chối hạng mục #{}: {}", itemId, e.getMessage());
+            }
+        }
 
         User staffUser = (req.getStaff() != null && req.getStaff().getUser() != null) ? req.getStaff().getUser()
                 : (req.getGarage() != null ? req.getGarage().getOwner() : null);
@@ -2436,6 +2486,14 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         }
         rescueRequestItemRepository.saveAll(pendingItems);
 
+        if (inventoryService != null) {
+            try {
+                inventoryService.releaseOrReturnStockForItems(req, pendingItems, customer, "Khách hàng từ chối toàn bộ hạng mục phát sinh");
+            } catch (Exception e) {
+                log.warn("Lỗi nhả kho khi khách từ chối toàn bộ phát sinh đơn #{}: {}", requestId, e.getMessage());
+            }
+        }
+
         User staffUser = (req.getStaff() != null && req.getStaff().getUser() != null) ? req.getStaff().getUser()
                 : (req.getGarage() != null ? req.getGarage().getOwner() : null);
         if (staffUser != null) {
@@ -2531,6 +2589,14 @@ public class RescueRequestServiceImpl implements RescueRequestService {
             it.setRespondedAt(now);
         }
         rescueRequestItemRepository.saveAll(pendingItems);
+
+        if (inventoryService != null) {
+            try {
+                inventoryService.releaseOrReturnStockForItems(req, pendingItems, staff, "Gara hủy bỏ toàn bộ phát sinh");
+            } catch (Exception e) {
+                log.warn("Lỗi nhả kho khi gara hủy phát sinh đơn #{}: {}", requestId, e.getMessage());
+            }
+        }
 
         recordHistory(req, req.getStatus(), req.getStatus(), staff,
                 staff.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER,
