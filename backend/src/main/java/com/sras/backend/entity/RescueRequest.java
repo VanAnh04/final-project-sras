@@ -218,6 +218,10 @@ public class RescueRequest extends BaseEntity {
     @Column(name = "completed_at")
     private OffsetDateTime completedAt;
 
+    /** Thời gian dự kiến hoàn thành sửa chữa (hẹn giờ bàn giao xe). */
+    @Column(name = "estimated_completion_at")
+    private OffsetDateTime estimatedCompletionAt;
+
     @Column(name = "paid_at")
     private OffsetDateTime paidAt;
 

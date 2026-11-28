@@ -1355,6 +1355,20 @@ public class RescueRequestServiceImpl implements RescueRequestService {
             throw new BadRequestException("Không thể chuyển từ " + from + " sang " + target);
         }
 
+        // Chặn hoàn thành nếu còn hạng mục phát sinh PENDING chưa được giải quyết
+        if (target == RescueStatus.COMPLETED) {
+            List<RescueRequestItem> allItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req);
+            if (allItems != null && !allItems.isEmpty()) {
+                long pendingCount = allItems.stream()
+                        .filter(it -> it.getStatus() == ItemStatus.PENDING)
+                        .count();
+                if (pendingCount > 0) {
+                    throw new BadRequestException("Không thể hoàn thành đơn: Còn " + pendingCount
+                            + " hạng mục phát sinh chưa được xử lý (chưa duyệt hoặc chưa hủy). Vui lòng xử lý trước khi hoàn thành.");
+                }
+            }
+        }
+
         OffsetDateTime now = OffsetDateTime.now();
         req.setStatus(target);
         // Hết giai đoạn chia sẻ thì không giữ lại vị trí của khách.
@@ -1368,8 +1382,9 @@ public class RescueRequestServiceImpl implements RescueRequestService {
                 List<RescueRequestItem> pendingItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req);
                 if (pendingItems != null && !pendingItems.isEmpty()) {
                     for (RescueRequestItem it : pendingItems) {
-                        if (it.getStatus() == ItemStatus.PENDING) {
+                        if (it.getStatus() == ItemStatus.PENDING && it.getPhase() != ItemPhase.AT_GARAGE) {
                             it.setStatus(ItemStatus.APPROVED);
+                            it.setApprovedBy("CUSTOMER");
                         }
                     }
                     rescueRequestItemRepository.saveAll(pendingItems);
@@ -1641,16 +1656,23 @@ public class RescueRequestServiceImpl implements RescueRequestService {
     public RescueRequestResponse confirmCashPaid(User actor, Long requestId) {
         RescueRequest req = requireRequest(requestId);
         assertGarageSideAccess(actor, req);
-        if (req.getPaymentMethod() != null && req.getPaymentMethod() != RequestPaymentMethod.CASH) {
-            throw new BadRequestException("Đơn này không thanh toán bằng tiền mặt (" + req.getPaymentMethod() + ")");
-        }
         if (req.getStatus() == RescueStatus.CANCELLED || req.getStatus() == RescueStatus.DECLINED
                 || req.getStatus() == RescueStatus.PAID) {
-            throw new BadRequestException("Đơn không ở trạng thái chờ thanh toán tiền mặt");
+            throw new BadRequestException("Đơn không ở trạng thái chờ thanh toán");
         }
-        if (!Boolean.TRUE.equals(req.getCashConfirmedByCustomer())) {
-            throw new BadRequestException(
-                    "Khách hàng chưa bấm xác nhận thanh toán tiền mặt trên ứng dụng. Vui lòng nhắc khách xác nhận trước.");
+
+        // Thợ chủ động xác nhận đã thu đủ tiền mặt trực tiếp từ khách hàng (khách không cần thao tác trên máy của họ)
+        req.setPaymentMethod(RequestPaymentMethod.CASH);
+        req.setCashConfirmedByCustomer(true);
+        boolean isStaff = actor.getRole() == UserRole.GARAGE_STAFF;
+        if (isStaff) {
+            // Thợ thu tiền mặt từ khách nhưng CHƯA nộp về cho chủ gara
+            req.setCashSettled(false);
+            req.setCashSettledAt(null);
+        } else {
+            // Chủ gara trực tiếp xác nhận thu tiền mặt
+            req.setCashSettled(true);
+            req.setCashSettledAt(OffsetDateTime.now());
         }
 
         // 1. TÍNH TOÁN CHIẾT KHẤU HỆ THỐNG & ĐỐI SOÁT TIỀN MẶT
@@ -1761,10 +1783,11 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         req.setPaidAt(OffsetDateTime.now());
         rescueRequestRepository.save(req);
 
-        ActorType actorType = actor.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF
-                : ActorType.GARAGE_OWNER;
-        recordHistory(req, from, RescueStatus.PAID, actor, actorType,
-                "Xác nhận đã nhận tiền mặt và hoàn tất đối soát ví");
+        ActorType actorType = isStaff ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER;
+        String historyDesc = isStaff
+                ? "Nhân viên xác nhận đã thu đủ tiền mặt từ khách hàng (đang giữ tiền, chưa nộp cho chủ gara)"
+                : "Chủ gara xác nhận đã nhận đủ tiền mặt";
+        recordHistory(req, from, RescueStatus.PAID, actor, actorType, historyDesc);
         rescueNotifier.cashConfirmed(req, actor);
         return toResponse(req);
     }
@@ -1987,16 +2010,140 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         item.setUnitPriceSnapshot(unitPrice);
         item.setQuantity(qty);
         item.setAmount(amount);
-        item.setPhase(req.getStatus() == RescueStatus.TOW_TO_GARAGE ? ItemPhase.AT_GARAGE : ItemPhase.ONSITE);
-        item.setStatus(ItemStatus.APPROVED);
+
+        boolean isAtGarage = req.getStatus() == RescueStatus.TOW_TO_GARAGE || req.getStatus() == RescueStatus.TOWING;
+        item.setPhase(isAtGarage ? ItemPhase.AT_GARAGE : ItemPhase.ONSITE);
         item.setCreatedByUser(actor);
         if (reqDto.getServiceId() != null) {
             serviceRepository.findById(reqDto.getServiceId()).ifPresent(item::setService);
         }
+
+        boolean needsApproval = false;
+        long totalGarageAmount = 0L;
+
+        if (isAtGarage) {
+            // Lấy tất cả các hạng mục phát sinh tại xưởng đã có từ trước
+            List<RescueRequestItem> existingGarageItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req)
+                    .stream()
+                    .filter(it -> it.getPhase() == ItemPhase.AT_GARAGE)
+                    .toList();
+            totalGarageAmount = existingGarageItems.stream().mapToLong(RescueRequestItem::getAmount).sum() + amount;
+            needsApproval = totalGarageAmount >= 500_000L || Boolean.TRUE.equals(reqDto.getRequiresApproval());
+
+            item.setStatus(needsApproval ? ItemStatus.PENDING : ItemStatus.APPROVED);
+            rescueRequestItemRepository.save(item);
+
+            if (needsApproval) {
+                // Nếu tổng chạm ngưỡng >= 500.000đ, tất cả các hạng mục tại xưởng chưa được khách chốt duyệt trước đó sẽ chuyển sang PENDING để duyệt trọn gói
+                long feeToDeduct = 0L;
+                for (RescueRequestItem prevItem : existingGarageItems) {
+                    if (prevItem.getStatus() == ItemStatus.APPROVED
+                            && !"CUSTOMER".equals(prevItem.getApprovedBy())
+                            && !"STAFF_VERIFIED".equals(prevItem.getApprovedBy())) {
+                        prevItem.setStatus(ItemStatus.PENDING);
+                        feeToDeduct += prevItem.getAmount();
+                    }
+                }
+                if (feeToDeduct > 0) {
+                    rescueRequestItemRepository.saveAll(existingGarageItems);
+                    long curFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
+                    req.setServiceFee(Math.max(0L, curFee - feeToDeduct));
+                    recalcTotalAmount(req);
+                    rescueRequestRepository.save(req);
+                }
+            } else {
+                long oldServiceFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
+                req.setServiceFee(oldServiceFee + amount);
+                recalcTotalAmount(req);
+                rescueRequestRepository.save(req);
+            }
+        } else {
+            // Sửa chữa tại chỗ (ONSITE)
+            needsApproval = Boolean.TRUE.equals(reqDto.getRequiresApproval()) || amount >= 500_000L;
+            item.setStatus(needsApproval ? ItemStatus.PENDING : ItemStatus.APPROVED);
+            rescueRequestItemRepository.save(item);
+
+            if (!needsApproval) {
+                long oldServiceFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
+                req.setServiceFee(oldServiceFee + amount);
+                recalcTotalAmount(req);
+                rescueRequestRepository.save(req);
+            }
+        }
+
+        if (req.getCustomer() != null) {
+            String title = needsApproval ? "Xác nhận phát sinh sửa chữa tại garage" : "Bổ sung hạng mục sửa chữa";
+            String content = (isAtGarage && needsApproval)
+                    ? "Tổng chi phí phát sinh sửa chữa tại garage là " + String.format("%,dđ", totalGarageAmount)
+                            + " (≥ 500.000đ). Vui lòng vào app xác nhận trọn gói để thợ tiến hành thực hiện."
+                    : (needsApproval
+                            ? "Garage đề xuất thay mới: " + reqDto.getName().trim() + " (" + String.format("%,dđ", amount)
+                                    + "). Vui lòng vào app xác nhận để thợ tiến hành lắp đặt."
+                            : "Thợ đã bổ sung thêm: " + reqDto.getName().trim() + " (" + String.format("%,dđ", amount)
+                                    + ") vào đơn sửa chữa của bạn.");
+            notificationService.createNotification(
+                    req.getCustomer(),
+                    NotificationType.SYSTEM_WARNING,
+                    title,
+                    content,
+                    "RESCUE_REQUEST",
+                    req.getId());
+        }
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse deleteRepairItem(User actor, Long requestId, Long itemId) {
+        RescueRequest req = requireRequest(requestId);
+        assertGarageSideAccess(actor, req);
+
+        RescueRequestItem item = rescueRequestItemRepository.findById(itemId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy phụ tùng phát sinh"));
+        if (!item.getRequest().getId().equals(req.getId())) {
+            throw new BadRequestException("Phụ tùng không thuộc đơn cứu hộ này");
+        }
+
+        // Nếu hạng mục đã được cộng vào chi phí (APPROVED), khấu trừ lại khỏi service_fee
+        if (item.getStatus() == ItemStatus.APPROVED) {
+            long curServiceFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
+            req.setServiceFee(Math.max(0L, curServiceFee - item.getAmount()));
+            recalcTotalAmount(req);
+            rescueRequestRepository.save(req);
+        }
+
+        rescueRequestItemRepository.delete(item);
+
+        recordHistory(req, req.getStatus(), req.getStatus(), actor,
+                actor.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER,
+                "Đã xóa hạng mục phát sinh do thêm nhầm: " + item.getNameSnapshot());
+
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse approveRepairItem(User customer, Long requestId, Long itemId) {
+        RescueRequest req = requireRequest(requestId);
+        if (req.getCustomer() == null || !req.getCustomer().getId().equals(customer.getId())) {
+            throw new UnauthorizedException("Bạn không có quyền thực hiện đơn này");
+        }
+        RescueRequestItem item = rescueRequestItemRepository.findById(itemId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy phụ tùng phát sinh"));
+        if (!item.getRequest().getId().equals(req.getId())) {
+            throw new BadRequestException("Phụ tùng không thuộc đơn cứu hộ này");
+        }
+        if (item.getStatus() != ItemStatus.PENDING) {
+            throw new BadRequestException("Hạng mục này đã được phản hồi trước đó (" + item.getStatus() + ")");
+        }
+
+        item.setStatus(ItemStatus.APPROVED);
+        item.setApprovedBy("CUSTOMER");
+        item.setRespondedAt(OffsetDateTime.now());
         rescueRequestItemRepository.save(item);
 
         long oldServiceFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
-        long newServiceFee = oldServiceFee + amount;
+        long newServiceFee = oldServiceFee + item.getAmount();
         req.setServiceFee(newServiceFee);
 
         long rescueFee = req.getRescueFee() != null ? req.getRescueFee() : 0L;
@@ -2008,17 +2155,360 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         }
         rescueRequestRepository.save(req);
 
+        // Gửi thông báo cho thợ / gara
+        User staffUser = (req.getStaff() != null && req.getStaff().getUser() != null) ? req.getStaff().getUser()
+                : (req.getGarage() != null ? req.getGarage().getOwner() : null);
+        if (staffUser != null) {
+            notificationService.createNotification(
+                    staffUser,
+                    NotificationType.QUOTE_RESPONDED,
+                    "Khách đã duyệt phụ tùng",
+                    "Khách hàng đã đồng ý thay: " + item.getNameSnapshot() + " (" + String.format("%,dđ", item.getAmount()) + "). Bạn có thể tiến hành lắp đặt.",
+                    "RESCUE_REQUEST",
+                    req.getId());
+        }
+        recordHistory(req, req.getStatus(), req.getStatus(), customer, ActorType.CUSTOMER,
+                "Khách hàng đồng ý thay thế phụ tùng phát sinh: " + item.getNameSnapshot() + " (" + String.format("%,dđ", item.getAmount()) + ")");
+
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse rejectRepairItem(User customer, Long requestId, Long itemId) {
+        RescueRequest req = requireRequest(requestId);
+        if (req.getCustomer() == null || !req.getCustomer().getId().equals(customer.getId())) {
+            throw new UnauthorizedException("Bạn không có quyền thực hiện đơn này");
+        }
+        RescueRequestItem item = rescueRequestItemRepository.findById(itemId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy phụ tùng phát sinh"));
+        if (!item.getRequest().getId().equals(req.getId())) {
+            throw new BadRequestException("Phụ tùng không thuộc đơn cứu hộ này");
+        }
+        if (item.getStatus() != ItemStatus.PENDING) {
+            throw new BadRequestException("Hạng mục này đã được phản hồi trước đó (" + item.getStatus() + ")");
+        }
+
+        item.setStatus(ItemStatus.REJECTED);
+        item.setApprovedBy("CUSTOMER");
+        item.setRespondedAt(OffsetDateTime.now());
+        rescueRequestItemRepository.save(item);
+
+        User staffUser = (req.getStaff() != null && req.getStaff().getUser() != null) ? req.getStaff().getUser()
+                : (req.getGarage() != null ? req.getGarage().getOwner() : null);
+        if (staffUser != null) {
+            notificationService.createNotification(
+                    staffUser,
+                    NotificationType.SYSTEM_WARNING,
+                    "Khách từ chối phụ tùng",
+                    "Khách hàng KHÔNG đồng ý thay: " + item.getNameSnapshot() + ". Vui lòng giữ nguyên linh kiện cũ.",
+                    "RESCUE_REQUEST",
+                    req.getId());
+        }
+        recordHistory(req, req.getStatus(), req.getStatus(), customer, ActorType.CUSTOMER,
+                "Khách hàng từ chối thay thế phụ tùng phát sinh: " + item.getNameSnapshot());
+
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse staffConfirmRepairItem(User staff, Long requestId, Long itemId,
+            com.sras.backend.dto.request.StaffConfirmItemRequest reqDto) {
+        RescueRequest req = requireRequest(requestId);
+        assertGarageSideAccess(staff, req);
+
+        RescueRequestItem item = rescueRequestItemRepository.findById(itemId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy phụ tùng phát sinh"));
+        if (!item.getRequest().getId().equals(req.getId())) {
+            throw new BadRequestException("Phụ tùng không thuộc đơn cứu hộ này");
+        }
+        if (item.getStatus() != ItemStatus.PENDING) {
+            throw new BadRequestException("Hạng mục này đã được xử lý trước đó (" + item.getStatus() + ")");
+        }
+
+        item.setStatus(ItemStatus.APPROVED);
+        item.setApprovedBy("STAFF_VERIFIED");
+        if (reqDto != null) {
+            item.setApprovalNote(reqDto.getNote());
+            item.setEvidencePhotoUrl(reqDto.getEvidencePhotoUrl());
+        }
+        item.setRespondedAt(OffsetDateTime.now());
+        rescueRequestItemRepository.save(item);
+
+        long oldServiceFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
+        long newServiceFee = oldServiceFee + item.getAmount();
+        req.setServiceFee(newServiceFee);
+
+        long rescueFee = req.getRescueFee() != null ? req.getRescueFee() : 0L;
+        long towingFee = req.getTowingFee() != null ? req.getTowingFee() : 0L;
+        long total = rescueFee + towingFee + newServiceFee;
+        req.setTotalAmount(total);
+        if (req.getCommissionRate() != null) {
+            req.setCommissionAmount(Math.round(total * req.getCommissionRate().doubleValue()));
+        }
+        rescueRequestRepository.save(req);
+
+        // Gửi thông báo cho khách hàng
         if (req.getCustomer() != null) {
             notificationService.createNotification(
                     req.getCustomer(),
+                    NotificationType.QUOTE_RESPONDED,
+                    "Gara đã xác nhận phụ tùng phát sinh",
+                    "Gara đã xác nhận thay thế: " + item.getNameSnapshot() + " (" + String.format("%,dđ", item.getAmount()) + ") theo thỏa thuận trực tiếp.",
+                    "RESCUE_REQUEST",
+                    req.getId());
+        }
+        recordHistory(req, req.getStatus(), req.getStatus(), staff,
+                staff.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER,
+                "Thợ xác nhận thay thế phụ tùng theo thỏa thuận trực tiếp: " + item.getNameSnapshot() + " (" + String.format("%,dđ", item.getAmount()) + ")");
+
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse staffRejectRepairItem(User staff, Long requestId, Long itemId,
+            com.sras.backend.dto.request.StaffConfirmItemRequest reqDto) {
+        RescueRequest req = requireRequest(requestId);
+        assertGarageSideAccess(staff, req);
+
+        RescueRequestItem item = rescueRequestItemRepository.findById(itemId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy phụ tùng phát sinh"));
+        if (!item.getRequest().getId().equals(req.getId())) {
+            throw new BadRequestException("Phụ tùng không thuộc đơn cứu hộ này");
+        }
+        if (item.getStatus() != ItemStatus.PENDING) {
+            throw new BadRequestException("Hạng mục này đã được xử lý trước đó (" + item.getStatus() + ")");
+        }
+
+        item.setStatus(ItemStatus.REJECTED);
+        item.setApprovedBy("STAFF_REJECTED");
+        item.setApprovalNote(reqDto != null && reqDto.getNote() != null ? reqDto.getNote() : "Không thực hiện / khách từ chối thay thế");
+        item.setRespondedAt(OffsetDateTime.now());
+        rescueRequestItemRepository.save(item);
+
+        recordHistory(req, req.getStatus(), req.getStatus(), staff,
+                staff.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER,
+                "Hủy bỏ hạng mục phát sinh không thực hiện: " + item.getNameSnapshot());
+
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse updateEstimatedCompletion(User actor, Long requestId,
+            com.sras.backend.dto.request.UpdateEstimatedCompletionRequest reqDto) {
+        RescueRequest req = requireRequest(requestId);
+        assertGarageSideAccess(actor, req);
+
+        req.setEstimatedCompletionAt(reqDto.getEstimatedCompletionAt());
+        rescueRequestRepository.save(req);
+
+        String timeStr = reqDto.getEstimatedCompletionAt() != null
+                ? reqDto.getEstimatedCompletionAt().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy"))
+                : "chưa xác định";
+        String note = "Garage cập nhật thời gian dự kiến hoàn thành: " + timeStr;
+        recordHistory(req, req.getStatus(), req.getStatus(), actor,
+                actor.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER, note);
+
+        if (req.getCustomer() != null && reqDto.getEstimatedCompletionAt() != null) {
+            notificationService.createNotification(
+                    req.getCustomer(),
                     NotificationType.SYSTEM_WARNING,
-                    "Phát sinh sửa chữa tại garage",
-                    "Thợ đã bổ sung thêm: " + reqDto.getName().trim() + " (" + String.format("%,dđ", amount)
-                            + ") vào đơn sửa chữa của bạn.",
+                    "Hẹn giờ hoàn thành sửa chữa",
+                    "Garage " + (req.getGarage() != null ? req.getGarage().getName() : "")
+                            + " dự kiến hoàn thành xe của bạn vào lúc " + timeStr + ".",
                     "RESCUE_REQUEST",
                     req.getId());
         }
         return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse approveAllRepairItems(User customer, Long requestId) {
+        RescueRequest req = requireRequest(requestId);
+        if (req.getCustomer() == null || !req.getCustomer().getId().equals(customer.getId())) {
+            throw new UnauthorizedException("Bạn không có quyền thực hiện đơn này");
+        }
+        List<RescueRequestItem> pendingItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req)
+                .stream()
+                .filter(it -> it.getStatus() == ItemStatus.PENDING)
+                .toList();
+        if (pendingItems.isEmpty()) {
+            throw new BadRequestException("Không có hạng mục nào đang chờ phê duyệt");
+        }
+
+        OffsetDateTime now = OffsetDateTime.now();
+        long addedFee = 0L;
+        for (RescueRequestItem it : pendingItems) {
+            it.setStatus(ItemStatus.APPROVED);
+            it.setApprovedBy("CUSTOMER");
+            it.setRespondedAt(now);
+            addedFee += it.getAmount();
+        }
+        rescueRequestItemRepository.saveAll(pendingItems);
+
+        long oldServiceFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
+        req.setServiceFee(oldServiceFee + addedFee);
+        recalcTotalAmount(req);
+        rescueRequestRepository.save(req);
+
+        User staffUser = (req.getStaff() != null && req.getStaff().getUser() != null) ? req.getStaff().getUser()
+                : (req.getGarage() != null ? req.getGarage().getOwner() : null);
+        if (staffUser != null) {
+            notificationService.createNotification(
+                    staffUser,
+                    NotificationType.QUOTE_RESPONDED,
+                    "Khách đã duyệt toàn bộ phát sinh",
+                    "Khách hàng đã đồng ý duyệt toàn bộ " + pendingItems.size() + " hạng mục phát sinh (+ "
+                            + String.format("%,dđ", addedFee) + "). Bạn có thể tiến hành sửa chữa.",
+                    "RESCUE_REQUEST",
+                    req.getId());
+        }
+        recordHistory(req, req.getStatus(), req.getStatus(), customer, ActorType.CUSTOMER,
+                "Khách hàng đồng ý phê duyệt toàn bộ " + pendingItems.size() + " hạng mục phát sinh (+ "
+                        + String.format("%,dđ", addedFee) + ")");
+
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse rejectAllRepairItems(User customer, Long requestId) {
+        RescueRequest req = requireRequest(requestId);
+        if (req.getCustomer() == null || !req.getCustomer().getId().equals(customer.getId())) {
+            throw new UnauthorizedException("Bạn không có quyền thực hiện đơn này");
+        }
+        List<RescueRequestItem> pendingItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req)
+                .stream()
+                .filter(it -> it.getStatus() == ItemStatus.PENDING)
+                .toList();
+        if (pendingItems.isEmpty()) {
+            throw new BadRequestException("Không có hạng mục nào đang chờ phê duyệt");
+        }
+
+        OffsetDateTime now = OffsetDateTime.now();
+        for (RescueRequestItem it : pendingItems) {
+            it.setStatus(ItemStatus.REJECTED);
+            it.setApprovedBy("CUSTOMER");
+            it.setRespondedAt(now);
+        }
+        rescueRequestItemRepository.saveAll(pendingItems);
+
+        User staffUser = (req.getStaff() != null && req.getStaff().getUser() != null) ? req.getStaff().getUser()
+                : (req.getGarage() != null ? req.getGarage().getOwner() : null);
+        if (staffUser != null) {
+            notificationService.createNotification(
+                    staffUser,
+                    NotificationType.SYSTEM_WARNING,
+                    "Khách từ chối phát sinh",
+                    "Khách hàng KHÔNG đồng ý các hạng mục phát sinh tại garage. Vui lòng giữ nguyên linh kiện cũ.",
+                    "RESCUE_REQUEST",
+                    req.getId());
+        }
+        recordHistory(req, req.getStatus(), req.getStatus(), customer, ActorType.CUSTOMER,
+                "Khách hàng từ chối toàn bộ " + pendingItems.size() + " hạng mục phát sinh tại garage");
+
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse staffConfirmAllRepairItems(User staff, Long requestId,
+            com.sras.backend.dto.request.StaffConfirmItemRequest reqDto) {
+        RescueRequest req = requireRequest(requestId);
+        assertGarageSideAccess(staff, req);
+
+        List<RescueRequestItem> pendingItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req)
+                .stream()
+                .filter(it -> it.getStatus() == ItemStatus.PENDING)
+                .toList();
+        if (pendingItems.isEmpty()) {
+            throw new BadRequestException("Không có hạng mục nào đang chờ phê duyệt");
+        }
+
+        OffsetDateTime now = OffsetDateTime.now();
+        long addedFee = 0L;
+        String note = reqDto != null && reqDto.getNote() != null ? reqDto.getNote() : "Khách đồng ý trực tiếp / qua điện thoại";
+        String photoUrl = reqDto != null ? reqDto.getEvidencePhotoUrl() : null;
+
+        for (RescueRequestItem it : pendingItems) {
+            it.setStatus(ItemStatus.APPROVED);
+            it.setApprovedBy("STAFF_VERIFIED");
+            it.setApprovalNote(note);
+            it.setEvidencePhotoUrl(photoUrl);
+            it.setRespondedAt(now);
+            addedFee += it.getAmount();
+        }
+        rescueRequestItemRepository.saveAll(pendingItems);
+
+        long oldServiceFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
+        req.setServiceFee(oldServiceFee + addedFee);
+        recalcTotalAmount(req);
+        rescueRequestRepository.save(req);
+
+        if (req.getCustomer() != null) {
+            notificationService.createNotification(
+                    req.getCustomer(),
+                    NotificationType.QUOTE_RESPONDED,
+                    "Gara đã xác nhận phát sinh tại xưởng",
+                    "Gara đã xác nhận thay thế " + pendingItems.size() + " hạng mục phát sinh (+ "
+                            + String.format("%,dđ", addedFee) + ") theo thỏa thuận trực tiếp.",
+                    "RESCUE_REQUEST",
+                    req.getId());
+        }
+        recordHistory(req, req.getStatus(), req.getStatus(), staff,
+                staff.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER,
+                "Thợ xác nhận " + pendingItems.size() + " hạng mục phát sinh theo thỏa thuận trực tiếp (+ "
+                        + String.format("%,dđ", addedFee) + ")");
+
+        return toResponse(req);
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse staffRejectAllRepairItems(User staff, Long requestId,
+            com.sras.backend.dto.request.StaffConfirmItemRequest reqDto) {
+        RescueRequest req = requireRequest(requestId);
+        assertGarageSideAccess(staff, req);
+
+        List<RescueRequestItem> pendingItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req)
+                .stream()
+                .filter(it -> it.getStatus() == ItemStatus.PENDING)
+                .toList();
+        if (pendingItems.isEmpty()) {
+            throw new BadRequestException("Không có hạng mục nào đang chờ phê duyệt");
+        }
+
+        OffsetDateTime now = OffsetDateTime.now();
+        String note = (reqDto != null && reqDto.getNote() != null) ? reqDto.getNote() : "Gara hủy bỏ / không thực hiện";
+
+        for (RescueRequestItem it : pendingItems) {
+            it.setStatus(ItemStatus.REJECTED);
+            it.setApprovedBy("STAFF_REJECTED");
+            it.setApprovalNote(note);
+            it.setRespondedAt(now);
+        }
+        rescueRequestItemRepository.saveAll(pendingItems);
+
+        recordHistory(req, req.getStatus(), req.getStatus(), staff,
+                staff.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER,
+                "Hủy bỏ toàn bộ " + pendingItems.size() + " hạng mục phát sinh không thực hiện tại garage");
+
+        return toResponse(req);
+    }
+
+    private void recalcTotalAmount(RescueRequest req) {
+        long rescueFee = req.getRescueFee() != null ? req.getRescueFee() : 0L;
+        long towingFee = req.getTowingFee() != null ? req.getTowingFee() : 0L;
+        long serviceFee = req.getServiceFee() != null ? req.getServiceFee() : 0L;
+        long total = rescueFee + towingFee + serviceFee;
+        req.setTotalAmount(total);
+        if (req.getCommissionRate() != null) {
+            req.setCommissionAmount(Math.round(total * req.getCommissionRate().doubleValue()));
+        }
     }
 
     // ─────────────────────────── Helpers ───────────────────────────
@@ -2218,6 +2708,11 @@ public class RescueRequestServiceImpl implements RescueRequestService {
                                     .quantity(i.getQuantity())
                                     .amount(i.getAmount())
                                     .status(i.getStatus() != null ? i.getStatus().name() : null)
+                                    .phase(i.getPhase() != null ? i.getPhase().name() : null)
+                                    .approvedBy(i.getApprovedBy())
+                                    .approvalNote(i.getApprovalNote())
+                                    .evidencePhotoUrl(i.getEvidencePhotoUrl())
+                                    .respondedAt(i.getRespondedAt())
                                     .build());
                 }
             }
@@ -2389,6 +2884,7 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         b.diagnosisPhotos(diagnosisPhotos != null ? diagnosisPhotos : Collections.emptyList());
 
         b.rated(ratedRequestIds.contains(r.getId()));
+        b.estimatedCompletionAt(r.getEstimatedCompletionAt());
 
         return b.build();
     }

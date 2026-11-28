@@ -48,6 +48,7 @@ public class RescueRequestResponse {
     private OffsetDateTime enRouteAt;
     private OffsetDateTime arrivedAt;
     private OffsetDateTime completedAt;
+    private OffsetDateTime estimatedCompletionAt;
 
     /** Vị trí xe cứu hộ theo thời gian thực (khách poll để cập nhật marker trên map). */
     private Double rescuerLat;
@@ -123,6 +124,11 @@ public class RescueRequestResponse {
         private Short quantity;
         private Long amount;
         private String status;
+        private String phase;
+        private String approvedBy;
+        private String approvalNote;
+        private String evidencePhotoUrl;
+        private OffsetDateTime respondedAt;
     }
 
     @Data

@@ -62,6 +62,15 @@ public class RescueRequestItem extends BaseEntity {
     @JoinColumn(name = "created_by_user_id", nullable = false)
     private User createdByUser;
 
+    @Column(name = "approved_by", length = 30)
+    private String approvedBy;
+
+    @Column(name = "approval_note", length = 500)
+    private String approvalNote;
+
+    @Column(name = "evidence_photo_url", length = 1000)
+    private String evidencePhotoUrl;
+
     @Column(name = "responded_at")
     private OffsetDateTime respondedAt;
 }

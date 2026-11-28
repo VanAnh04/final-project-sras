@@ -11,8 +11,9 @@ import {
   Modal,
   Platform,
   Alert,
+  StatusBar,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import {
@@ -79,6 +80,8 @@ const QUICK_PRICES = [30000, 50000, 100000, 150000, 200000];
 
 export default function CreateQuoteScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const topPadding = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0);
   const params = useLocalSearchParams<{ id?: string }>();
   const requestId = params.id ? parseInt(params.id, 10) : NaN;
 
@@ -725,7 +728,7 @@ export default function CreateQuoteScreen() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, topPadding > 0 && { paddingTop: Math.max(12, topPadding) }]}>
         <TouchableOpacity
           onPress={() => {
             resetQuoteForm();
@@ -1081,22 +1084,34 @@ export default function CreateQuoteScreen() {
                         <View style={[styles.checkbox, service.selected && styles.checkboxSelected]}>
                           {service.selected && <Check size={14} color="#FFFFFF" strokeWidth={3} />}
                         </View>
-                        <View style={{ flex: 1, paddingRight: 8 }}>
+                        <View style={{ flex: 1, marginRight: 8, justifyContent: 'center' }}>
                           <Text style={[styles.serviceName, service.selected && styles.serviceNameSelected]}>
                             {service.name}
                           </Text>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 }}>
-                            {service.code ? (
-                              <Text style={styles.serviceCode}>Mã: {service.code}</Text>
-                            ) : null}
-                            {service.unit ? (
-                              <Text style={styles.serviceUnit}>ĐVT: {service.unit}</Text>
-                            ) : null}
-                          </View>
+                          {(service.code || service.unit) && (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 3 }}>
+                              {service.code ? (
+                                <Text
+                                  style={[styles.serviceCode, { flexShrink: 1 }]}
+                                  numberOfLines={1}
+                                  ellipsizeMode="tail"
+                                >
+                                  Mã: {service.code}
+                                </Text>
+                              ) : null}
+                              {service.unit ? (
+                                <Text style={[styles.serviceUnit, { flexShrink: 0 }]}>
+                                  {service.code ? ' · ' : ''}ĐVT: {service.unit}
+                                </Text>
+                              ) : null}
+                            </View>
+                          )}
                         </View>
-                        <Text style={[styles.servicePrice, service.selected && styles.servicePriceSelected]}>
-                          {formatVnd(service.price)}
-                        </Text>
+                        <View style={styles.servicePriceWrap}>
+                          <Text style={[styles.servicePrice, service.selected && styles.servicePriceSelected]}>
+                            {formatVnd(service.price)}
+                          </Text>
+                        </View>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -1993,8 +2008,14 @@ const styles = StyleSheet.create({
   serviceNameSelected: { color: '#0F172A', fontWeight: '800' },
   serviceCode: { fontSize: 11, color: '#64748B' },
   serviceUnit: { fontSize: 11, color: '#64748B' },
-  servicePrice: { fontSize: 13.5, fontWeight: '700', color: '#475569' },
-  servicePriceSelected: { color: BRAND_ORANGE, fontWeight: '800' },
+  servicePriceWrap: {
+    minWidth: 84,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    paddingLeft: 6,
+  },
+  servicePrice: { fontSize: 13.5, fontWeight: '700', color: '#475569', textAlign: 'right' },
+  servicePriceSelected: { color: BRAND_ORANGE, fontWeight: '800', textAlign: 'right' },
   // Thẻ Sửa chữa đơn giản
   customSectionCard: {
     backgroundColor: '#FFFFFF',

@@ -102,7 +102,15 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
       var MAX_FRAME_MS = FRAME_MODE === 'watch' ? 12000 : 2500, MIN_FRAME_MS = 400;
       // Kéo chặng dài hơn khoảng cách giữa các điểm một chút để xe không đứng lại chờ điểm kế tiếp.
       var FRAME_STRETCH = 1.1;
-      var map = new goongjs.Map({ container:'map', style:'https://tiles.goong.io/assets/goong_map_web.json', center:[${lng}, ${lat}], zoom:15 });
+      var map = new goongjs.Map({
+        container: 'map',
+        style: 'https://tiles.goong.io/assets/goong_map_web.json',
+        center: [${lng}, ${lat}],
+        zoom: 15,
+        touchZoomRotate: true,
+        dragRotate: true,
+        touchPitch: true
+      });
       var destMarker = null, puck = null, streetTag = null, streetTagEl = null, personMarker = null, personEl = null;
       var pose = null, anim = null, targetBearing = 0, lastFrameAt = 0, lastFrameGap = 0, lastTrimAt = 0, lastTickAt = 0;
       var cameraEaseUntil = 0, rafId = 0;
@@ -240,7 +248,10 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
           if (t >= 1){ pose.s = anim.s1; anim = null; }
           moving = true;
         }
-        if (pose.s != null && __s.route) targetBearing = routeBearing(pose.s);
+        // Khi đang bám tuyến và di chuyển giữa 2 điểm GPS, nếu không có khung GPS mới ép góc thì uốn lượn theo khúc cua của đường
+        if (anim && anim.s1 != null && anim.s0 != null && Math.abs(anim.s1 - anim.s0) > 1 && __s.route){
+          targetBearing = routeBearing(pose.s);
+        }
         var diff = angleDelta(pose.b, targetBearing);
         if (Math.abs(diff) > 0.1){
           pose.b = (pose.b + diff * (1 - Math.exp(-dt / BEARING_TAU_MS)) + 360) % 360;
@@ -251,7 +262,7 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
           map.jumpTo({ center:cameraCenter(), bearing:pose.b, pitch:FOLLOW_PITCH, zoom:FOLLOW_ZOOM });
         }
         if (__s.mode !== 'overview' && now - lastTrimAt >= TRIM_INTERVAL_MS){ lastTrimAt = now; trimRoute(); placeStreetTag(); }
-        if (moving || now < cameraEaseUntil) kick();
+        if (moving || now < cameraEaseUntil + 100) kick();
       }
 
       window.__onRoute = function(){
@@ -269,7 +280,7 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
         lastFrameAt = now;
         lastTickAt = now;
         __s.mode = FRAME_MODE;
-        if (!pose) pose = { lng:f.lng, lat:f.lat, s:f.onRoute ? f.s : null, b:f.b };
+        if (!pose || entering) pose = { lng:f.lng, lat:f.lat, s:f.onRoute ? f.s : null, b:f.b };
         targetBearing = f.b;
         var s1 = f.onRoute && __s.route ? f.s : null;
         anim = { start:now, dur:dur, s0:pose.s, s1:s1, lng0:pose.lng, lat0:pose.lat, lng1:f.lng, lat1:f.lat };
@@ -283,14 +294,33 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
         kick();
       };
       window.__onMode = function(m){
-        if (m !== 'overview') return;
-        setStreetTag(null);
-        cameraEaseUntil = 0;
-        __s.autoFit = true;
-        if (!__s.following){ __s.following = true; post({ type:'follow', value:true }); }
-        window.__apply();
+        if (m === 'overview'){
+          setStreetTag(null);
+          cameraEaseUntil = 0;
+          __s.autoFit = true;
+          if (!__s.following){ __s.following = true; post({ type:'follow', value:true }); }
+          window.__apply();
+        } else if (m === 'follow'){
+          __s.mode = 'follow';
+          __s.following = true;
+          __s.autoFit = false;
+          if (pose) easeToFollow();
+          post({ type:'follow', value:true });
+        }
       };
-      window.__onFollow = function(){ if (__s.following && pose && __s.mode === 'follow'){ easeToFollow(); kick(); } };
+      window.__onFollow = function(){
+        if (__s.following && pose){
+          if (__s.mode === 'follow'){
+            easeToFollow();
+          } else {
+            map.easeTo({ center:[pose.lng, pose.lat], zoom:16, duration:400 });
+          }
+          kick();
+        }
+      };
+      window.resetNorth = function(){
+        map.easeTo({ bearing:0, pitch:0, duration:350 });
+      };
       window.__onPerson = function(){
         if (!__s.ready) return;
         var toggled = !personMarker !== !__s.person;

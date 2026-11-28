@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -283,6 +284,107 @@ public class RescueRequestController {
         User user = getCurrentUser(authentication);
         return ResponseEntity.ok(ApiResponse.success("Đã thêm hạng mục sửa chữa phát sinh",
                 rescueRequestService.addRepairItem(user, id, request)));
+    }
+
+    /** Thợ xóa hạng mục sửa chữa phát sinh (lỡ thêm nhầm). */
+    @DeleteMapping("/{id}/items/{itemId}")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> deleteRepairItem(
+            Authentication authentication, @PathVariable Long id, @PathVariable Long itemId) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã xóa hạng mục phát sinh",
+                rescueRequestService.deleteRepairItem(user, id, itemId)));
+    }
+
+    /** Cập nhật thời gian dự kiến hoàn thành sửa chữa (hẹn giờ lấy xe). */
+    @PutMapping("/{id}/estimated-completion")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> updateEstimatedCompletion(
+            Authentication authentication, @PathVariable Long id,
+            @Valid @RequestBody com.sras.backend.dto.request.UpdateEstimatedCompletionRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã cập nhật thời gian dự kiến hoàn thành",
+                rescueRequestService.updateEstimatedCompletion(user, id, request)));
+    }
+
+    /** Khách hàng đồng ý duyệt hạng mục phụ tùng phát sinh giá trị cao tại xưởng. */
+    @PostMapping("/{id}/items/{itemId}/approve")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> approveRepairItem(
+            Authentication authentication, @PathVariable Long id, @PathVariable Long itemId) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã đồng ý thay thế phụ tùng",
+                rescueRequestService.approveRepairItem(user, id, itemId)));
+    }
+
+    /** Khách hàng từ chối hạng mục phụ tùng phát sinh. */
+    @PostMapping("/{id}/items/{itemId}/reject")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> rejectRepairItem(
+            Authentication authentication, @PathVariable Long id, @PathVariable Long itemId) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã từ chối thay thế phụ tùng",
+                rescueRequestService.rejectRepairItem(user, id, itemId)));
+    }
+
+    /** Thợ xác nhận phụ tùng phát sinh theo thỏa thuận trực tiếp / qua điện thoại kèm bằng chứng. */
+    @PostMapping("/{id}/items/{itemId}/staff-confirm")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> staffConfirmRepairItem(
+            Authentication authentication,
+            @PathVariable Long id,
+            @PathVariable Long itemId,
+            @RequestBody(required = false) com.sras.backend.dto.request.StaffConfirmItemRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã xác nhận phụ tùng theo thỏa thuận",
+                rescueRequestService.staffConfirmRepairItem(user, id, itemId, request)));
+    }
+
+    /** Thợ hủy bỏ / từ chối hạng mục phát sinh (do khách không đồng ý hoặc không làm nữa). */
+    @PostMapping("/{id}/items/{itemId}/staff-reject")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> staffRejectRepairItem(
+            Authentication authentication,
+            @PathVariable Long id,
+            @PathVariable Long itemId,
+            @RequestBody(required = false) com.sras.backend.dto.request.StaffConfirmItemRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã hủy bỏ hạng mục phát sinh",
+                rescueRequestService.staffRejectRepairItem(user, id, itemId, request)));
+    }
+
+    /** Khách hàng đồng ý duyệt TOÀN BỘ hạng mục phụ tùng phát sinh tại xưởng. */
+    @PostMapping("/{id}/items/approve-all")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> approveAllRepairItems(
+            Authentication authentication, @PathVariable Long id) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã đồng ý toàn bộ hạng mục phát sinh",
+                rescueRequestService.approveAllRepairItems(user, id)));
+    }
+
+    /** Khách hàng từ chối TOÀN BỘ hạng mục phụ tùng phát sinh tại xưởng. */
+    @PostMapping("/{id}/items/reject-all")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> rejectAllRepairItems(
+            Authentication authentication, @PathVariable Long id) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã từ chối các hạng mục phát sinh",
+                rescueRequestService.rejectAllRepairItems(user, id)));
+    }
+
+    /** Thợ xác nhận TOÀN BỘ phụ tùng phát sinh theo thỏa thuận trực tiếp kèm bằng chứng. */
+    @PostMapping("/{id}/items/staff-confirm-all")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> staffConfirmAllRepairItems(
+            Authentication authentication,
+            @PathVariable Long id,
+            @RequestBody(required = false) com.sras.backend.dto.request.StaffConfirmItemRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã xác nhận toàn bộ phụ tùng theo thỏa thuận",
+                rescueRequestService.staffConfirmAllRepairItems(user, id, request)));
+    }
+
+    /** Thợ hủy bỏ / từ chối TOÀN BỘ hạng mục phát sinh tại xưởng. */
+    @PostMapping("/{id}/items/staff-reject-all")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> staffRejectAllRepairItems(
+            Authentication authentication,
+            @PathVariable Long id,
+            @RequestBody(required = false) com.sras.backend.dto.request.StaffConfirmItemRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã hủy toàn bộ hạng mục phát sinh",
+                rescueRequestService.staffRejectAllRepairItems(user, id, request)));
     }
 
     // ─────────────────────────── Chat 1-1 theo đơn ───────────────────────────

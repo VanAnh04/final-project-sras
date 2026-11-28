@@ -55,8 +55,9 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
   const tracker = useMemo(() => new NavigationTracker(), []);
   const destinationKey = destination ? `${destination.lat},${destination.lng}` : null;
   // Gắn với điểm đến để đổi điểm đến là thông tin tuyến cũ tự mất hiệu lực.
-  const [routeState, setRouteState] = useState<{ key: string; info: NavRouteInfo } | null>(null);
+  const [routeState, setRouteState] = useState<{ key: string; info: NavRouteInfo; route?: GoongRoute } | null>(null);
   const routeInfo = routeState && routeState.key === destinationKey ? routeState.info : null;
+  const route = routeState && routeState.key === destinationKey ? routeState.route ?? null : null;
 
   const lastFrameRef = useRef<NavFrame | null>(null);
   // Tăng mỗi khi đổi điểm đến, để bỏ kết quả của lần gọi Goong đã lỗi thời.
@@ -94,6 +95,7 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
         setRouteState({
           key: destinationKey,
           info: { distanceKm: route.distanceKm, durationMin: route.durationMin },
+          route,
         });
         sendRoute();
       } finally {
@@ -134,7 +136,7 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
           prev.info.distanceKm === info.distanceKm &&
           prev.info.durationMin === info.durationMin
             ? prev
-            : { key: destinationKey, info }
+            : { key: destinationKey, info, route: prev?.route }
         );
       }
     },
@@ -147,5 +149,5 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
     if (lastFrameRef.current) callMap('navFrame', lastFrameRef.current);
   }, [callMap, sendRoute]);
 
-  return { routeInfo, pushFix, callMap, onMapLoadEnd };
+  return { routeInfo, route, pushFix, callMap, onMapLoadEnd };
 }

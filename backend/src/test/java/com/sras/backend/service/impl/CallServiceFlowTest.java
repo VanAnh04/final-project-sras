@@ -236,7 +236,7 @@ class CallServiceFlowTest {
     @ParameterizedTest
     @EnumSource(value = RescueStatus.class,
             names = {"ACCEPTED", "ASSIGNED", "EN_ROUTE", "ARRIVED", "DIAGNOSED", "REPAIRING_ONSITE", "TOWING",
-                    "COMPLETED", "AWAITING_PAYMENT", "PAID"})
+                    "TOW_TO_GARAGE", "COMPLETED", "AWAITING_PAYMENT", "PAID"})
     void callableStatusesAllowCalling(RescueStatus status) {
         request.setStatus(status);
         assertEquals("RINGING", service.start(customer, startReq("STAFF")).getStatus());
