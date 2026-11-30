@@ -36,7 +36,7 @@ public class AuthHandshakeInterceptor implements HandshakeInterceptor {
         }
         try {
             String phone = jwtService.extractUsername(token);
-            return userRepository.findByPhone(phone)
+            return userRepository.findByIdentifier(phone)
                     .map(user -> {
                         attributes.put(ChatWebSocketHandler.USER_ID_ATTR, user.getId());
                         return true;

@@ -23,5 +23,6 @@ public enum NotificationType {
     PAYMENT_RECEIVED,
     PAYMENT_SUCCESS,
     WALLET_TOPUP,
-    STAFF_INVITATION
+    STAFF_INVITATION,
+    WELCOME
 }

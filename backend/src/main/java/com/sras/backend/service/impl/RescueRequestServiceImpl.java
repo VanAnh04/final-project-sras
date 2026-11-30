@@ -71,6 +71,7 @@ import com.sras.backend.service.NotificationService;
 import com.sras.backend.service.RescuePricingConfigService;
 import com.sras.backend.service.RescueRequestService;
 import com.sras.backend.service.RoutingService;
+import com.sras.backend.util.PhoneUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -173,7 +174,13 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         r.setPickupAddress(req.getPickupAddress());
         r.setLocationNote(req.getLocationNote());
         r.setIssueType(req.getIssueType());
-        r.setContactPhone(req.getContactPhone());
+        r.setContactPhone(req.getContactPhone() != null && !req.getContactPhone().isBlank()
+                ? req.getContactPhone().trim() : customer.getPhone());
+        // Khách hàng bắt buộc phải có Số điện thoại đã xác thực OTP để cứu hộ viên liên hệ
+        if (customer.getPhone() == null || customer.getPhone().isBlank()
+                || !Boolean.TRUE.equals(customer.getIsPhoneVerified())) {
+            throw new BadRequestException("Vui lòng xác thực số điện thoại của bạn trước khi đặt yêu cầu cứu hộ.");
+        }
         r.setPaymentMethod(req.getPaymentMethod() != null ? req.getPaymentMethod() : RequestPaymentMethod.CASH);
         r.setStatus(RescueStatus.SEARCHING);
         r.setSearchRadiusKm(DEFAULT_RADIUS_KM);

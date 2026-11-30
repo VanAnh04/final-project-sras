@@ -1,5 +1,5 @@
 import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { WebView } from 'react-native-webview';
+import type { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { goongApi, GoongRoute } from '../api/goongApi';
 import { GpsFix, NavFrame, NavigationTracker } from './NavigationTracker';
 import { distanceM, LatLng } from './routeGeometry';
@@ -58,8 +58,10 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
   const [routeState, setRouteState] = useState<{ key: string; info: NavRouteInfo; route?: GoongRoute } | null>(null);
   const routeInfo = routeState && routeState.key === destinationKey ? routeState.info : null;
   const route = routeState && routeState.key === destinationKey ? routeState.route ?? null : null;
+  const [following, setFollowing] = useState(true);
 
   const lastFrameRef = useRef<NavFrame | null>(null);
+  const lastOriginRef = useRef<LatLng | null>(null);
   // Tăng mỗi khi đổi điểm đến, để bỏ kết quả của lần gọi Goong đã lỗi thời.
   const generationRef = useRef(0);
   const requestingRef = useRef(false);
@@ -72,6 +74,18 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
     },
     [webRef]
   );
+
+  const onMapMessage = useCallback((event: WebViewMessageEvent) => {
+    try {
+      const msg = JSON.parse(event.nativeEvent.data);
+      if (msg?.type === 'follow') setFollowing(!!msg.value);
+    } catch { }
+  }, []);
+
+  const recenter = useCallback(() => {
+    setFollowing(true);
+    callMap('setFollow', true);
+  }, [callMap]);
 
   const sendRoute = useCallback(() => {
     const route = tracker.routeIndex;
@@ -111,6 +125,7 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
     requestingRef.current = false;
     lastRequestAtRef.current = 0;
     lastFrameRef.current = null;
+    lastOriginRef.current = null;
     sendRoute();
   }, [destinationKey, sendRoute, tracker]);
 
@@ -118,7 +133,14 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
   const originLat = origin?.lat;
   const originLng = origin?.lng;
   useEffect(() => {
-    if (originLat != null && originLng != null && !hasRoute) requestRoute({ lat: originLat, lng: originLng });
+    if (originLat != null && originLng != null) {
+      const last = lastOriginRef.current;
+      const moved = !last || distanceM(last, { lat: originLat, lng: originLng }) > 80;
+      if (!hasRoute || moved) {
+        lastOriginRef.current = { lat: originLat, lng: originLng };
+        requestRoute({ lat: originLat, lng: originLng });
+      }
+    }
   }, [originLat, originLng, hasRoute, requestRoute]);
 
   const pushFix = useCallback(
@@ -149,5 +171,5 @@ export function useRouteTracker({ webRef, destination, origin, vehicle, straight
     if (lastFrameRef.current) callMap('navFrame', lastFrameRef.current);
   }, [callMap, sendRoute]);
 
-  return { routeInfo, route, pushFix, callMap, onMapLoadEnd };
+  return { routeInfo, route, following, recenter, onMapMessage, pushFix, callMap, onMapLoadEnd, lastFrame: lastFrameRef.current };
 }

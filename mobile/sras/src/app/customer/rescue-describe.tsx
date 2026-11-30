@@ -23,6 +23,7 @@ import { aiApi, AiDiagnosisResponse } from '../../api/aiApi';
 import { useAuth } from '../../contexts/AuthContext';
 import AiConsentModal from '../../components/ui/AiConsentModal';
 import CustomAlert, { AlertType } from '../../components/ui/CustomAlert';
+import { PhoneVerificationModal } from '../../components/PhoneVerificationModal';
 import { getAiConsentStatus, setAiConsentStatus } from '../../utils/aiConsent';
 import {
   ChevronLeft,
@@ -121,6 +122,7 @@ export default function RescueDescribeScreen() {
   const [photoStatus, setPhotoStatus] = useState<Record<string, PhotoStatus>>({});
   const [issue, setIssue] = useState<IssueKey | null>(null);
   const [phone, setPhone] = useState(user?.phone ?? '');
+  const [showPhoneVerifyModal, setShowPhoneVerifyModal] = useState(false);
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
 
@@ -590,6 +592,11 @@ export default function RescueDescribeScreen() {
         return;
       }
 
+      if (!isPickGarageMode && (!user?.phone || !user?.isPhoneVerified)) {
+        setShowPhoneVerifyModal(true);
+        return;
+      }
+
       const chosenGarageId = params.garageId ? parseInt(String(params.garageId), 10) : undefined;
       const res = await rescueApi.create({
         vehicleType: vehicle!,
@@ -598,7 +605,7 @@ export default function RescueDescribeScreen() {
         pickupLng: lng,
         pickupAddress: params.address || undefined,
         issueType: issue!,
-        contactPhone: phone.trim(),
+        contactPhone: phone.trim() || user?.phone || undefined,
         customerVehicleId: selectedVehicleId ?? undefined,
         photoUrls: urls,
         garageId: chosenGarageId,
@@ -611,8 +618,13 @@ export default function RescueDescribeScreen() {
       for (const u of urls) {
         rescueApi.deletePhoto(u).catch(() => {});
       }
+      const msg = e?.response?.data?.message || e?.message || '';
+      if (msg.includes('xác thực số điện thoại')) {
+        setShowPhoneVerifyModal(true);
+        return;
+      }
       // Giữ nguyên nội dung đã nhập, cho thử lại.
-      Alert.alert('Không gửi được yêu cầu', e?.response?.data?.message || e?.message || 'Vui lòng thử lại.');
+      Alert.alert('Không gửi được yêu cầu', msg || 'Vui lòng thử lại.');
     } finally {
       setSending(false);
     }
@@ -1354,6 +1366,15 @@ export default function RescueDescribeScreen() {
           const action = confirmModal.onConfirm;
           closeConfirmModal();
           action?.();
+        }}
+      />
+
+      <PhoneVerificationModal
+        visible={showPhoneVerifyModal}
+        onClose={() => setShowPhoneVerifyModal(false)}
+        onSuccess={() => {
+          setShowPhoneVerifyModal(false);
+          submit();
         }}
       />
     </View>

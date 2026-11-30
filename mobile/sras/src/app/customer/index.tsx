@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axiosClient from '../../api/axiosClient';
 import {
   ActivityIndicator,
@@ -15,9 +15,12 @@ import {
   TextInput,
   Alert,
   RefreshControl,
+  Animated,
+  Easing,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../../contexts/AuthContext';
@@ -156,6 +159,77 @@ function ServiceIcon({ iconKey, color, size = 24 }: { iconKey: string; color: st
 export default function CustomerHome() {
   const router = useRouter();
   const { user, updateUser } = useAuth();
+  const params = useLocalSearchParams<{ welcome?: string; justRegistered?: string; isNewUser?: string }>();
+
+  // Trạng thái Toast / In-App Banner chào mừng trượt từ đỉnh màn hình
+  const [showToastBanner, setShowToastBanner] = useState<boolean>(false);
+  const toastSlideY = useRef(new Animated.Value(-120)).current;
+  const toastOpacity = useRef(new Animated.Value(0)).current;
+
+  const hideToastBanner = useCallback(() => {
+    Animated.parallel([
+      Animated.timing(toastSlideY, {
+        toValue: -120,
+        duration: 350,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(toastOpacity, {
+        toValue: 0,
+        duration: 250,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      setShowToastBanner(false);
+    });
+  }, [toastSlideY, toastOpacity]);
+
+  useEffect(() => {
+    let isMounted = true;
+    let autoDismissTimer: any = null;
+
+    const checkWelcomeBanner = async () => {
+      if (!user?.id) return;
+      const isParamWelcome = params.welcome === '1' || params.welcome === 'true' || params.justRegistered === '1';
+      const storageKey = `sras_welcomed_banner_${user.id}`;
+      const hasShown = await SecureStore.getItemAsync(storageKey).catch(() => null);
+
+      if (isParamWelcome || !hasShown) {
+        // Đánh dấu đã hiển thị để không hiện lại những lần vào app sau
+        await SecureStore.setItemAsync(storageKey, 'true').catch(() => {});
+
+        setTimeout(() => {
+          if (!isMounted) return;
+          setShowToastBanner(true);
+          Animated.parallel([
+            Animated.timing(toastSlideY, {
+              toValue: 0,
+              duration: 500,
+              easing: Easing.out(Easing.back(1.05)),
+              useNativeDriver: true,
+            }),
+            Animated.timing(toastOpacity, {
+              toValue: 1,
+              duration: 350,
+              useNativeDriver: true,
+            }),
+          ]).start();
+
+          // Tự động thu lại sau 30 giây để người dùng kịp đọc và nhận diện
+          autoDismissTimer = setTimeout(() => {
+            hideToastBanner();
+          }, 30000);
+        }, 500);
+      }
+    };
+
+    checkWelcomeBanner();
+
+    return () => {
+      isMounted = false;
+      if (autoDismissTimer) clearTimeout(autoDismissTimer);
+    };
+  }, [user?.id, params.welcome, hideToastBanner, toastOpacity, toastSlideY]);
 
   const [garageNotice, setGarageNotice] = useState<any>(null);
   const [upgrading, setUpgrading] = useState(false);
@@ -660,6 +734,56 @@ export default function CustomerHome() {
   return (
     <View style={styles.root}>
       <StatusBar barStyle="light-content" />
+
+      {/* TOAST / IN-APP BANNER CHÀO MỪNG TRƯỢT TỪ ĐỈNH MÀN HÌNH */}
+      {showToastBanner && (
+        <Animated.View
+          style={[
+            styles.toastBannerContainer,
+            {
+              transform: [{ translateY: toastSlideY }],
+              opacity: toastOpacity,
+            },
+          ]}
+        >
+          <TouchableOpacity
+            style={styles.toastBannerContent}
+            activeOpacity={0.9}
+            onPress={() => {
+              hideToastBanner();
+              router.push('/customer/notifications' as any);
+            }}
+          >
+            <View style={styles.toastLogoWrap}>
+              <Image
+                source={require('../../../assets/images/sras-rescue-logo.png')}
+                style={styles.toastLogoImg}
+                resizeMode="cover"
+              />
+            </View>
+
+            <View style={styles.toastTextWrap}>
+              <View style={styles.toastHeaderRow}>
+                <Text style={styles.toastTitle}>Chào mừng bạn đến với SRAS! 🎉</Text>
+                <View style={styles.toastPillBadge}>
+                  <Text style={styles.toastPillText}>Mới</Text>
+                </View>
+              </View>
+              <Text style={styles.toastDesc} numberOfLines={1}>
+                Tài khoản khởi tạo thành công · Cứu hộ 24/7 sẵn sàng
+              </Text>
+            </View>
+
+            <TouchableOpacity
+              style={styles.toastCloseBtn}
+              onPress={hideToastBanner}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              <X size={16} color="#94a3b8" />
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </Animated.View>
+      )}
 
       {/* HEADER (gradient cam) */}
       <LinearGradient
@@ -2214,5 +2338,78 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#475569',
     lineHeight: 16,
+  },
+
+  /* TOAST BANNER CHÀO MỪNG */
+  toastBannerContainer: {
+    position: 'absolute',
+    top: Platform.OS === 'ios' ? 52 : 36,
+    left: 14,
+    right: 14,
+    zIndex: 99999,
+    shadowColor: '#ea580c',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.18,
+    shadowRadius: 14,
+    elevation: 10,
+  },
+  toastBannerContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderWidth: 1.5,
+    borderColor: '#fed7aa',
+  },
+  toastLogoWrap: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: '#fff7ed',
+    borderWidth: 1.5,
+    borderColor: '#fed7aa',
+    overflow: 'hidden',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 11,
+  },
+  toastLogoImg: {
+    width: '100%',
+    height: '100%',
+  },
+  toastTextWrap: {
+    flex: 1,
+  },
+  toastHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 2,
+  },
+  toastTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  toastPillBadge: {
+    backgroundColor: '#ffedd5',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+  },
+  toastPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#ea580c',
+  },
+  toastDesc: {
+    fontSize: 11.5,
+    color: '#64748b',
+  },
+  toastCloseBtn: {
+    padding: 4,
+    marginLeft: 6,
   },
 });

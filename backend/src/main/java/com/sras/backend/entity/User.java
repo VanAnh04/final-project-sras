@@ -20,7 +20,7 @@ import java.time.OffsetDateTime;
 @Table(name = "users", indexes = @Index(name = "uq_users_phone", columnList = "phone", unique = true))
 public class User extends BaseEntity {
 
-    @Column(name = "phone", nullable = false, length = 15)
+    @Column(name = "phone", length = 15)
     private String phone;
 
     @Column(name = "password_hash", nullable = false, length = 72)

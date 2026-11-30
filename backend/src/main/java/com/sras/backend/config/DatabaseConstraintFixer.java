@@ -35,6 +35,13 @@ public class DatabaseConstraintFixer implements CommandLineRunner {
             log.warn("Could not alter users avatar_url column type: {}", e.getMessage());
         }
 
+        try {
+            jdbcTemplate.execute("ALTER TABLE users ALTER COLUMN phone DROP NOT NULL");
+            log.info("Successfully dropped NOT NULL constraint on users.phone (Apple Review Guideline 5.1.1v)");
+        } catch (Exception e) {
+            log.warn("Could not alter users phone column nullable: {}", e.getMessage());
+        }
+
         ensureWalletLedgerGuards();
     }
 

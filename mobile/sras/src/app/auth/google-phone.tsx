@@ -181,6 +181,15 @@ export default function GooglePhoneScreen() {
               </>
             )}
           </TouchableOpacity>
+
+          {/* Skip / Để sau - Phù hợp với Apple Review Guideline 5.1.1(v) */}
+          <TouchableOpacity
+            onPress={() => router.replace('/customer')}
+            style={styles.skipButton}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.skipButtonText}>Bỏ qua (Sẽ hỏi khi đặt cứu hộ)</Text>
+          </TouchableOpacity>
         </View>
 
         {/* Cancel / Back to Login */}
@@ -376,6 +385,20 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 15,
     fontWeight: '700',
+  },
+  skipButton: {
+    marginTop: 12,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    backgroundColor: '#f8fafc',
+  },
+  skipButtonText: {
+    color: '#64748b',
+    fontSize: 14,
+    fontWeight: '600',
   },
   cancelButton: {
     alignItems: 'center',
