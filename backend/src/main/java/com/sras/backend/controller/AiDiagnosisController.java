@@ -98,6 +98,6 @@ public class AiDiagnosisController {
         if (authentication == null || authentication.getName() == null) {
             return null;
         }
-        return userRepository.findByPhone(authentication.getName()).orElse(null);
+        return userRepository.findByIdentifier(authentication.getName()).orElse(null);
     }
 }

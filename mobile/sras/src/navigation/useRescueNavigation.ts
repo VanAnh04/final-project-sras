@@ -28,7 +28,7 @@ interface Options {
 
 /** Dẫn đường cho nhân viên: GPS của máy, camera bám xe, giữ màn hình sáng. */
 export function useRescueNavigation({ webRef, requestId, destination, origin, vehicle, navigating }: Options) {
-  const { routeInfo, pushFix, callMap, onMapLoadEnd: resendToMap } = useRouteTracker({
+  const { routeInfo, route, pushFix, callMap, onMapLoadEnd: resendToMap } = useRouteTracker({
     webRef,
     destination,
     origin,
@@ -41,20 +41,49 @@ export function useRescueNavigation({ webRef, requestId, destination, origin, ve
     if (!navigating || !hasDestination) return;
     let cancelled = false;
     let sub: Location.LocationSubscription | null = null;
-    activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => {});
+    let headingSub: Location.LocationSubscription | null = null;
+    let latestHeading: number | null = null;
+    let lastFixRef: { lat: number; lng: number; speed?: number | null; accuracy?: number | null } | null = null;
+    activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => { });
+
+    const onHeading = (h: Location.LocationHeadingObject) => {
+      if (cancelled) return;
+      const deg = h.trueHeading >= 0 ? h.trueHeading : h.magHeading;
+      if (deg >= 0) {
+        latestHeading = deg;
+        if (lastFixRef) {
+          pushFix({
+            ...lastFixRef,
+            heading: deg,
+            timestamp: Date.now(),
+          });
+        }
+      }
+    };
 
     const onFix = (pos: Location.LocationObject) => {
       if (cancelled) return;
+      const heading = (pos.coords.heading != null && pos.coords.heading >= 0)
+        ? pos.coords.heading
+        : (latestHeading ?? null);
+
+      lastFixRef = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        speed: pos.coords.speed,
+        accuracy: pos.coords.accuracy,
+      };
+
       pushFix({
         lat: pos.coords.latitude,
         lng: pos.coords.longitude,
-        heading: pos.coords.heading,
+        heading,
         speed: pos.coords.speed,
         accuracy: pos.coords.accuracy,
         timestamp: pos.timestamp,
       });
       if (requestId) {
-        rescueApi.updateLocation(requestId, pos.coords.latitude, pos.coords.longitude).catch(() => {});
+        rescueApi.updateLocation(requestId, pos.coords.latitude, pos.coords.longitude).catch(() => { });
       }
     };
 
@@ -62,19 +91,30 @@ export function useRescueNavigation({ webRef, requestId, destination, origin, ve
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status !== 'granted' || cancelled) return;
+        callMap('setNavMode', 'follow');
+        callMap('setFollow', true);
         const watch = await Location.watchPositionAsync(GPS_OPTIONS, onFix);
         if (cancelled) watch.remove();
         else sub = watch;
-      } catch {}
+
+        try {
+          const hWatch = await Location.watchHeadingAsync(onHeading);
+          if (cancelled) hWatch.remove();
+          else headingSub = hWatch;
+        } catch {
+          // Nếu máy không có cảm biến la bàn, hệ thống tự động dựa vào chuyển động GPS
+        }
+      } catch { }
     })();
 
     return () => {
       cancelled = true;
       sub?.remove();
-      deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => {});
+      headingSub?.remove();
+      deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => { });
       callMap('setNavMode', 'overview');
     };
-  }, [navigating, hasDestination, callMap, pushFix]);
+  }, [navigating, hasDestination, callMap, pushFix, requestId]);
 
   const recenter = useCallback(() => {
     setFollowing(true);
@@ -85,7 +125,7 @@ export function useRescueNavigation({ webRef, requestId, destination, origin, ve
     try {
       const msg = JSON.parse(event.nativeEvent.data);
       if (msg?.type === 'follow') setFollowing(!!msg.value);
-    } catch {}
+    } catch { }
   }, []);
 
   /** Trang mới tải thì camera luôn bám xe. */
@@ -94,5 +134,5 @@ export function useRescueNavigation({ webRef, requestId, destination, origin, ve
     setFollowing(true);
   }, [resendToMap]);
 
-  return { routeInfo, following, recenter, onMapMessage, onMapLoadEnd };
+  return { routeInfo, route, following, recenter, onMapMessage, onMapLoadEnd };
 }

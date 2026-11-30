@@ -14,12 +14,14 @@ import com.sras.backend.security.JwtService;
 import com.sras.backend.service.ClerkUserApiClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,15 +53,21 @@ class ClerkGoogleExchangeTest {
         userRepository = mock(UserRepository.class);
         clerkTokenVerifier = mock(ClerkTokenVerifier.class);
         clerkUserApiClient = mock(ClerkUserApiClient.class);
-        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
+        when(passwordEncoder.encode(anyString())).thenReturn("hashed_pass");
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+            User u = inv.getArgument(0);
+            if (u.getId() == null) u.setId(99L);
+            return u;
+        });
 
         jwtService = new JwtService(
                 "Y2hhbmdlLW1lLXRoaXMtaXMtYS1kZXYtb25seS1zZWNyZXQtMTIzNDU2Nzg5MA==",
                 900_000L, 604_800_000L, 900_000L);
 
         service = new AuthServiceImpl(userRepository, null, mock(RefreshTokenRepository.class),
-                null, mock(AuditLogRepository.class), null, null, null, null, jwtService, null, null,
-                clerkTokenVerifier, clerkUserApiClient, null);
+                null, mock(AuditLogRepository.class), null, null, null, passwordEncoder, jwtService, null, null,
+                clerkTokenVerifier, clerkUserApiClient, null, null);
 
         // Session token mặc định của Clerk không mang email → phải gọi Clerk Backend API
         when(clerkTokenVerifier.verifyAndGetJwt(CLERK_TOKEN)).thenReturn(clerkJwt(null));
@@ -101,16 +109,18 @@ class ClerkGoogleExchangeTest {
     }
 
     @Test
-    void newGoogleUserGetsTicketWithoutProvider() {
+    void newGoogleUserAutoRegistersWithoutMandatoryPhone() {
         when(clerkUserApiClient.fetchUser(CLERK_USER_ID))
                 .thenReturn(new ClerkUserApiClient.ClerkUser("moi@gmail.com", "Khách mới", null));
         when(userRepository.findByEmail("moi@gmail.com")).thenReturn(Optional.empty());
 
         ClerkExchangeResponse res = service.clerkExchange(request(null));
 
-        assertFalse(res.isExists());
-        assertEquals("moi@gmail.com", jwtService.parseRegistrationTicket(res.getRegistrationToken()).getSubject());
-        assertNull(jwtService.parseRegistrationTicket(res.getRegistrationToken()).get("provider", String.class));
+        assertTrue(res.isExists());
+        assertEquals("moi@gmail.com", res.getEmail());
+        assertNotNull(res.getAuth());
+        assertEquals("moi@gmail.com", res.getAuth().getUser().getEmail());
+        assertEquals("Khách mới", res.getAuth().getUser().getFullName());
     }
 
     private static Jwt clerkJwt(String emailClaim) {

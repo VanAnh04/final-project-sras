@@ -373,10 +373,10 @@ export default function LoginScreen() {
           </Text>
         </View>
 
-        {/* Social Login Button (Google) */}
+        {/* Social Login Buttons (Google & Apple - 1 hàng ngang) */}
         <View style={styles.socialRow}>
           <TouchableOpacity
-            style={styles.googleBtnFull}
+            style={styles.googleBtnHalf}
             onPress={signInWithGoogle}
             disabled={isLoading || isGoogleLoading || isAppleLoading}
             activeOpacity={0.8}
@@ -388,17 +388,18 @@ export default function LoginScreen() {
                 <View style={styles.googleIconBox}>
                   <Text style={styles.googleIconText}>G</Text>
                 </View>
-                <Text style={styles.googleBtnText}>Đăng nhập bằng Google</Text>
+                <Text style={styles.googleBtnText}>Google</Text>
               </View>
             )}
           </TouchableOpacity>
 
           <AppleSignInButton
-            label="Đăng nhập bằng Apple"
+            label="Apple"
             onPress={signInWithApple}
             loading={isAppleLoading}
             disabled={isLoading || isGoogleLoading}
-            style={styles.appleBtn}
+            style={styles.appleBtnHalf}
+            textStyle={styles.appleBtnText}
           />
         </View>
 
@@ -679,15 +680,18 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   socialRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     marginBottom: 20,
   },
-  googleBtnFull: {
-    width: '100%',
+  googleBtnHalf: {
+    flex: 1,
+    height: 48,
     backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     borderRadius: 14,
-    paddingVertical: 13,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',
@@ -700,7 +704,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 8,
   },
   googleIconBox: {
     width: 22,
@@ -716,12 +720,22 @@ const styles = StyleSheet.create({
     fontWeight: '900',
   },
   googleBtnText: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '700',
     color: '#1e293b',
   },
-  appleBtn: {
-    marginTop: 10,
+  appleBtnHalf: {
+    flex: 1,
+    height: 48,
+    paddingVertical: 0,
+    marginTop: 0,
+    borderRadius: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  appleBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
   },
   dividerRow: {
     flexDirection: 'row',

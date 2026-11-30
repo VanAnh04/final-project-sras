@@ -115,14 +115,14 @@ export default function StaffLocationPusher() {
           if (last?.coords && !cancelled) {
             curPosRef.current = { lat: last.coords.latitude, lng: last.coords.longitude };
           }
-        } catch {}
+        } catch { }
 
         try {
           const current = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
           if (current?.coords && !cancelled) {
             curPosRef.current = { lat: current.coords.latitude, lng: current.coords.longitude };
           }
-        } catch {}
+        } catch { }
 
         sub = await Location.watchPositionAsync(
           { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 100, distanceInterval: 0 },
@@ -131,7 +131,7 @@ export default function StaffLocationPusher() {
             curPosRef.current = { lat: pos.coords.latitude, lng: pos.coords.longitude };
           }
         );
-      } catch {}
+      } catch { }
     })();
 
     return () => {

@@ -19,6 +19,19 @@ public interface UserRepository extends JpaRepository<User, Long>, JpaSpecificat
     Optional<User> findByPhone(String phone);
     
     Optional<User> findByEmail(String email);
+
+    default Optional<User> findByIdentifier(String identifier) {
+        if (identifier == null || identifier.isBlank()) {
+            return Optional.empty();
+        }
+        String trimmed = identifier.trim();
+        if (trimmed.contains("@")) {
+            return findByEmail(trimmed.toLowerCase());
+        }
+        return findFirstByPhoneIn(com.sras.backend.util.PhoneUtils.phoneVariants(trimmed))
+                .or(() -> findByPhone(trimmed))
+                .or(() -> findByEmail(trimmed.toLowerCase()));
+    }
     
     boolean existsByPhone(String phone);
 

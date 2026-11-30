@@ -15,7 +15,7 @@ import { useClerk } from '@clerk/expo';
 interface User {
   id: number;
   fullName: string;
-  phone: string;
+  phone?: string | null;
   email: string;
   avatarUrl: string;
   role: string;

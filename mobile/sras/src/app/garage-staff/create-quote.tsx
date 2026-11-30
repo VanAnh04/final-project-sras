@@ -11,8 +11,9 @@ import {
   Modal,
   Platform,
   Alert,
+  StatusBar,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import {
@@ -59,11 +60,20 @@ export interface ServiceItem {
   minPrice?: number;
   maxPrice?: number;
   selected: boolean;
+  quantity?: number;
   code?: string;
   categoryId?: number;
   categoryName?: string;
   categoryVehicleType?: string;
   unit?: string;
+  itemType?: 'LABOR' | 'PART' | string;
+  unitLabel?: string;
+  availableQty?: number | null;
+  onHandQty?: number | null;
+  reservedQty?: number | null;
+  minStockQty?: number | null;
+  lowStock?: boolean;
+  outOfStock?: boolean;
 }
 
 export interface CategoryGroup {
@@ -79,6 +89,8 @@ const QUICK_PRICES = [30000, 50000, 100000, 150000, 200000];
 
 export default function CreateQuoteScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const topPadding = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0);
   const params = useLocalSearchParams<{ id?: string }>();
   const requestId = params.id ? parseInt(params.id, 10) : NaN;
 
@@ -364,11 +376,20 @@ export default function CreateQuoteScreen() {
               minPrice: item.minPrice,
               maxPrice: item.maxPrice,
               selected: false,
+              quantity: 1,
               code: item.serviceCode || item.code,
               categoryId: item.categoryId || (item.category ? item.category.id : undefined),
               categoryName: item.categoryName || (item.category ? item.category.name : undefined),
               categoryVehicleType: item.categoryVehicleType,
               unit: item.unit,
+              itemType: item.itemType || 'LABOR',
+              unitLabel: item.unitLabel || 'Cái',
+              availableQty: item.availableQty,
+              onHandQty: item.onHandQty,
+              reservedQty: item.reservedQty,
+              minStockQty: item.minStockQty,
+              lowStock: item.lowStock,
+              outOfStock: item.outOfStock,
             };
           });
 
@@ -387,10 +408,50 @@ export default function CreateQuoteScreen() {
     };
   }, [job?.garage?.id, job?.vehicleType]);
 
-  // Toggle chọn dịch vụ
+  // Toggle chọn dịch vụ (có kiểm tra tồn kho khả dụng đối với Phụ tùng)
   const toggleService = (id: number) => {
+    const target = services.find((s) => s.id === id);
+    if (
+      target &&
+      !target.selected &&
+      target.itemType === 'PART' &&
+      (target.outOfStock || (target.availableQty !== null && target.availableQty !== undefined && target.availableQty <= 0))
+    ) {
+      setWarnModal({
+        visible: true,
+        title: 'Phụ tùng đã hết trong kho Gara',
+        message: `Mặt hàng "${target.name}" hiện đã hết tồn kho khả dụng (Tồn thực tế: ${target.onHandQty ?? 0}, Đang giữ cho đơn khác: ${target.reservedQty ?? 0}). Vui lòng báo Chủ Gara nhập kho trước khi lập báo giá hạng mục này.`,
+        type: 'error',
+      });
+      return;
+    }
+
     setServices((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, selected: !s.selected } : s))
+      prev.map((s) => (s.id === id ? { ...s, selected: !s.selected, quantity: 1 } : s))
+    );
+  };
+
+  // Tăng / giảm số lượng phụ tùng (giới hạn không vượt quá tồn kho khả dụng)
+  const changeServiceQuantity = (id: number, delta: number) => {
+    setServices((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const curQty = s.quantity || 1;
+        const maxQty =
+          s.itemType === 'PART' && s.availableQty != null && s.availableQty > 0
+            ? s.availableQty
+            : 20;
+        const nextQty = Math.max(1, Math.min(maxQty, curQty + delta));
+        if (curQty + delta > maxQty) {
+          setWarnModal({
+            visible: true,
+            title: 'Vượt quá số lượng tồn kho',
+            message: `Kho Gara hiện chỉ còn tối đa ${maxQty} ${s.unitLabel || 'Cái'} "${s.name}" khả dụng.`,
+            type: 'warn',
+          });
+        }
+        return { ...s, quantity: nextQty };
+      })
     );
   };
 
@@ -604,7 +665,7 @@ export default function CreateQuoteScreen() {
 
   // Tính tổng chi phí
   const selectedServices = services.filter((s) => s.selected);
-  const totalCatalogPrice = selectedServices.reduce((acc, s) => acc + s.price, 0);
+  const totalCatalogPrice = selectedServices.reduce((acc, s) => acc + s.price * (s.quantity || 1), 0);
 
   // Phí sửa chữa đơn giản ngoài danh mục
   const customPriceNum = hasCustomRepair && customPrice.trim()
@@ -725,7 +786,7 @@ export default function CreateQuoteScreen() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, topPadding > 0 && { paddingTop: Math.max(12, topPadding) }]}>
         <TouchableOpacity
           onPress={() => {
             resetQuoteForm();
@@ -1068,37 +1129,121 @@ export default function CreateQuoteScreen() {
                 {/* Danh sách Dịch vụ bên trong danh mục */}
                 {isExpanded && (
                   <View style={styles.categoryBody}>
-                    {group.services.map((service) => (
-                      <TouchableOpacity
-                        key={service.id}
-                        style={[
-                          styles.serviceItemCard,
-                          service.selected && styles.serviceItemCardSelected,
-                        ]}
-                        onPress={() => toggleService(service.id)}
-                        activeOpacity={0.85}
-                      >
-                        <View style={[styles.checkbox, service.selected && styles.checkboxSelected]}>
-                          {service.selected && <Check size={14} color="#FFFFFF" strokeWidth={3} />}
-                        </View>
-                        <View style={{ flex: 1, paddingRight: 8 }}>
-                          <Text style={[styles.serviceName, service.selected && styles.serviceNameSelected]}>
-                            {service.name}
-                          </Text>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 }}>
-                            {service.code ? (
-                              <Text style={styles.serviceCode}>Mã: {service.code}</Text>
-                            ) : null}
-                            {service.unit ? (
-                              <Text style={styles.serviceUnit}>ĐVT: {service.unit}</Text>
+                    {group.services.map((service) => {
+                      const isPart = service.itemType === 'PART';
+                      const isOut =
+                        isPart &&
+                        (service.outOfStock ||
+                          (service.availableQty !== null &&
+                            service.availableQty !== undefined &&
+                            service.availableQty <= 0));
+                      const isLow = isPart && !isOut && service.lowStock;
+                      const qty = service.quantity || 1;
+
+                      return (
+                        <TouchableOpacity
+                          key={service.id}
+                          style={[
+                            styles.serviceItemCard,
+                            service.selected && styles.serviceItemCardSelected,
+                            isOut && { opacity: 0.6, backgroundColor: '#F8FAFC' },
+                          ]}
+                          onPress={() => toggleService(service.id)}
+                          activeOpacity={0.85}
+                        >
+                          <View style={[styles.checkbox, service.selected && styles.checkboxSelected]}>
+                            {service.selected && <Check size={14} color="#FFFFFF" strokeWidth={3} />}
+                          </View>
+                          <View style={{ flex: 1, marginRight: 8, justifyContent: 'center' }}>
+                            <Text style={[styles.serviceName, service.selected && styles.serviceNameSelected]}>
+                              {service.name}
+                            </Text>
+                            {(service.code || service.unit) && (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 3 }}>
+                                {service.code ? (
+                                  <Text
+                                    style={[styles.serviceCode, { flexShrink: 1 }]}
+                                    numberOfLines={1}
+                                    ellipsizeMode="tail"
+                                  >
+                                    Mã: {service.code}
+                                  </Text>
+                                ) : null}
+                                {service.unit ? (
+                                  <Text style={[styles.serviceUnit, { flexShrink: 0 }]}>
+                                    {service.code ? ' · ' : ''}ĐVT: {service.unit}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            )}
+                            {isPart && service.availableQty !== null && service.availableQty !== undefined ? (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                                <View
+                                  style={{
+                                    paddingHorizontal: 8,
+                                    paddingVertical: 2.5,
+                                    borderRadius: 6,
+                                    backgroundColor: isOut ? '#FEF2F2' : '#FFF7ED',
+                                    borderWidth: 1,
+                                    borderColor: isOut ? '#FECACA' : '#FED7AA',
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: '700',
+                                      color: isOut ? '#DC2626' : '#EA580C',
+                                    }}
+                                  >
+                                    {isOut
+                                      ? 'Hết hàng'
+                                      : `Kho còn: ${service.availableQty} ${service.unitLabel || service.unit || 'Cái'}`}
+                                  </Text>
+                                </View>
+                              </View>
                             ) : null}
                           </View>
-                        </View>
-                        <Text style={[styles.servicePrice, service.selected && styles.servicePriceSelected]}>
-                          {formatVnd(service.price)}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
+
+                          <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                            <View style={styles.servicePriceWrap}>
+                              <Text style={[styles.servicePrice, service.selected && styles.servicePriceSelected]}>
+                                {formatVnd(service.price * qty)}
+                              </Text>
+                            </View>
+
+                            {service.selected && isPart && (
+                              <View
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  backgroundColor: '#FFFFFF',
+                                  borderRadius: 8,
+                                  borderWidth: 1,
+                                  borderColor: '#FED7AA',
+                                  overflow: 'hidden',
+                                }}
+                              >
+                                <TouchableOpacity
+                                  onPress={() => changeServiceQuantity(service.id, -1)}
+                                  style={{ paddingHorizontal: 8, paddingVertical: 3, backgroundColor: '#FFF7ED' }}
+                                >
+                                  <Text style={{ fontWeight: '900', color: '#EA580C', fontSize: 13 }}>−</Text>
+                                </TouchableOpacity>
+                                <Text style={{ paddingHorizontal: 8, fontSize: 12, fontWeight: '800', color: '#0F172A' }}>
+                                  {qty}
+                                </Text>
+                                <TouchableOpacity
+                                  onPress={() => changeServiceQuantity(service.id, 1)}
+                                  style={{ paddingHorizontal: 8, paddingVertical: 3, backgroundColor: '#FFF7ED' }}
+                                >
+                                  <Text style={{ fontWeight: '900', color: '#EA580C', fontSize: 13 }}>+</Text>
+                                </TouchableOpacity>
+                              </View>
+                            )}
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })}
                   </View>
                 )}
               </View>
@@ -1993,8 +2138,14 @@ const styles = StyleSheet.create({
   serviceNameSelected: { color: '#0F172A', fontWeight: '800' },
   serviceCode: { fontSize: 11, color: '#64748B' },
   serviceUnit: { fontSize: 11, color: '#64748B' },
-  servicePrice: { fontSize: 13.5, fontWeight: '700', color: '#475569' },
-  servicePriceSelected: { color: BRAND_ORANGE, fontWeight: '800' },
+  servicePriceWrap: {
+    minWidth: 84,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    paddingLeft: 6,
+  },
+  servicePrice: { fontSize: 13.5, fontWeight: '700', color: '#475569', textAlign: 'right' },
+  servicePriceSelected: { color: BRAND_ORANGE, fontWeight: '800', textAlign: 'right' },
   // Thẻ Sửa chữa đơn giản
   customSectionCard: {
     backgroundColor: '#FFFFFF',
