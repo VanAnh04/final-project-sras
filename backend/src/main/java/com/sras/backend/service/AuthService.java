@@ -30,6 +30,13 @@ public interface AuthService {
 
     void sendEmailOtp(com.sras.backend.dto.request.SendEmailOtpRequest request);
     void verifyEmailOtp(com.sras.backend.dto.request.VerifyEmailOtpRequest request);
+
+    /** Gửi OTP SMS xác thực số điện thoại cho tài khoản đang đăng nhập (Google/Apple/Email). */
+    void sendPhoneLinkOtp(String principal, com.sras.backend.dto.request.SendPhoneOtpRequest request);
+
+    /** Xác thực OTP SMS và gắn số điện thoại chính chủ vào tài khoản đang đăng nhập. */
+    AuthResponse.UserDetails verifyPhoneLinkOtp(String principal, com.sras.backend.dto.request.VerifyPhoneOtpRequest request);
+
     /** Sửa hồ sơ của chính người đang đăng nhập ({@code principal} = SĐT trong JWT). */
     AuthResponse.UserDetails updateProfile(String principal, com.sras.backend.dto.request.UpdateProfileRequest request);
 

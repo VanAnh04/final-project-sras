@@ -82,7 +82,7 @@ class AppleSignInFlowTest {
 
         service = new AuthServiceImpl(userRepository, otpCodeRepository, mock(RefreshTokenRepository.class),
                 null, auditLogRepository, null, null, null, passwordEncoder, jwtService, null, null,
-                clerkTokenVerifier, clerkUserApiClient, null);
+                clerkTokenVerifier, clerkUserApiClient, null, null);
 
         when(clerkTokenVerifier.verifyAndGetUserId(CLERK_TOKEN)).thenReturn(CLERK_USER_ID);
     }
@@ -115,24 +115,19 @@ class AppleSignInFlowTest {
     }
 
     @Test
-    void newUserGetsAppleTicketThenRegistersWithOtp() {
+    void newUserAutoRegistersWithAppleWithoutMandatoryPhone() {
         when(clerkUserApiClient.fetchUser(CLERK_USER_ID))
                 .thenReturn(new ClerkUserApiClient.ClerkUser(RELAY_EMAIL, "Nguyễn Văn A", null));
         when(userRepository.findByEmail(RELAY_EMAIL)).thenReturn(Optional.empty());
 
         ClerkExchangeResponse res = service.appleExchange(exchangeRequest(null));
 
-        assertFalse(res.isExists());
+        assertTrue(res.isExists());
         assertEquals(RELAY_EMAIL, res.getEmail());
-        assertEquals("APPLE", jwtService.parseRegistrationTicket(res.getRegistrationToken()).get("provider", String.class));
-
-        givenValidOtp("123456");
-        AuthResponse auth = service.clerkRegisterWithOtp(registerRequest(res.getRegistrationToken(), "123456"));
-
-        assertEquals(RELAY_EMAIL, auth.getUser().getEmail());
-        assertEquals(PHONE, auth.getUser().getPhone());
-        assertEquals("Nguyễn Văn A", auth.getUser().getFullName());
-        assertEquals(UserRole.CUSTOMER, auth.getUser().getRole());
+        assertNotNull(res.getAuth());
+        assertEquals(RELAY_EMAIL, res.getAuth().getUser().getEmail());
+        assertEquals("Nguyễn Văn A", res.getAuth().getUser().getFullName());
+        assertEquals(UserRole.CUSTOMER, res.getAuth().getUser().getRole());
         assertEquals(List.of("REGISTER_APPLE"), auditActions());
     }
 
@@ -145,6 +140,7 @@ class AppleSignInFlowTest {
 
         ClerkExchangeResponse res = service.appleExchange(exchangeRequest(null));
 
+        assertTrue(res.isExists());
         assertEquals("Người dùng Apple", res.getFullName());
     }
 

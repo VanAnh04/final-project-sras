@@ -12,6 +12,8 @@ export interface UpdateProfilePayload {
 export interface ClerkExchangeResult {
   /** true → tài khoản đã có, đăng nhập luôn bằng `auth`. */
   exists: boolean;
+  /** true nếu là tài khoản vừa mới được tạo lần đầu qua Apple / Google. */
+  isNewUser?: boolean;
   email: string;
   fullName: string;
   avatarUrl?: string | null;
@@ -23,7 +25,7 @@ export interface ClerkExchangeResult {
     user: {
       id: number;
       fullName: string;
-      phone: string;
+      phone?: string | null;
       email: string;
       avatarUrl: string;
       role: string;
@@ -36,6 +38,18 @@ export const authApi = {
   // Đăng nhập Apple qua Clerk: đổi session token Clerk lấy JWT hệ thống (user mới nhận registrationToken)
   appleExchange: async (clerkToken: string): Promise<ClerkExchangeResult> => {
     const response = await axiosClient.post('/auth/clerk/apple/exchange', { clerkToken });
+    return response.data;
+  },
+
+  // Gửi mã OTP liên kết SĐT (khi đặt đơn cứu hộ lần đầu)
+  sendPhoneOtp: async (phone: string) => {
+    const response = await axiosClient.post('/auth/phone/send-otp', { phone });
+    return response.data;
+  },
+
+  // Xác thực mã OTP và liên kết SĐT vào tài khoản
+  verifyPhoneOtp: async (phone: string, otpCode: string) => {
+    const response = await axiosClient.post('/auth/phone/verify-otp', { phone, otpCode });
     return response.data;
   },
 

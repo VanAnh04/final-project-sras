@@ -55,7 +55,7 @@ public class GarageOpsController {
         if (authentication == null || authentication.getName() == null) {
             throw new UnauthorizedException("Vui lòng đăng nhập để tiếp tục");
         }
-        return userRepository.findByPhone(authentication.getName())
+        return userRepository.findByIdentifier(authentication.getName())
                 .orElseThrow(() -> new UnauthorizedException("Không tìm thấy thông tin người dùng"));
     }
 }

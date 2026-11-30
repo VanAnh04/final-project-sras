@@ -67,6 +67,7 @@ public class AuthServiceImpl implements AuthService {
     private final com.sras.backend.security.ClerkTokenVerifier clerkTokenVerifier;
     private final ClerkUserApiClient clerkUserApiClient;
     private final com.sras.backend.service.FileStorageService fileStorageService;
+    private final com.sras.backend.service.NotificationService notificationService;
 
     private final java.util.Map<String, EmailOtpEntry> emailOtpCache = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -91,12 +92,16 @@ public class AuthServiceImpl implements AuthService {
             throw new BadRequestException("You can only register as CUSTOMER or GARAGE_OWNER");
         }
 
-        String cleanPhone = PhoneUtils.normalizeVnPhone(request.getPhone());
-        String cleanEmail = (request.getEmail() != null && !request.getEmail().trim().isEmpty())
-                ? request.getEmail().trim().toLowerCase()
-                : null;
+        boolean hasPhone = request.getPhone() != null && !request.getPhone().trim().isEmpty();
+        boolean hasEmail = request.getEmail() != null && !request.getEmail().trim().isEmpty();
+        if (!hasPhone && !hasEmail) {
+            throw new BadRequestException("Vui lòng cung cấp Số điện thoại hoặc Email để đăng ký.");
+        }
 
-        if (userRepository.existsByPhoneIn(PhoneUtils.phoneVariants(cleanPhone))) {
+        String cleanPhone = hasPhone ? PhoneUtils.normalizeVnPhone(request.getPhone()) : null;
+        String cleanEmail = hasEmail ? request.getEmail().trim().toLowerCase() : null;
+
+        if (cleanPhone != null && userRepository.existsByPhoneIn(PhoneUtils.phoneVariants(cleanPhone))) {
             throw new BadRequestException("Số điện thoại này đã được đăng ký trong hệ thống.");
         }
 
@@ -110,7 +115,7 @@ public class AuthServiceImpl implements AuthService {
         user.setEmail(cleanEmail);
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
         user.setRole(request.getRole());
-        user.setIsPhoneVerified(false);
+        user.setIsPhoneVerified(cleanPhone == null); // Đăng ký bằng Email thì không cần xác minh SĐT ngay
         user.setStatus(UserStatus.ACTIVE);
         user.setDebtAmount(0L);
         user.setIsBlockedByDebt(false);
@@ -145,7 +150,27 @@ public class AuthServiceImpl implements AuthService {
             customerVehicleRepository.save(vehicle);
         }
 
-        generateAndSendOtp(cleanPhone);
+        if (cleanPhone != null) {
+            generateAndSendOtp(cleanPhone);
+        } else {
+            sendWelcomeNotification(user);
+        }
+    }
+
+    private void sendWelcomeNotification(User user) {
+        if (notificationService == null || user == null) return;
+        try {
+            notificationService.createNotification(
+                    user,
+                    com.sras.backend.entity.enums.NotificationType.WELCOME,
+                    "Chào mừng bạn đến với SRAS! 🎉",
+                    "Tài khoản của bạn đã được khởi tạo thành công. Chúng tôi luôn sẵn sàng hỗ trợ cứu hộ khẩn cấp 24/7 trên mọi nẻo đường.",
+                    "USER",
+                    user.getId()
+            );
+        } catch (Exception e) {
+            log.warn("Không thể gửi thông báo chào mừng cho user {}: {}", user.getId(), e.getMessage());
+        }
     }
 
     private void generateAndSendOtp(String phone) {
@@ -222,8 +247,13 @@ public class AuthServiceImpl implements AuthService {
         User user = userRepository.findFirstByPhoneIn(PhoneUtils.phoneVariants(phone))
                 .orElseThrow(() -> new BadRequestException("User not found"));
         
+        boolean wasUnverified = !Boolean.TRUE.equals(user.getIsPhoneVerified());
         user.setIsPhoneVerified(true);
         userRepository.save(user);
+
+        if (wasUnverified) {
+            sendWelcomeNotification(user);
+        }
 
         logAuthAudit(user, "VERIFY_OTP_LOGIN", null, "Xác thực OTP thành công, đăng nhập vào hệ thống");
 
@@ -254,7 +284,7 @@ public class AuthServiceImpl implements AuthService {
             throw new UnauthorizedException("Tài khoản đã bị khóa hoặc ngừng hoạt động");
         }
 
-        if (!user.getIsPhoneVerified()) {
+        if (user.getPhone() != null && !user.getPhone().isBlank() && !Boolean.TRUE.equals(user.getIsPhoneVerified())) {
             generateAndSendOtp(user.getPhone());
             throw new com.sras.backend.exception.PhoneNotVerifiedException(user.getPhone(), "Số điện thoại chưa được xác minh. Mã OTP mới đã được gửi.");
         }
@@ -404,6 +434,7 @@ public class AuthServiceImpl implements AuthService {
 
             return com.sras.backend.dto.response.ClerkExchangeResponse.builder()
                     .exists(true)
+                    .isNewUser(false)
                     .email(user.getEmail())
                     .fullName(user.getFullName())
                     .avatarUrl(user.getAvatarUrl())
@@ -411,14 +442,38 @@ public class AuthServiceImpl implements AuthService {
                     .build();
         }
 
-        // Customer mới → phát vé đăng ký, yêu cầu bổ sung SĐT + OTP
-        String ticket = jwtService.generateRegistrationTicket(email, g.fullName(), g.avatarUrl());
+        // Customer mới qua Google → Tự động tạo tài khoản Customer trực tiếp (tuân thủ Apple Guideline 5.1.1(v) không ép nhập SĐT)
+        User newUser = new User();
+        newUser.setFullName(g.fullName() != null && !g.fullName().isBlank() ? g.fullName() : "Người dùng Google");
+        newUser.setEmail(email);
+        newUser.setPhone(null);
+        if (g.avatarUrl() != null && !g.avatarUrl().isBlank()) {
+            newUser.setAvatarUrl(g.avatarUrl());
+        } else {
+            String nameForAvatar = (newUser.getFullName() != null && !newUser.getFullName().isBlank())
+                    ? newUser.getFullName().trim() : "User";
+            String encodedName = java.net.URLEncoder.encode(nameForAvatar, java.nio.charset.StandardCharsets.UTF_8);
+            newUser.setAvatarUrl("https://ui-avatars.com/api/?name=" + encodedName + "&background=ea580c&color=fff&size=256&bold=true");
+        }
+        newUser.setPasswordHash(passwordEncoder.encode(java.util.UUID.randomUUID().toString()));
+        newUser.setRole(UserRole.CUSTOMER);
+        newUser.setIsPhoneVerified(false);
+        newUser.setStatus(UserStatus.ACTIVE);
+        newUser.setDebtAmount(0L);
+        newUser.setIsBlockedByDebt(false);
+        newUser.setLastLoginAt(OffsetDateTime.now());
+        newUser = userRepository.save(newUser);
+        sendWelcomeNotification(newUser);
+
+        logAuthAudit(newUser, "REGISTER_GOOGLE", null, "Đăng ký tài khoản qua Google (" + email + ")");
+
         return com.sras.backend.dto.response.ClerkExchangeResponse.builder()
-                .exists(false)
-                .email(email)
-                .fullName(g.fullName())
-                .avatarUrl(g.avatarUrl())
-                .registrationToken(ticket)
+                .exists(true)
+                .isNewUser(true)
+                .email(newUser.getEmail())
+                .fullName(newUser.getFullName())
+                .avatarUrl(newUser.getAvatarUrl())
+                .auth(buildAuthResponse(newUser))
                 .build();
     }
 
@@ -467,6 +522,7 @@ public class AuthServiceImpl implements AuthService {
 
             return com.sras.backend.dto.response.ClerkExchangeResponse.builder()
                     .exists(true)
+                    .isNewUser(false)
                     .email(user.getEmail())
                     .fullName(user.getFullName())
                     .avatarUrl(user.getAvatarUrl())
@@ -474,14 +530,38 @@ public class AuthServiceImpl implements AuthService {
                     .build();
         }
 
-        // Customer mới → vé đăng ký (đánh dấu APPLE), bổ sung SĐT + OTP qua /clerk/send-otp + /clerk/register
-        String ticket = jwtService.generateRegistrationTicket(email, fullName, clerkUser.avatarUrl(), "APPLE");
+        // Customer mới qua Apple → Tự động tạo tài khoản Customer trực tiếp (tuân thủ Apple Guideline 5.1.1(v) không ép nhập SĐT)
+        User newUser = new User();
+        newUser.setFullName(fullName != null && !fullName.isBlank() ? fullName : "Người dùng Apple");
+        newUser.setEmail(email);
+        newUser.setPhone(null);
+        if (clerkUser.avatarUrl() != null && !clerkUser.avatarUrl().isBlank()) {
+            newUser.setAvatarUrl(clerkUser.avatarUrl());
+        } else {
+            String nameForAvatar = (newUser.getFullName() != null && !newUser.getFullName().isBlank())
+                    ? newUser.getFullName().trim() : "User";
+            String encodedName = java.net.URLEncoder.encode(nameForAvatar, java.nio.charset.StandardCharsets.UTF_8);
+            newUser.setAvatarUrl("https://ui-avatars.com/api/?name=" + encodedName + "&background=ea580c&color=fff&size=256&bold=true");
+        }
+        newUser.setPasswordHash(passwordEncoder.encode(java.util.UUID.randomUUID().toString()));
+        newUser.setRole(UserRole.CUSTOMER);
+        newUser.setIsPhoneVerified(false);
+        newUser.setStatus(UserStatus.ACTIVE);
+        newUser.setDebtAmount(0L);
+        newUser.setIsBlockedByDebt(false);
+        newUser.setLastLoginAt(OffsetDateTime.now());
+        newUser = userRepository.save(newUser);
+        sendWelcomeNotification(newUser);
+
+        logAuthAudit(newUser, "REGISTER_APPLE", null, "Đăng ký tài khoản qua Apple (" + email + ")");
+
         return com.sras.backend.dto.response.ClerkExchangeResponse.builder()
-                .exists(false)
-                .email(email)
-                .fullName(fullName)
-                .avatarUrl(clerkUser.avatarUrl())
-                .registrationToken(ticket)
+                .exists(true)
+                .isNewUser(true)
+                .email(newUser.getEmail())
+                .fullName(newUser.getFullName())
+                .avatarUrl(newUser.getAvatarUrl())
+                .auth(buildAuthResponse(newUser))
                 .build();
     }
 
@@ -545,6 +625,7 @@ public class AuthServiceImpl implements AuthService {
         user.setIsBlockedByDebt(false);
         user.setLastLoginAt(OffsetDateTime.now());
         user = userRepository.save(user);
+        sendWelcomeNotification(user);
 
         if (apple) {
             logAuthAudit(user, "REGISTER_APPLE", null, "Đăng ký tài khoản qua Apple (" + email + ") - SĐT: " + phone);
@@ -578,6 +659,7 @@ public class AuthServiceImpl implements AuthService {
 
             return com.sras.backend.dto.response.ClerkExchangeResponse.builder()
                     .exists(true)
+                    .isNewUser(false)
                     .email(user.getEmail())
                     .fullName(user.getFullName())
                     .avatarUrl(user.getAvatarUrl())
@@ -758,9 +840,56 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     @Transactional
+    public void sendPhoneLinkOtp(String principal, com.sras.backend.dto.request.SendPhoneOtpRequest request) {
+        User user = userRepository.findByIdentifier(principal)
+                .orElseThrow(() -> new UnauthorizedException("Vui lòng đăng nhập để tiếp tục"));
+
+        String phone = PhoneUtils.normalizeVnPhone(request.getPhone());
+        Optional<User> existing = userRepository.findFirstByPhoneIn(PhoneUtils.phoneVariants(phone));
+        if (existing.isPresent() && !existing.get().getId().equals(user.getId())) {
+            throw new BadRequestException("Số điện thoại này đã được sử dụng bởi một tài khoản khác.");
+        }
+
+        generateAndSendOtp(phone);
+    }
+
+    @Override
+    @Transactional
+    public AuthResponse.UserDetails verifyPhoneLinkOtp(String principal, com.sras.backend.dto.request.VerifyPhoneOtpRequest request) {
+        User user = userRepository.findByIdentifier(principal)
+                .orElseThrow(() -> new UnauthorizedException("Vui lòng đăng nhập để tiếp tục"));
+
+        String phone = PhoneUtils.normalizeVnPhone(request.getPhone());
+        Optional<User> existing = userRepository.findFirstByPhoneIn(PhoneUtils.phoneVariants(phone));
+        if (existing.isPresent() && !existing.get().getId().equals(user.getId())) {
+            throw new BadRequestException("Số điện thoại này đã được sử dụng bởi một tài khoản khác.");
+        }
+
+        verifyPhoneOtpOrThrow(phone, request.getOtpCode().trim());
+
+        user.setPhone(phone);
+        user.setIsPhoneVerified(true);
+        user.setContactChangedAt(OffsetDateTime.now());
+        user = userRepository.save(user);
+
+        logAuthAudit(user, "LINK_PHONE", null, "Xác thực và liên kết số điện thoại thành công (" + phone + ")");
+
+        return AuthResponse.UserDetails.builder()
+                .id(user.getId())
+                .fullName(user.getFullName())
+                .phone(user.getPhone())
+                .email(user.getEmail())
+                .avatarUrl(user.getAvatarUrl())
+                .role(user.getRole())
+                .isPhoneVerified(user.getIsPhoneVerified())
+                .build();
+    }
+
+    @Override
+    @Transactional
     public AuthResponse.UserDetails updateProfile(String principal, com.sras.backend.dto.request.UpdateProfileRequest request) {
         // Chỉ sửa được hồ sơ của chính mình — không tin userId/phone trong body.
-        User user = userRepository.findByPhone(principal)
+        User user = userRepository.findByIdentifier(principal)
                 .orElseThrow(() -> new UnauthorizedException("Không tìm thấy thông tin tài khoản người dùng"));
 
         // Cập nhật họ tên

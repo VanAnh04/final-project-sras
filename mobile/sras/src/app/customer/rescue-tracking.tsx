@@ -482,20 +482,22 @@ export default function RescueTrackingScreen() {
     return { lat: 21.0285, lng: 105.8542 }; // Mặc định Hà Nội
   }, [params.lat, params.lng]);
 
-  // Tạo mapHtml 1 lần duy nhất, tránh reload lại WebView liên tục mỗi chu kỳ polling
+  const pickupLat = data?.pickupLat;
+  const pickupLng = data?.pickupLng;
+
+  // Tạo mapHtml bám toạ độ điểm đón thật của khách, tránh reload lại WebView liên tục mỗi chu kỳ polling
   const mapHtml = useMemo(() => {
-    const lat = data?.pickupLat ?? initialCoord.lat;
-    const lng = data?.pickupLng ?? initialCoord.lng;
+    const lat = pickupLat ?? initialCoord.lat;
+    const lng = pickupLng ?? initialCoord.lng;
     return buildNavMapHtml(lat, lng, {
       camera: 'watch',
       destinationColor: BRAND,
       fitPadding: { top: 80, left: 50, right: 50, bottom: SHEET_MIN + 25 },
     });
-  }, [initialCoord.lat, initialCoord.lng]);
+  }, [pickupLat, pickupLng, initialCoord.lat, initialCoord.lng]);
 
   // Định vị người nhân viên sửa chữa của gara:
-  // CHỈ lấy tọa độ GPS của người nhân viên sửa chữa (rescuerLat, rescuerLng).
-  // Tuyệt đối KHÔNG lấy tọa độ của Gara để theo dõi chính xác vị trí thực tế giữa khách hàng và nhân viên sửa chữa.
+  // Lấy toạ độ GPS thời gian thực của thợ, tự động fallback về Gara nếu thợ vừa nhận đơn chưa gửi GPS
   const rescuerCoord = useMemo(() => {
     if (data?.rescuerLat != null && data?.rescuerLng != null) {
       return { lat: data.rescuerLat, lng: data.rescuerLng };
@@ -505,17 +507,50 @@ export default function RescueTrackingScreen() {
 
   // Xe tới khách, hoặc về garage khi kéo xe. Vị trí xe chỉ tới theo từng lần poll nên bản đồ tự nội suy giữa hai điểm.
   const target = useRescueTarget(data);
-  const { routeInfo, pushFix, onMapLoadEnd: resendToMap } = useRouteTracker({
+  const [mainCameraMode, setMainCameraMode] = useState<'watch' | 'follow'>('watch');
+
+  const {
+    routeInfo,
+    route,
+    following,
+    recenter,
+    onMapMessage,
+    pushFix,
+    callMap,
+    onMapLoadEnd: resendToMap,
+  } = useRouteTracker({
     webRef,
     destination: target.routeTo,
-    origin: rescuerCoord,
+    origin: rescuerCoord ?? target.startFrom,
     vehicle: data?.vehicleType === 'MOTORBIKE' ? 'bike' : 'car',
     straightLineFallback: true,
   });
 
   useEffect(() => {
-    if (rescuerCoord) pushFix({ ...rescuerCoord, timestamp: Date.now() });
-  }, [rescuerCoord, pushFix]);
+    if (rescuerCoord) {
+      pushFix({
+        lat: rescuerCoord.lat,
+        lng: rescuerCoord.lng,
+        timestamp: Date.now(),
+      });
+    }
+  }, [rescuerCoord?.lat, rescuerCoord?.lng, pushFix]);
+
+  const toggleMainCameraMode = useCallback(() => {
+    if (mainCameraMode === 'watch') {
+      setMainCameraMode('follow');
+      callMap('setNavMode', 'follow');
+      callMap('setFollow', true);
+    } else {
+      setMainCameraMode('watch');
+      callMap('setNavMode', 'overview');
+      callMap('setFollow', true);
+    }
+  }, [mainCameraMode, callMap]);
+
+  const handleResetNorthMain = useCallback(() => {
+    callMap('resetNorth');
+  }, [callMap]);
 
   const markerLat = target.marker?.lat ?? initialCoord.lat;
   const markerLng = target.marker?.lng ?? initialCoord.lng;
@@ -576,6 +611,64 @@ export default function RescueTrackingScreen() {
   const startFreeCall = (peer: 'GARAGE' | 'STAFF', name: string) =>
     callManager.startCall({ rescueRequestId: requestId, peer, peerName: name });
   const freeCallDisabled = !canFreeCall(status);
+
+  // ── IN-APP ĐIỀU HƯỚNG TRỰC TIẾP CỨU HỘ (KHI NHÂN VIÊN ĐANG CHẠY / KÉO XE) ──
+  const [liveNavModalVisible, setLiveNavModalVisible] = useState(false);
+  const [liveNavActiveTab, setLiveNavActiveTab] = useState<'MAP' | 'STEPS'>('MAP');
+  const [liveNavCameraMode, setLiveNavCameraMode] = useState<'follow' | 'overview'>('follow');
+  const liveNavWebRef = useRef<any>(null);
+
+  const liveNavDestination = target.routeTo;
+  const liveNavOrigin = rescuerCoord ?? target.startFrom;
+  const liveNavVehicle = data?.vehicleType === 'MOTORBIKE' ? 'bike' : 'car';
+
+  const liveNavMapHtml = useMemo(() => {
+    const lat = liveNavDestination?.lat ?? pickupLat ?? 16.0;
+    const lng = liveNavDestination?.lng ?? pickupLng ?? 108.0;
+    return buildNavMapHtml(lat, lng, {
+      camera: 'follow', // Chế độ Follow 3D bám theo xe nhân viên cứu hộ
+      destinationColor: '#ef4444',
+      fitPadding: { top: 70, left: 40, right: 40, bottom: 220 },
+    });
+  }, [liveNavDestination?.lat, liveNavDestination?.lng, pickupLat, pickupLng]);
+
+  const liveNavTracker = useRouteTracker({
+    webRef: liveNavWebRef,
+    destination: liveNavDestination,
+    origin: liveNavOrigin,
+    vehicle: liveNavVehicle,
+    straightLineFallback: true,
+  });
+
+  useEffect(() => {
+    if (rescuerCoord && liveNavModalVisible) {
+      liveNavTracker.pushFix({
+        lat: rescuerCoord.lat,
+        lng: rescuerCoord.lng,
+        timestamp: Date.now(),
+      });
+    }
+  }, [rescuerCoord?.lat, rescuerCoord?.lng, liveNavModalVisible, liveNavTracker.pushFix]);
+
+  const openLiveTracking = useCallback(() => {
+    setLiveNavModalVisible(true);
+    setLiveNavActiveTab('MAP');
+    setLiveNavCameraMode('follow');
+  }, []);
+
+  const toggleLiveCameraMode = useCallback(() => {
+    if (liveNavCameraMode === 'follow') {
+      setLiveNavCameraMode('overview');
+      liveNavWebRef.current?.injectJavaScript(`window.setNavMode && window.setNavMode('overview'); true;`);
+    } else {
+      setLiveNavCameraMode('follow');
+      liveNavTracker.recenter();
+    }
+  }, [liveNavCameraMode, liveNavTracker]);
+
+  const handleResetNorthLive = useCallback(() => {
+    liveNavWebRef.current?.injectJavaScript(`window.resetNorth && window.resetNorth(); true;`);
+  }, []);
 
   // ── IN-APP DẪN ĐƯỜNG ĐẾN GARAGE NHẬN XE ──
   const [garageNavModalVisible, setGarageNavModalVisible] = useState(false);
@@ -1078,6 +1171,7 @@ export default function RescueTrackingScreen() {
             mixedContentMode="always"
             setSupportMultipleWindows={false}
             onLoadEnd={onMapLoadEnd}
+            onMessage={onMapMessage}
             androidLayerType={Platform.OS === 'android' ? 'hardware' : undefined}
           />
         ) : (
@@ -1085,6 +1179,54 @@ export default function RescueTrackingScreen() {
             <ActivityIndicator color={BRAND} />
             <Text style={styles.mapPlaceholderText}>Đang tải bản đồ...</Text>
           </View>
+        )}
+
+        {/* Nút điều khiển bản đồ nổi khi xe đang di chuyển */}
+        {showEta && (
+          <View style={[styles.mainMapFloatingControls, { top: insets.top + 60 }]} pointerEvents="box-none">
+            <TouchableOpacity
+              style={styles.garageNavModeBtn}
+              onPress={toggleMainCameraMode}
+              activeOpacity={0.85}
+            >
+              <Compass
+                size={16}
+                color={mainCameraMode === 'follow' ? '#0284C7' : '#64748B'}
+                strokeWidth={2.4}
+              />
+              <Text
+                style={[
+                  styles.garageNavModeBtnText,
+                  mainCameraMode === 'follow' && { color: '#0284C7', fontWeight: '700' },
+                ]}
+              >
+                {mainCameraMode === 'follow' ? '3D Bám xe' : '2D Toàn cảnh'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.garageNavNorthBtn}
+              onPress={handleResetNorthMain}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.garageNavNorthBtnText}>N</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Nút định vị lại khi kéo bản đồ ra xa */}
+        {showEta && !following && (
+          <TouchableOpacity
+            style={[styles.garageNavRecenterBtn, { bottom: SHEET_MIN + 20 }]}
+            onPress={() => {
+              recenter();
+              setMainCameraMode('follow');
+            }}
+            activeOpacity={0.9}
+          >
+            <LocateFixed size={18} color="#FFFFFF" strokeWidth={2.5} />
+            <Text style={styles.garageNavRecenterText}>Về vị trí xe cứu hộ</Text>
+          </TouchableOpacity>
         )}
 
         {/* Nút nổi: back + chia sẻ vị trí cho nhân viên + chia sẻ chuyến đi (nguyên bản khách hàng) */}
@@ -1894,12 +2036,22 @@ export default function RescueTrackingScreen() {
                       {routeInfo ? ` Còn khoảng ${routeInfo.distanceKm.toFixed(1)} km.` : ''}
                     </Text>
                   </View>
-                  {etaSec != null && (
-                    <View style={styles.etaPill}>
-                      <Text style={styles.etaPillVal}>{mmss(etaSec)}</Text>
-                      <Text style={styles.etaPillUnit}>phút</Text>
-                    </View>
-                  )}
+                  <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                    {etaSec != null && (
+                      <View style={styles.etaPill}>
+                        <Text style={styles.etaPillVal}>{mmss(etaSec)}</Text>
+                        <Text style={styles.etaPillUnit}>phút</Text>
+                      </View>
+                    )}
+                    <TouchableOpacity
+                      style={styles.liveNavBannerBtn}
+                      onPress={openLiveTracking}
+                      activeOpacity={0.85}
+                    >
+                      <Navigation size={13} color="#ffffff" strokeWidth={2.4} />
+                      <Text style={styles.liveNavBannerBtnText}>Xem điều hướng</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               ) : status === 'REPAIRING_ONSITE' ? (
                 <View style={[styles.statusBanner, { backgroundColor: '#eff6ff', borderColor: '#dbeafe', borderWidth: 1 }]}>
@@ -1911,12 +2063,22 @@ export default function RescueTrackingScreen() {
                     <Text style={styles.enrouteLabel}>Nhân viên cứu hộ đang tới</Text>
                     {routeInfo && <Text style={styles.enrouteSub}>Còn khoảng {routeInfo.distanceKm.toFixed(1)} km</Text>}
                   </View>
-                  {etaSec != null && (
-                    <View style={styles.etaPill}>
-                      <Text style={styles.etaPillVal}>{mmss(etaSec)}</Text>
-                      <Text style={styles.etaPillUnit}>phút</Text>
-                    </View>
-                  )}
+                  <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                    {etaSec != null && (
+                      <View style={styles.etaPill}>
+                        <Text style={styles.etaPillVal}>{mmss(etaSec)}</Text>
+                        <Text style={styles.etaPillUnit}>phút</Text>
+                      </View>
+                    )}
+                    <TouchableOpacity
+                      style={styles.liveNavBannerBtn}
+                      onPress={openLiveTracking}
+                      activeOpacity={0.85}
+                    >
+                      <Navigation size={13} color="#ffffff" strokeWidth={2.4} />
+                      <Text style={styles.liveNavBannerBtnText}>Xem điều hướng</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               ) : (
                 <View style={[styles.statusBanner, { backgroundColor: AMBER_BG }]}>
@@ -2807,6 +2969,208 @@ export default function RescueTrackingScreen() {
               <ExternalLink size={14} color="#64748B" style={{ marginRight: 4 }} />
               <Text style={styles.garageNavExtBtnText}>Google Maps</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── MODAL ĐIỀU HƯỚNG CỨU HỘ TRỰC TIẾP (KHI NHÂN VIÊN ĐANG CHẠY / KÉO XE) ── */}
+      <Modal
+        visible={liveNavModalVisible}
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setLiveNavModalVisible(false)}
+      >
+        <StatusBar barStyle="dark-content" />
+        <View
+          style={[
+            styles.garageNavContainer,
+            {
+              paddingTop: Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 28) : 44),
+              paddingBottom: Math.max(insets.bottom, 12),
+            },
+          ]}
+        >
+          {/* Header Bar */}
+          <View style={styles.garageNavHeader}>
+            <TouchableOpacity
+              style={styles.garageNavBackBtn}
+              onPress={() => setLiveNavModalVisible(false)}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              activeOpacity={0.7}
+            >
+              <ArrowLeft size={22} color="#0F172A" strokeWidth={2.4} />
+            </TouchableOpacity>
+
+            <View style={{ flex: 1, marginHorizontal: 8 }}>
+              <Text style={styles.garageNavHeaderTitle} numberOfLines={1}>
+                {status === 'TOWING' ? 'Theo dõi kéo xe về garage' : 'Theo dõi cứu hộ trực tiếp'}
+              </Text>
+              <Text style={styles.garageNavHeaderAddr} numberOfLines={1}>
+                {data?.staff?.name
+                  ? `${data.staff.name} ${data.rescueVehicle?.licensePlate ? `(${data.rescueVehicle.licensePlate})` : ''}`
+                  : (data?.garage?.name || 'Nhân viên cứu hộ')}
+              </Text>
+            </View>
+
+            {data?.staff?.phone && (
+              <TouchableOpacity
+                style={styles.liveNavCallBtn}
+                onPress={() => callPhone(data.staff!.phone)}
+                activeOpacity={0.8}
+              >
+                <Phone size={15} color="#ffffff" strokeWidth={2.4} />
+                <Text style={styles.liveNavCallText}>Gọi thợ</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {/* Quick Metrics Bar: Distance & ETA */}
+          <View style={styles.garageNavMetricsBar}>
+            <View style={styles.garageNavMetricItem}>
+              <Navigation size={16} color="#0284C7" style={{ marginRight: 6 }} />
+              <Text style={styles.garageNavMetricVal}>
+                {liveNavTracker.routeInfo ? `${liveNavTracker.routeInfo.distanceKm.toFixed(1)} km` : (routeInfo ? `${routeInfo.distanceKm.toFixed(1)} km` : '-- km')}
+              </Text>
+            </View>
+            <View style={styles.garageNavMetricDivider} />
+            <View style={styles.garageNavMetricItem}>
+              <Clock size={16} color="#16A34A" style={{ marginRight: 6 }} />
+              <Text style={styles.garageNavMetricVal}>
+                {etaSec != null ? `${Math.max(1, Math.ceil(etaSec / 60))} phút` : (liveNavTracker.routeInfo ? `~${liveNavTracker.routeInfo.durationMin} phút` : (routeInfo ? `~${routeInfo.durationMin} phút` : '-- phút'))}
+              </Text>
+            </View>
+            <View style={styles.garageNavMetricDivider} />
+            <TouchableOpacity
+              style={styles.garageNavToggleTabBtn}
+              onPress={() => setLiveNavActiveTab((prev) => (prev === 'MAP' ? 'STEPS' : 'MAP'))}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.garageNavToggleTabText}>
+                {liveNavActiveTab === 'MAP' ? 'Xem các bước' : 'Xem bản đồ'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Body Content: Map with Steps Drawer & Floating Controls */}
+          <View style={{ flex: 1, position: 'relative' }}>
+            <RNWebView
+              ref={liveNavWebRef}
+              style={{ flex: 1 }}
+              originWhitelist={['*']}
+              source={{ html: liveNavMapHtml, baseUrl: 'https://cdn.jsdelivr.net/' }}
+              onLoadEnd={() => {
+                const d = liveNavDestination;
+                if (d?.lat != null && d?.lng != null) {
+                  liveNavWebRef.current?.injectJavaScript(
+                    `window.setDestination && window.setDestination(${d.lat}, ${d.lng}); true;`
+                  );
+                }
+                const p = rescuerCoord ?? liveNavOrigin;
+                if (p) {
+                  liveNavWebRef.current?.injectJavaScript(
+                    `window.setMe && window.setMe(${p.lat}, ${p.lng}); true;`
+                  );
+                }
+                liveNavTracker.onMapLoadEnd();
+              }}
+              onMessage={liveNavTracker.onMapMessage}
+              javaScriptEnabled
+              domStorageEnabled
+              startInLoadingState
+              mixedContentMode="always"
+            />
+
+            {/* Floating Controls: Camera Mode Toggle & Reset North */}
+            <View style={styles.garageNavFloatingControls}>
+              <TouchableOpacity
+                style={styles.garageNavModeBtn}
+                onPress={toggleLiveCameraMode}
+                activeOpacity={0.85}
+              >
+                <Compass
+                  size={16}
+                  color={liveNavCameraMode === 'follow' ? '#0284C7' : '#64748B'}
+                  strokeWidth={2.4}
+                />
+                <Text
+                  style={[
+                    styles.garageNavModeBtnText,
+                    liveNavCameraMode === 'follow' && { color: '#0284C7', fontWeight: '700' },
+                  ]}
+                >
+                  {liveNavCameraMode === 'follow' ? '3D Xoay xe' : '2D Toàn cảnh'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.garageNavNorthBtn}
+                onPress={handleResetNorthLive}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.garageNavNorthBtnText}>N</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Floating Recenter / Follow Button when user gestures away */}
+            {!liveNavTracker.following && (
+              <TouchableOpacity
+                style={styles.garageNavRecenterBtn}
+                onPress={() => {
+                  setLiveNavCameraMode('follow');
+                  liveNavTracker.recenter();
+                }}
+                activeOpacity={0.9}
+              >
+                <LocateFixed size={18} color="#FFFFFF" strokeWidth={2.5} />
+                <Text style={styles.garageNavRecenterText}>Định vị lại · Bám theo xe</Text>
+              </TouchableOpacity>
+            )}
+
+            {!liveNavTracker.route && !route && (
+              <View style={styles.garageNavLoadingOverlay}>
+                <ActivityIndicator size="large" color={BRAND} />
+                <Text style={styles.garageNavLoadingText}>Đang tính toán lộ trình tối ưu...</Text>
+              </View>
+            )}
+
+            {liveNavActiveTab === 'STEPS' && (
+              <View style={styles.garageNavStepsDrawer}>
+                <Text style={styles.garageNavStepsTitle}>
+                  Lộ trình di chuyển của xe cứu hộ ({(liveNavTracker.route?.steps || route?.steps || []).length} bước):
+                </Text>
+                <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
+                  {((liveNavTracker.route?.steps || route?.steps || [])).map((step: any, idx: number) => (
+                    <View key={idx} style={styles.garageNavStepRow}>
+                      <View style={styles.garageNavStepNumCircle}>
+                        <Text style={styles.garageNavStepNumText}>{idx + 1}</Text>
+                      </View>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={styles.garageNavStepInstruction}>
+                          {step.instruction || 'Đi thẳng'}
+                        </Text>
+                        <Text style={styles.garageNavStepDistance}>
+                          {step.distanceM < 1000 ? `${step.distanceM}m` : `${(step.distanceM / 1000).toFixed(1)}km`}
+                        </Text>
+                      </View>
+                    </View>
+                  ))}
+                  {(!(liveNavTracker.route?.steps || route?.steps) || (liveNavTracker.route?.steps || route?.steps || []).length === 0) && (
+                    <Text style={{ fontSize: 13, color: '#64748B', textAlign: 'center', marginVertical: 20 }}>
+                      Đang lấy dữ liệu các bước chỉ đường...
+                    </Text>
+                  )}
+                </ScrollView>
+              </View>
+            )}
+          </View>
+
+          {/* Footer Bar */}
+          <View style={styles.garageNavFooter}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.garageNavFooterHint}>
+                {status === 'TOWING' ? 'Theo dõi xe đang được kéo về xưởng thời gian thực' : 'Theo dõi nhân viên di chuyển tới vị trí của bạn'}
+              </Text>
+            </View>
           </View>
         </View>
       </Modal>
@@ -3997,5 +4361,45 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '700',
+  },
+  liveNavBannerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#0284C7',
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    shadowColor: '#0284C7',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  liveNavBannerBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  liveNavCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#16A34A',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+  },
+  liveNavCallText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  mainMapFloatingControls: {
+    position: 'absolute',
+    right: 16,
+    alignItems: 'flex-end',
+    gap: 8,
+    zIndex: 10,
   },
 });

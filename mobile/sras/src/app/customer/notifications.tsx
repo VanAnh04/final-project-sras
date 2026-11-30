@@ -30,7 +30,10 @@ import {
   ChevronRight,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   X,
+  User as UserIcon,
+  ArrowRight,
 } from 'lucide-react-native';
 import { notificationApi, NotificationDto } from '../../api/notificationApi';
 import { rescueApi } from '../../api/rescueApi';
@@ -60,6 +63,14 @@ function getNotificationVisuals(notif: NotificationDto) {
   const type = String(notif.type || '').toUpperCase();
   const refType = String(notif.refType || '').toUpperCase();
   const title = (notif.title || '').toLowerCase();
+
+  if (type === 'WELCOME' || title.includes('chào mừng')) {
+    return {
+      icon: <Sparkles size={20} color="#ea580c" strokeWidth={2.3} />,
+      bg: '#fff7ed',
+      border: '#fed7aa',
+    };
+  }
 
   if (type === 'NEW_QUOTE' || title.includes('báo giá')) {
     return {
@@ -133,6 +144,8 @@ export default function CustomerNotificationsScreen() {
   const [filterTab, setFilterTab] = useState<'ALL' | 'UNREAD'>('ALL');
   const [selectedHazardNotif, setSelectedHazardNotif] = useState<NotificationDto | null>(null);
   const [showHazardModal, setShowHazardModal] = useState<boolean>(false);
+  const [selectedWelcomeNotif, setSelectedWelcomeNotif] = useState<NotificationDto | null>(null);
+  const [showWelcomeModal, setShowWelcomeModal] = useState<boolean>(false);
 
   const fetchNotifications = useCallback(async () => {
     try {
@@ -301,6 +314,16 @@ export default function CustomerNotificationsScreen() {
       router.push('/customer/wallet' as any);
       return;
     }
+
+    if (type === 'WELCOME' || refType === 'USER' || title.includes('chào mừng')) {
+      setSelectedWelcomeNotif(item);
+      setShowWelcomeModal(true);
+      return;
+    }
+
+    // Với các thông báo hệ thống khác chưa có đích đến riêng: mở popup xem chi tiết
+    setSelectedWelcomeNotif(item);
+    setShowWelcomeModal(true);
   };
 
   const unreadCount = useMemo(
@@ -537,6 +560,84 @@ export default function CustomerNotificationsScreen() {
             >
               <Text style={styles.hazardModalButtonText}>Đã hiểu, tôi sẽ chú ý</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* MODAL CHI TIẾT THÔNG BÁO CHÀO MỪNG / HỆ THỐNG */}
+      <Modal
+        visible={showWelcomeModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowWelcomeModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.welcomeModalCard}>
+            <TouchableOpacity
+              onPress={() => setShowWelcomeModal(false)}
+              style={styles.welcomeCloseBtn}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              <X size={18} color="#64748b" />
+            </TouchableOpacity>
+
+            <View style={styles.welcomeIconBadge}>
+              <Sparkles size={32} color="#ea580c" strokeWidth={2.4} />
+            </View>
+
+            <Text style={styles.welcomeTitle}>
+              {selectedWelcomeNotif?.title || 'Chào mừng bạn đến với SRAS! 🎉'}
+            </Text>
+
+            <ScrollView style={styles.welcomeScroll} showsVerticalScrollIndicator={false}>
+              <Text style={styles.welcomeBody}>
+                {selectedWelcomeNotif?.body ||
+                  'Tài khoản của bạn đã được khởi tạo thành công. Chúng tôi luôn sẵn sàng hỗ trợ cứu hộ khẩn cấp 24/7 trên mọi nẻo đường.'}
+              </Text>
+
+              <View style={styles.welcomeFeatureBox}>
+                <View style={styles.welcomeFeatureRow}>
+                  <Truck size={18} color="#ea580c" style={{ marginTop: 2 }} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.welcomeFeatureTitle}>Cứu hộ khẩn cấp 24/7</Text>
+                    <Text style={styles.welcomeFeatureDesc}>Định vị & điều xe cứu hộ, thợ sửa xe máy & ô tô đến hiện trường nhanh chóng.</Text>
+                  </View>
+                </View>
+                <View style={styles.welcomeFeatureRow}>
+                  <Wrench size={18} color="#ea580c" style={{ marginTop: 2 }} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.welcomeFeatureTitle}>Báo giá minh bạch</Text>
+                    <Text style={styles.welcomeFeatureDesc}>Xem chi phí rõ ràng trước khi xác nhận sửa chữa, không lo bị chặt chém.</Text>
+                  </View>
+                </View>
+              </View>
+            </ScrollView>
+
+            <View style={styles.welcomeActionCol}>
+              <TouchableOpacity
+                style={styles.welcomePrimaryBtn}
+                onPress={() => {
+                  setShowWelcomeModal(false);
+                  router.replace('/customer' as any);
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.welcomePrimaryBtnText}>Khám phá dịch vụ cứu hộ</Text>
+                <ArrowRight size={18} color="#ffffff" style={{ marginLeft: 6 }} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.welcomeSecondaryBtn}
+                onPress={() => {
+                  setShowWelcomeModal(false);
+                  router.push('/customer/profile' as any);
+                }}
+                activeOpacity={0.8}
+              >
+                <UserIcon size={16} color="#475569" style={{ marginRight: 6 }} />
+                <Text style={styles.welcomeSecondaryBtnText}>Xem thông tin tài khoản</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -871,5 +972,123 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#ffffff',
+  },
+  welcomeModalCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 24,
+    padding: 24,
+    width: '100%',
+    maxWidth: 420,
+    alignItems: 'center',
+    position: 'relative',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.15,
+    shadowRadius: 20,
+    elevation: 8,
+  },
+  welcomeCloseBtn: {
+    position: 'absolute',
+    top: 16,
+    right: 16,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#f1f5f9',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  welcomeIconBadge: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: '#ffedd5',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 14,
+    marginTop: 6,
+  },
+  welcomeTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#0f172a',
+    textAlign: 'center',
+    marginBottom: 10,
+    paddingHorizontal: 8,
+  },
+  welcomeScroll: {
+    maxHeight: 260,
+    width: '100%',
+    marginBottom: 18,
+  },
+  welcomeBody: {
+    fontSize: 13.5,
+    color: '#475569',
+    textAlign: 'center',
+    lineHeight: 21,
+    marginBottom: 16,
+    paddingHorizontal: 6,
+  },
+  welcomeFeatureBox: {
+    backgroundColor: '#fff7ed',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#fed7aa',
+    gap: 12,
+  },
+  welcomeFeatureRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  welcomeFeatureTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#9a3412',
+    marginBottom: 2,
+  },
+  welcomeFeatureDesc: {
+    fontSize: 12,
+    color: '#7c2d12',
+    lineHeight: 17,
+  },
+  welcomeActionCol: {
+    width: '100%',
+    gap: 10,
+  },
+  welcomePrimaryBtn: {
+    height: 46,
+    backgroundColor: '#ea580c',
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#ea580c',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  welcomePrimaryBtnText: {
+    color: '#ffffff',
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
+  welcomeSecondaryBtn: {
+    height: 44,
+    backgroundColor: '#f8fafc',
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#e2e8f0',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  welcomeSecondaryBtnText: {
+    color: '#475569',
+    fontSize: 13.5,
+    fontWeight: '600',
   },
 });

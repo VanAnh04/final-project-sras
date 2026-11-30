@@ -38,7 +38,7 @@ public class AdminDispatchConfigController {
             @AuthenticationPrincipal String principal) {
         User admin = null;
         if (principal != null) {
-            admin = userRepository.findByPhone(principal).orElse(null);
+            admin = userRepository.findByIdentifier(principal).orElse(null);
         }
         DispatchConfigResponse updated = dispatchScoringService.updateConfig(request, admin);
         return ResponseEntity.ok(ApiResponse.success("Cập nhật cấu hình thuật toán điều phối thành công", updated));

@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as AuthSession from 'expo-auth-session';
 import { useSSO, useAuth as useClerkAuth } from '@clerk/expo';
@@ -54,7 +55,7 @@ export function useAppleSignIn(onError: (message: string) => void) {
         } else if (role === 'GARAGE_STAFF') {
           router.replace('/garage-staff/home');
         } else {
-          router.replace('/customer');
+          router.replace(result.isNewUser ? ({ pathname: '/customer', params: { welcome: '1' } } as any) : '/customer');
         }
       } else {
         // Khách mới → bổ sung số điện thoại + OTP (dùng chung màn với Google)

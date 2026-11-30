@@ -244,6 +244,28 @@ public class AuthController {
         return ResponseEntity.ok(ApiResponse.success("Cập nhật thông tin hồ sơ thành công", updated));
     }
 
+    @PostMapping("/phone/send-otp")
+    public ResponseEntity<ApiResponse<Void>> sendPhoneLinkOtp(
+            org.springframework.security.core.Authentication authentication,
+            @Valid @RequestBody com.sras.backend.dto.request.SendPhoneOtpRequest request) {
+        if (authentication == null || authentication.getName() == null) {
+            throw new UnauthorizedException("Vui lòng đăng nhập để tiếp tục");
+        }
+        authService.sendPhoneLinkOtp(authentication.getName(), request);
+        return ResponseEntity.ok(ApiResponse.success("Mã xác thực OTP đã được gửi tới số điện thoại của bạn", null));
+    }
+
+    @PostMapping("/phone/verify-otp")
+    public ResponseEntity<ApiResponse<AuthResponse.UserDetails>> verifyPhoneLinkOtp(
+            org.springframework.security.core.Authentication authentication,
+            @Valid @RequestBody com.sras.backend.dto.request.VerifyPhoneOtpRequest request) {
+        if (authentication == null || authentication.getName() == null) {
+            throw new UnauthorizedException("Vui lòng đăng nhập để tiếp tục");
+        }
+        AuthResponse.UserDetails updated = authService.verifyPhoneLinkOtp(authentication.getName(), request);
+        return ResponseEntity.ok(ApiResponse.success("Xác thực và liên kết số điện thoại thành công", updated));
+    }
+
     @PostMapping("/forgot-password/send-otp")
     public ResponseEntity<ApiResponse<Void>> forgotPasswordSendOtp(@Valid @RequestBody com.sras.backend.dto.request.ForgotPasswordSendOtpRequest request) {
         authService.forgotPasswordSendOtp(request);

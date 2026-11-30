@@ -11,7 +11,8 @@ import {
   ActivityIndicator,
   StatusBar,
   Modal,
-  FlatList
+  FlatList,
+  Alert
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useForm, Controller } from 'react-hook-form';
@@ -154,32 +155,63 @@ export default function RegisterScreen() {
       setIsLoading(true);
       setErrorMsg('');
 
-      const cleanPhone = normalizeVnPhone(data.phoneOrEmail || '');
-      if (!/^0[35789]\d{8}$/.test(cleanPhone)) {
-        setErrorMsg('Số điện thoại Việt Nam không hợp lệ (VD: 0901234567)');
+      const val = (data.phoneOrEmail || '').trim();
+      const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+      const isPhone = /^0[35789]\d{8}$/.test(normalizeVnPhone(val));
+
+      if (!isEmail && !isPhone) {
+        setErrorMsg('Vui lòng nhập số điện thoại Việt Nam (VD: 0901234567) hoặc email hợp lệ.');
         return;
       }
 
-      // Chuẩn bị payload đăng ký
-      await axiosClient.post('/auth/register', {
-        fullName: data.fullName,
-        phone: cleanPhone,
-        email: null,
-        password: data.password,
-        role: 'CUSTOMER',
-        vehicleBrand: selectedBrand,
-        vehicleModel: data.vehicleModel || null,
-      });
+      if (isEmail) {
+        // Đăng ký bằng Email (Tuân thủ Apple Guideline 5.1.1(v) - SĐT là tùy chọn lúc đăng ký)
+        await axiosClient.post('/auth/register', {
+          fullName: data.fullName,
+          phone: null,
+          email: val.toLowerCase(),
+          password: data.password,
+          role: 'CUSTOMER',
+          vehicleBrand: selectedBrand,
+          vehicleModel: data.vehicleModel || null,
+        });
 
-      router.push({
-        pathname: '/auth/verify-otp',
-        params: {
-          phone: cleanPhone,
-          email: '',
-          identifier: cleanPhone,
-          isRegister: 'true',
+        // Đăng nhập tự động sau khi đăng ký thành công
+        const loginRes: any = await axiosClient.post('/auth/login', {
+          email: val.toLowerCase(),
+          password: data.password,
+          rememberMe: true,
+        });
+        const authData = loginRes?.data || loginRes;
+        if (authData?.accessToken) {
+          await login(authData.accessToken, authData.refreshToken, authData.user);
+          router.replace('/customer');
+        } else {
+          router.replace('/auth/login');
         }
-      });
+      } else {
+        // Đăng ký bằng Số điện thoại
+        const cleanPhone = normalizeVnPhone(val);
+        await axiosClient.post('/auth/register', {
+          fullName: data.fullName,
+          phone: cleanPhone,
+          email: null,
+          password: data.password,
+          role: 'CUSTOMER',
+          vehicleBrand: selectedBrand,
+          vehicleModel: data.vehicleModel || null,
+        });
+
+        router.push({
+          pathname: '/auth/verify-otp',
+          params: {
+            phone: cleanPhone,
+            email: '',
+            identifier: cleanPhone,
+            isRegister: 'true',
+          }
+        });
+      }
     } catch (error: any) {
       setErrorMsg(error.response?.data?.message || 'Đăng ký thất bại. Vui lòng kiểm tra lại thông tin.');
     } finally {
@@ -263,25 +295,28 @@ export default function RegisterScreen() {
             {errors.fullName && <Text style={styles.fieldErrorText}>{errors.fullName.message as string}</Text>}
           </View>
 
-          {/* Số điện thoại */}
+          {/* Số điện thoại hoặc Email */}
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Số điện thoại</Text>
+            <Text style={styles.label}>Số điện thoại hoặc Email</Text>
             <View style={[styles.inputWrapper, errors.phoneOrEmail && styles.inputWrapperError]}>
               <Phone size={18} color="#94a3b8" style={styles.leftIcon} />
               <Controller
                 control={control}
                 rules={{
-                  required: 'Vui lòng nhập số điện thoại',
-                  validate: (value: string) =>
-                    /^0[35789]\d{8}$/.test(normalizeVnPhone(value || '')) ||
-                    'Số điện thoại Việt Nam không hợp lệ (VD: 0901234567)'
+                  required: 'Vui lòng nhập số điện thoại hoặc email',
+                  validate: (value: string) => {
+                    const raw = (value || '').trim();
+                    const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw);
+                    const isPhone = /^0[35789]\d{8}$/.test(normalizeVnPhone(raw));
+                    return (isEmail || isPhone) || 'Vui lòng nhập số điện thoại (VD: 0901234567) hoặc email hợp lệ';
+                  }
                 }}
                 render={({ field: { onChange, onBlur, value } }) => (
                   <TextInput
                     style={styles.input}
-                    placeholder="0901234567"
+                    placeholder="0901234567 hoặc your@email.com"
                     placeholderTextColor="#94a3b8"
-                    keyboardType="phone-pad"
+                    keyboardType="email-address"
                     onBlur={onBlur}
                     onChangeText={onChange}
                     value={value}

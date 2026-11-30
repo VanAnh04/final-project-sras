@@ -15,8 +15,7 @@ public class RegisterRequest {
     @Size(max = 100, message = "Họ và tên không được vượt quá 100 ký tự")
     private String fullName;
 
-    @NotBlank(message = "Số điện thoại không được để trống")
-    @Pattern(regexp = "^\\+?[0-9]{10,15}$", message = "Số điện thoại không đúng định dạng (10-15 chữ số)")
+    @Pattern(regexp = "^$|^\\+?[0-9]{10,15}$", message = "Số điện thoại không đúng định dạng (10-15 chữ số)")
     private String phone;
 
     @Email(message = "Định dạng email không hợp lệ")

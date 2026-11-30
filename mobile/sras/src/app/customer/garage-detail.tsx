@@ -49,6 +49,8 @@ import {
 import { rescueApi, VehicleType } from '../../api/rescueApi';
 import { resolveGarageCover } from '../../utils/garageMedia';
 import CustomAlert, { AlertType } from '../../components/ui/CustomAlert';
+import { useAuth } from '../../contexts/AuthContext';
+import { PhoneVerificationModal } from '../../components/PhoneVerificationModal';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -169,6 +171,8 @@ export default function GarageDetailScreen() {
     message: '',
   });
   const closeConfirmModal = () => setConfirmModal((prev) => ({ ...prev, visible: false }));
+  const { user } = useAuth();
+  const [showPhoneVerifyModal, setShowPhoneVerifyModal] = useState(false);
 
   // Đánh giá
   const [ratings, setRatings] = useState<GarageRatingDto[]>([]);
@@ -439,6 +443,10 @@ export default function GarageDetailScreen() {
 
   const executeBooking = async () => {
     if (!profile) return;
+    if (!user?.phone || !user?.isPhoneVerified) {
+      setShowPhoneVerifyModal(true);
+      return;
+    }
     try {
       setSubmitting(true);
       const res = await rescueApi.create({
@@ -448,7 +456,7 @@ export default function GarageDetailScreen() {
         pickupLng: lng,
         pickupAddress: params.address || undefined,
         issueType: params.issueType || undefined,
-        contactPhone: params.contactPhone || undefined,
+        contactPhone: params.contactPhone || user?.phone || undefined,
         paymentMethod: (params.paymentMethod as any) || 'CASH',
         customerVehicleId: params.customerVehicleId ? parseInt(params.customerVehicleId, 10) : undefined,
         photoUrls: parsedPhotoUrls,
@@ -460,7 +468,12 @@ export default function GarageDetailScreen() {
         params: { id: String(res.id) },
       } as any);
     } catch (e: any) {
-      Alert.alert('Không thể gửi yêu cầu', e?.response?.data?.message || e?.message || 'Thử lại sau');
+      const msg = e?.response?.data?.message || e?.message || '';
+      if (msg.includes('xác thực số điện thoại')) {
+        setShowPhoneVerifyModal(true);
+        return;
+      }
+      Alert.alert('Không thể gửi yêu cầu', msg || 'Thử lại sau');
     } finally {
       setSubmitting(false);
     }
@@ -1323,6 +1336,15 @@ export default function GarageDetailScreen() {
           const action = confirmModal.onConfirm;
           closeConfirmModal();
           action?.();
+        }}
+      />
+
+      <PhoneVerificationModal
+        visible={showPhoneVerifyModal}
+        onClose={() => setShowPhoneVerifyModal(false)}
+        onSuccess={() => {
+          setShowPhoneVerifyModal(false);
+          executeBooking();
         }}
       />
     </View>
