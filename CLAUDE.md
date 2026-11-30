@@ -18,6 +18,7 @@ Monorepo gồm 3 phần dùng chung 1 backend:
 | `backend/`     | Java 17, Spring Boot **3.2.5**, Maven, PostgreSQL (Supabase) | —                          | [backend/CLAUDE.md](backend/CLAUDE.md)         |
 | `mobile/sras/` | Expo SDK **58**, React Native 0.88, expo-router, TypeScript  | Khách, chủ gara, nhân viên | [mobile/sras/CLAUDE.md](mobile/sras/CLAUDE.md) |
 | `web/admin/`   | React 19, Vite 8, Tailwind 4, TypeScript                     | Admin                      | [web/admin/CLAUDE.md](web/admin/CLAUDE.md)     |
+| `ml/`          | Python 3.14: AI tự train (notebook) + ml-service FastAPI     | Backend gọi nội bộ         | [ml/README.md](ml/README.md)                   |
 
 Vai trò (`UserRole`): `CUSTOMER`, `GARAGE_OWNER`, `GARAGE_STAFF` (mobile) · `ADMIN` (web admin).
 
@@ -46,6 +47,10 @@ cd mobile/sras && npm run lint
 # Web admin (cổng 5173)
 cd web/admin && npm run dev
 cd web/admin && npm run build && npm run lint
+
+# ml-service (cổng 8000, nội bộ) — chạy từ ml/
+cd ml && .venv/Scripts/uvicorn.exe service.app:app --port 8000 --env-file .env
+cd ml && .venv/Scripts/python.exe -m pytest
 ```
 
 ## Rules chung

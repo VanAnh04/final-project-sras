@@ -125,14 +125,29 @@ export default function LoginScreen() {
       await clerkSignOut().catch(() => { });
 
       // 1. Clerk lo toàn bộ Google OAuth (mở browser → Google → quay lại app)
-      const { createdSessionId, setActive } = await startSSOFlow({
+      const { createdSessionId, setActive, authSessionResult, signIn, signUp } = await startSSOFlow({
         strategy: 'oauth_google',
         redirectUrl: AuthSession.makeRedirectUri(),
       });
 
-      // Người dùng huỷ, hoặc cần bước bổ sung (MFA...) → không có session
+      // Không có session: người dùng huỷ trình duyệt, hoặc Clerk cần bước bổ sung (MFA, thiếu trường...)
       if (!createdSessionId || !setActive) {
-        return;
+        console.log('[GoogleSSO] Không có session', {
+          browser: authSessionResult?.type,
+          signInStatus: signIn?.status,
+          firstFactor: signIn?.firstFactorVerification?.status,
+          firstFactorError: signIn?.firstFactorVerification?.error,
+          signUpStatus: signUp?.status,
+          missingFields: signUp?.missingFields,
+        });
+        // Huỷ trình duyệt thì im lặng; còn lại báo rõ lý do thay vì quay về màn đăng nhập không lời
+        if (authSessionResult && authSessionResult.type !== 'success') {
+          return;
+        }
+        const reason = signUp?.missingFields?.length
+          ? `thiếu thông tin: ${signUp.missingFields.join(', ')}`
+          : `trạng thái ${signIn?.status || signUp?.status || 'không xác định'}`;
+        throw new Error(`Đăng nhập Google chưa hoàn tất (${reason}).`);
       }
 
       // 2. Kích hoạt session Clerk rồi lấy session token gửi cho backend

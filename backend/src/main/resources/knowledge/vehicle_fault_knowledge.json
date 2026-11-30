@@ -2,6 +2,7 @@
   {
     "id": "HD_TAYCON_STARTER_CRANKS_NO_START_97",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Côn - Động cơ & Khởi động",
     "symptom": "Mô tơ đề hoạt động quay tốt nhưng động cơ không nổ máy",
     "diagnosed_issue": "Hệ thống nhiên liệu cạn xăng, ngộp xăng, bugi mất tia lửa điện hoặc lỗi hệ thống phun xăng điện tử PGM-FI.",
@@ -20,6 +21,7 @@
   {
     "id": "HD_TAYCON_STARTER_NO_CRANK_SILENT_97",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Côn - Động cơ & Khởi động",
     "symptom": "Bấm nút đề nhưng mô tơ đề hoàn toàn không hoạt động, xe im lìm",
     "diagnosed_issue": "Mất nguồn cấp cho mạch khởi động do đứt cầu chì, bình điện ắc quy bị yếu/hỏng, hoặc cọc bình bị lỏng, rỉ sét.",
@@ -38,6 +40,7 @@
   {
     "id": "HD_TAYCON_OVERHEAT_COOLANT_WARNING_98",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Côn - Hệ thống làm mát",
     "symptom": "Đèn báo quá nhiệt dung dịch làm mát sáng đỏ, xe tăng tốc chậm, máy nóng ran",
     "diagnosed_issue": "Động cơ bị quá nhiệt do thiếu dung dịch làm mát, rò rỉ két nước tản nhiệt hoặc quạt gió két nước không hoạt động.",
@@ -57,6 +60,7 @@
   {
     "id": "HD_TAYCON_PGMFI_MIL_LIGHT_99",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Côn - Đèn cảnh báo & Điện tử",
     "symptom": "Đèn báo lỗi hệ thống phun xăng điện tử PGM-FI (đèn MIL màu vàng) sáng hoặc nhấp nháy khi đang lái xe",
     "diagnosed_issue": "Hệ thống phun xăng điện tử PGM-FI hoặc một trong các cảm biến điều khiển động cơ (cảm biến oxy, TPS, EOT, CKP) gặp trục trặc.",
@@ -167,6 +171,7 @@
   {
     "id": "HD_TAYCON_ENGINE_HESITATION_UNSTABLE_113",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Côn - Động cơ & Nhiên liệu",
     "symptom": "Động cơ vận hành không ổn định, hụt ga, giật cục khi tăng tốc hoặc chạy chậm",
     "diagnosed_issue": "Lọc gió bị nghẹt quá nhiều bụi bẩn, bugi mòn khoảng cách đánh lửa, kim phun PGM-FI bị tắc cặn, hoặc xăng bị lẫn nước/tạp chất.",
@@ -185,6 +190,7 @@
   {
     "id": "HD_XEGA_STARTER_CRANKS_NO_START_101",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Ga - Động cơ & Khởi động",
     "symptom": "Mô tơ đề quay nhưng máy không nổ, xe tay ga không thể khởi động",
     "diagnosed_issue": "Hết xăng, nghẹt kim phun PGM-FI, bugi bị ướt xăng hoặc chân chống nghiêng chưa gạt lên hoàn toàn.",
@@ -203,6 +209,7 @@
   {
     "id": "HD_XEGA_STARTER_SILENT_NO_CRANK_101",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Ga - Động cơ & Khởi động",
     "symptom": "Ấn nút đề không có tiếng động cơ quay, xe tay ga im lìm hoàn toàn",
     "diagnosed_issue": "Bình ắc quy hết điện, hỏng công tắc phanh tay, đứt cầu chì chính hoặc hỏng nút bấm đề.",
@@ -221,6 +228,7 @@
   {
     "id": "HD_XEGA_COOLANT_OVERHEAT_102",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Ga - Hệ thống làm mát",
     "symptom": "Đèn báo quá nhiệt dung dịch làm mát sáng đỏ trên mặt đồng hồ xe tay ga",
     "diagnosed_issue": "Nhiệt độ nước làm mát động cơ vượt ngưỡng an toàn do thiếu dung dịch làm mát, két tản nhiệt bị bám đầy bùn đất hoặc quạt két nước hỏng.",
@@ -240,6 +248,7 @@
   {
     "id": "HD_XEGA_IDLING_STOP_NOT_WORKING_107",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Ga - Hệ thống Idling Stop",
     "symptom": "Hệ thống Idling Stop (ngắt động cơ tạm thời) không tự tắt máy khi dừng đèn đỏ",
     "diagnosed_issue": "Bình ắc quy yếu điện áp, nhiệt độ động cơ chưa đủ nóng, xe chưa từng chạy quá 10 km/h, hoặc công tắc Idling Stop đang tắt.",
@@ -258,6 +267,7 @@
   {
     "id": "HD_XEGA_CVT_BELT_BROKEN_120",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Tay Ga - Hệ thống truyền động CVT",
     "symptom": "Xe tay ga nổ máy vặn ga tiếng động cơ gầm rú to nhưng bánh sau không quay, xe không di chuyển",
     "diagnosed_issue": "Dây đai truyền động (dây curoa CVT) bị đứt hoặc tuột, bi nồi và búa ba càng côn sau bị kẹt vỡ.",
@@ -295,6 +305,7 @@
   {
     "id": "HD_XESO_CHAIN_SLIPPED_OR_BROKEN_95",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Số - Hệ thống truyền xích",
     "symptom": "Xe số bị tuột xích, đứt sên hoặc xích kêu lạch cạch dữ dội va đập vào hộp xích",
     "diagnosed_issue": "Xích tải (sên xe) bị chùng quá mức, nhông sên dĩa bị mòn nhọn răng hoặc mắt xích bị khô rỉ sét đứt chốt.",
@@ -314,6 +325,7 @@
   {
     "id": "HD_XESO_WATER_IN_ENGINE_HYDROSTATIC_105",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Xe Số - Động cơ & Ngập nước",
     "symptom": "Xe số chạy qua vùng nước ngập bị chết máy đột ngột, pô xe sặc nước",
     "diagnosed_issue": "Nước tràn vào ống xả (ống pô), cổ hút gió hoặc lọc gió làm ướt bugi và nước lọt vào buồng đốt động cơ.",
@@ -333,6 +345,7 @@
   {
     "id": "TOYOTA_OIL_PRESSURE_WARNING_LIGHT_50",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Ô tô Xăng - Đèn cảnh báo táp-lô",
     "symptom": "Đèn cảnh báo áp suất dầu động cơ (hình bình dầu màu đỏ) sáng trên bảng đồng hồ ô tô",
     "diagnosed_issue": "Áp suất dầu bôi trơn động cơ xuống mức cực kỳ nguy hiểm do thiếu hụt dầu nhớt nghiêm trọng, rò rỉ cacte đáy nhớt hoặc hỏng bơm dầu.",
@@ -372,6 +385,7 @@
   {
     "id": "TOYOTA_BATTERY_CHARGE_WARNING_LIGHT_50",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Sổ tay Ô tô Xăng - Đèn cảnh báo táp-lô",
     "symptom": "Đèn cảnh báo hệ thống sạc bình ắc quy (hình bình ắc quy màu đỏ) sáng khi xe đang nổ máy",
     "diagnosed_issue": "Hệ thống phát điện của ô tô bị lỗi do hỏng máy phát (alternator), đứt dây curoa dẫn động máy phát, hoặc cọc bình ắc quy bị lỏng.",
@@ -432,6 +446,7 @@
   {
     "id": "VINFAST_VF7_EV_EMERGENCY_MANUAL_TAILGATE_23",
     "vehicle_type": "CAR",
+    "powertrain": "ELECTRIC",
     "category": "Sổ tay Xe Ô Tô Điện - Cứu hộ khẩn cấp",
     "symptom": "Xe ô tô điện hết sạch điện ắc quy 12V, màn hình tắt tối đen, cửa hậu và cốp xe không thể mở bằng điện",
     "diagnosed_issue": "Ắc quy điện áp thấp 12V bị kiệt hoàn toàn khiến hệ thống khóa cửa điện tử và mô-tơ mở cốp sau không hoạt động.",
@@ -451,6 +466,7 @@
   {
     "id": "VINFAST_EV_HIGH_VOLTAGE_SAFETY_DISCONNECT_29",
     "vehicle_type": "CAR",
+    "powertrain": "ELECTRIC",
     "category": "Sổ tay Xe Ô Tô Điện - An toàn điện cao áp",
     "symptom": "Xe ô tô điện gặp tai nạn, ngập nước hoặc cần cứu hộ kỹ thuật trên đường",
     "diagnosed_issue": "Hệ thống điện cao áp (High Voltage 400V) trên xe điện tiềm ẩn nguy cơ phóng điện và giật điện cực kỳ nguy hiểm nếu không được cách ly đúng quy trình.",
@@ -470,6 +486,7 @@
   {
     "id": "VINFAST_EV_BATTERY_FIRE_RESPONSE_31",
     "vehicle_type": "CAR",
+    "powertrain": "ELECTRIC",
     "category": "Sổ tay Xe Ô Tô Điện - Phòng cháy chữa cháy",
     "symptom": "Pin cao áp xe ô tô điện bốc khói, phát tiếng xì lớn hoặc bốc cháy dưới gầm xe",
     "diagnosed_issue": "Hiện tượng thoát nhiệt (Thermal Runaway) của các cell pin Lithium-ion do va đập gầm làm móp cell pin hoặc chập mạch bên trong khối pin.",
@@ -488,6 +505,7 @@
   {
     "id": "VINFAST_EV_SUBMERSION_FLOOD_SAFETY_32",
     "vehicle_type": "CAR",
+    "powertrain": "ELECTRIC",
     "category": "Sổ tay Xe Ô Tô Điện - Ngập nước",
     "symptom": "Xe ô tô điện / xe máy điện bị ngập trong nước lũ hoặc mắc kẹt tại vùng ngập sâu",
     "diagnosed_issue": "Xe ngập nước gây nguy cơ rò rỉ điện hoặc hư hại các cảm biến, hộp điều khiển MCU và cổng sạc.",
@@ -506,6 +524,7 @@
   {
     "id": "VINFAST_EBIKE_THROTTLE_BRAKE_CUTOFF_ERROR_25",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "ELECTRIC",
     "category": "Sổ tay Xe Máy Điện - Hệ thống truyền động điện",
     "symptom": "Xe máy điện bật khóa màn hình vẫn sáng nhưng vặn ga xe không chạy, bánh xe không quay",
     "diagnosed_issue": "Công tắc ngắt phanh điện bị kẹt (xe hiểu nhầm đang bóp phanh nên tự ngắt điện mô-tơ), lỗi tay ga điện tử hoặc rơ-le bảo vệ pin LFP ngắt xả.",
@@ -525,6 +544,7 @@
   {
     "id": "MOTO_STATOR_CHARGING",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Hệ thống sạc & Mâm lửa xe máy",
     "symptom": "Vừa thay bình ắc quy mới chạy được 2-3 ngày lại cạn kiệt điện dắt bộ; đèn pha xe lúc sáng chói lúc tối mờ theo tay ga, bấm còi yếu ớt, xe chết máy giữa đường",
     "diagnosed_issue": "Cháy cuộn điện mâm lửa (Stator coil) hoặc hỏng cục sạc chỉnh lưu (Rectifier/Regulator), dẫn đến ắc quy không được nạp điện khi động cơ nổ",
@@ -561,6 +581,7 @@
   {
     "id": "MOTO_CLUTCH_SLIPPAGE",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Bộ ly hợp / Bộ nồi xe số & xe côn tay",
     "symptom": "Vào số nhả côn vít ga máy rú to gầm rú nhưng xe tăng tốc rất chậm, chở 2 người hoặc lên dốc xe bị ì không bò lên nổi, có mùi khét lẹt quanh lốc máy",
     "diagnosed_issue": "Cháy lá bố nồi / Trượt côn (Clutch Slippage) do mòn hết mặt ma sát lá bố, chai lá thép hoặc lò xo ép côn bị nhão, chỉnh dây côn quá căng không có độ rơ",
@@ -596,6 +617,7 @@
   {
     "id": "MOTO_CABLE_SNAP",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Dây điều khiển (Dây côn / Dây ga xe máy)",
     "symptom": "Bóp tay côn nhẹ bẫng xe giật bắn tắt máy không ngắt số được; hoặc vặn tay ga bị tuột lỏng máy giữ nguyên garanti xe không tăng ga được",
     "diagnosed_issue": "Đứt dây côn tay hoặc đứt dây ga (Cable Snap) do sợi cáp thép bị tưa rỉ sét lâu ngày bên trong vỏ ruột gà",
@@ -614,6 +636,7 @@
   {
     "id": "MOTO_CONTAMINATED_GASOLINE",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Hệ thống Nhiên liệu Xăng xe máy",
     "symptom": "Vừa rời cây xăng đi được 200-500m thì xe bị hụt hơi, giật cục rồi tắt ngúm, không thể đề nổ lại, tháo bugi thấy ướt nhẹp",
     "diagnosed_issue": "Đổ nhầm xăng nhiễm nước / Xăng kém chất lượng lẫn tạp chất, nước lắng đọng dưới đáy bình xăng đi vào kim phun FI hoặc chén xăng bộ chế hòa khí làm mất khả năng đánh lửa",
@@ -632,6 +655,7 @@
   {
     "id": "MOTO_VESPA_CAM_CHAIN_LOW_OIL",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Động cơ & Dầu nhớt xe tay ga cao cấp (Vespa / Piaggio / SH)",
     "symptom": "Xe kêu lạch cạch rè rè ở đầu quy-lát, tiếng xích cam kêu gõ kim loại rất to, đèn báo áp suất nhớt (hình bình dầu màu đỏ) nháy đỏ khi máy nóng",
     "diagnosed_issue": "Hụt cạn dầu nhớt bôi trơn động cơ, tăng cam tự động bị kẹt hoặc chùng xích cam quá mức do xe ăn nhớt, rò rỉ phốt nhớt lốc máy",
@@ -704,6 +728,7 @@
   {
     "id": "CAR_MISFUELING_EMERGENCY",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Sự cố Nhiên liệu Khẩn cấp (Đổ nhầm nhiên liệu)",
     "symptom": "Nhân viên cây xăng bơm nhầm Xăng vào xe Máy Dầu Diesel (Ranger, Everest, SantaFe, Fortuner, Tucson Diesel) hoặc bơm Dầu vào xe máy Xăng",
     "diagnosed_issue": "Đổ nhầm nhiên liệu (Misfueling) cực kỳ nguy cấp. Xăng làm mất tính bôi trơn trong dầu Diesel gây xước mòn phá hủy bơm cao áp và kim phun Common Rail áp suất hàng ngàn bar",
@@ -740,6 +765,7 @@
   {
     "id": "CAR_SERPENTINE_BELT_SNAP",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Dây curoa tổng khoang động cơ (Serpentine Belt)",
     "symptom": "Xe đang chạy nghe tiếng 'bạch bạch' quất mạnh trong khoang máy, vô lăng lái bỗng nặng trịch như khúc gỗ, đèn báo bình ắc quy màu đỏ sáng lên, điều hòa mất lạnh hoàn toàn",
     "diagnosed_issue": "Đứt hoặc tuột dây curoa tổng khoang máy (Serpentine Accessory Belt) làm dừng đồng loạt puly máy phát điện, bơm trợ lực lái thủy lực, lốc điều hòa và bơm nước làm mát",
@@ -758,6 +784,7 @@
   {
     "id": "CAR_RADIATOR_FAN_FAILURE",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Hệ thống Làm mát & Quạt két nước ô tô",
     "symptom": "Chạy trên cao tốc thì nhiệt độ bình thường, nhưng hễ vào nội thành kẹt xe hoặc dừng đèn đỏ là kim nhiệt độ vọt lên mức đỏ High, nước mát sôi ùng ục trào ra bình phụ",
     "diagnosed_issue": "Hỏng mô-tơ quạt két nước làm mát (Radiator Cooling Fan), cháy rơ-le / đứt cầu chì quạt tản nhiệt hoặc hỏng trở quạt làm quạt không quay ở tốc độ thấp",
@@ -776,6 +803,7 @@
   {
     "id": "CAR_CLUTCH_SLAVE_CYLINDER",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Bộ ly hợp xe số sàn ô tô (Heo côn / Xylanh côn)",
     "symptom": "Đạp chân côn bị lún sát sàn không nảy lên, chân côn nhẹ hẫng không thể vào số 1 hay số lùi để di chuyển xe, có vệt dầu phanh rỉ dưới gầm hộp số",
     "diagnosed_issue": "Hỏng xylanh côn (heo côn cái hoặc heo côn con - Clutch Slave/Master Cylinder), rách cup-pen cao su làm xì dầu thủy lực mất áp suất cắt ly hợp",
@@ -794,6 +822,7 @@
   {
     "id": "MB_BATTERY_01",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Ắc quy & Điện khởi động",
     "symptom": "Bật khóa Smartkey/chìa cơ đèn taplo mờ hoặc không sáng, bấm còi kêu lí nhí hoặc không kêu, bấm đề chỉ nghe tiếng tạch tạch nhỏ dưới gầm cốp rồi lịm hẳn",
     "diagnosed_issue": "Ắc quy bị cạn kiệt điện năng (dưới 10.5V) hoặc hỏng bình, cọc bình bị lỏng/oxy hóa",
@@ -863,6 +892,7 @@
   {
     "id": "MB_ENGINE_01",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Truyền động dây curoa xe ga",
     "symptom": "Xe ga (Lead, Vision, AirBlade, SH, Grande) đang chạy bỗng nghe tiếng bụp lớn ở lốc máy bên trái, sau đó vặn ga động cơ vẫn gầm rú nhưng bánh sau không quay, xe đứng im",
     "diagnosed_issue": "Đứt dây curoa truyền động nồi xe ga",
@@ -880,6 +910,7 @@
   {
     "id": "MB_ENGINE_02",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Động cơ xe ga",
     "symptom": "Xe ga bị rung bần bật phần đầu và tay lái khi bắt đầu vặn ga khởi hành ở tốc độ 10-25 km/h, xe chạy có tiếng kêu rít hoặc lạch cạch ở cụm nồi sau",
     "diagnosed_issue": "Côn sau bị bẩn, trượt bố ba càng vào chuông nồi do bụi mạt kim loại hoặc chai bề mặt ma sát",
@@ -897,6 +928,7 @@
   {
     "id": "MB_ENGINE_03",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Ngập nước & Thủy kích",
     "symptom": "Xe chạy qua đoạn đường ngập nước sâu rồi bị chết máy đột ngột, nước tràn vào ống pô và hộp lọc gió",
     "diagnosed_issue": "Xe máy bị ngập nước chết bugi, nước tràn vào buồng đốt qua lọc gió/ống xả",
@@ -916,6 +948,7 @@
   {
     "id": "MB_ENGINE_04",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Hệ thống làm mát",
     "symptom": "Xe chạy một lúc máy rất nóng, mùi khét bốc lên, đèn báo nhiệt độ nước làm mát (hình nhiệt kế đỏ) bật sáng trên táp-lô, xe bị ì máy",
     "diagnosed_issue": "Hết nước làm mát, két nước bị rò rỉ hoặc hỏng cánh quạt bơm nước",
@@ -934,6 +967,7 @@
   {
     "id": "MB_FI_CODE_07",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Hệ thống điện tử PGM-FI",
     "symptom": "Đèn báo lỗi động cơ FI (vàng) nháy 7 lần ngắn, xe khó khởi động khi trời lạnh hoặc máy yếu khi tăng tốc",
     "diagnosed_issue": "Lỗi cảm biến nhiệt độ động cơ / nước làm mát (ECT/EOT) hoặc lỏng giắc cắm",
@@ -951,6 +985,7 @@
   {
     "id": "MB_FI_CODE_12",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Hệ thống điện tử PGM-FI",
     "symptom": "Đèn FI nháy 12 lần (1 nháy dài 1.3s và 2 nháy ngắn), xe không nổ máy được, bấm đề máy quay nhưng không có xăng phun vào buồng đốt",
     "diagnosed_issue": "Hỏng kim phun xăng (Injector) hoặc đứt mạch dây điện cấp nguồn cho kim phun",
@@ -968,6 +1003,7 @@
   {
     "id": "MB_FI_CODE_21",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Hệ thống điện tử PGM-FI",
     "symptom": "Đèn FI nháy 21 lần (2 nháy dài và 1 nháy ngắn), pô xe xả khói đen, có mùi xăng sống nồng nặc, xe chạy bị hụt hơi",
     "diagnosed_issue": "Lỗi cảm biến Oxy (O2 Sensor) gắn trên cổ pô ống xả",
@@ -985,6 +1021,7 @@
   {
     "id": "MB_FUEL_01",
     "vehicle_type": "MOTORBIKE",
+    "powertrain": "COMBUSTION",
     "category": "Nhiên liệu & Bơm xăng",
     "symptom": "Kim xăng chỉ vạch đỏ E, xe đang chạy bỗng hụt hơi giật cục 2-3 nhịp rồi tắt ngúm, bật khóa nghe tiếng bơm xăng ro ro yếu ớt",
     "diagnosed_issue": "Hết cạn xăng trong bình hoặc cháy bơm xăng do để cạn xăng nhiều lần",
@@ -1020,6 +1057,7 @@
   {
     "id": "CAR_BATTERY_02",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Máy phát điện (Alternator)",
     "symptom": "Đang chạy trên đường thấy đèn cảnh báo hình bình ắc quy màu đỏ bật sáng trên tap-lô, các thiết bị điện (máy lạnh, màn hình, đèn pha) yếu dần rồi xe lịm máy",
     "diagnosed_issue": "Hỏng máy phát điện (Alternator), đứt dây curoa tổng hoặc hỏng bộ tiết chế điện áp (IC)",
@@ -1056,6 +1094,7 @@
   {
     "id": "CAR_OBD2_P0300",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Mã lỗi OBD-II Động cơ",
     "symptom": "Đèn Check Engine (hình động cơ cá vàng) nhấp nháy liên tục, xe bị rung bần bật khi đạp ga, máy nổ lụp bụp, tăng tốc rất yếu và có mùi xăng nồng",
     "diagnosed_issue": "Mã lỗi P0300 (Random Misfire) - Động cơ bị bỏ máy ngẫu nhiên do chết mobin đánh lửa hoặc hỏng bugi",
@@ -1073,6 +1112,7 @@
   {
     "id": "CAR_OBD2_P0115",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Mã lỗi OBD-II Làm mát",
     "symptom": "Kim đồng hồ nhiệt độ nước làm mát vọt lên sát chữ H (Hot), đèn Check Engine sáng mã P0115, khói hơi nước bốc lên nghi ngút từ nắp capo",
     "diagnosed_issue": "Mã lỗi P0115 - Quá nhiệt động cơ (Overheating) do vỡ đường ống nước làm mát, kẹt van hằng nhiệt hoặc hỏng quạt két nước",
@@ -1125,6 +1165,7 @@
   {
     "id": "DASH_LIGHT_02",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#02 - RED)",
     "symptom": "Đèn táp-lô số 2 sáng: Đèn cảnh báo nhiệt độ nước làm mát động cơ",
     "diagnosed_issue": "Động cơ bị quá nhiệt (nhiệt độ nước làm mát vượt quá 100-115 độ C) do cạn nước, rò rỉ két nước hoặc hỏng quạt tản nhiệt.",
@@ -1142,6 +1183,7 @@
   {
     "id": "DASH_LIGHT_03",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#03 - RED)",
     "symptom": "Đèn táp-lô số 3 sáng: Đèn cảnh báo áp suất dầu nhớt động cơ (Hình bình dầu đỏ)",
     "diagnosed_issue": "Áp suất dầu bôi trơn tụt xuống mức nguy hiểm do thiếu nhớt, tắc lọc nhớt hoặc hỏng bơm nhớt, nguy cơ bó kẹt pít-tông lột dớn máy.",
@@ -1192,6 +1234,7 @@
   {
     "id": "DASH_LIGHT_06",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#06 - RED)",
     "symptom": "Đèn táp-lô số 6 sáng: Đèn cảnh báo bình ắc quy / Hệ thống nạp điện (Hình ắc quy đỏ)",
     "diagnosed_issue": "Máy phát điện (Alternator) bị hỏng, đứt dây curoa tổng hoặc ắc quy bị hư không nạp được điện. Xe sẽ sớm chết máy khi bình cạn kiệt.",
@@ -1271,6 +1314,7 @@
   {
     "id": "DASH_LIGHT_11",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#11 - YELLOW)",
     "symptom": "Đèn táp-lô số 11 sáng: Đèn cảnh báo lỗi động cơ (Check Engine / Đèn cá vàng)",
     "diagnosed_issue": "Hệ thống điều khiển động cơ phát hiện sự cố ở cảm biến oxy, cảm biến lưu lượng gió, van khí xả hoặc bỏ lửa bu-gi.",
@@ -1337,6 +1381,7 @@
   {
     "id": "DASH_LIGHT_15",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#15 - YELLOW)",
     "symptom": "Đèn táp-lô số 15 sáng: Đèn báo cạn nhiên liệu (Hình cây xăng vàng)",
     "diagnosed_issue": "Lượng xăng/dầu trong bình chỉ còn khoảng 10-15% (chạy được khoảng 30-50 km).",
@@ -1353,6 +1398,7 @@
   {
     "id": "DASH_LIGHT_16",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#16 - YELLOW)",
     "symptom": "Đèn táp-lô số 16 sáng: Đèn báo nước lọt vào lọc nhiên liệu (Xe máy dầu Diesel)",
     "diagnosed_issue": "Cốc lọc dầu diesel có nhiều nước ngưng tụ, cần xả nước đáy lọc ngay để tránh làm hỏng kim phun điện tử Common Rail.",
@@ -1369,6 +1415,7 @@
   {
     "id": "DASH_LIGHT_17",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#17 - YELLOW)",
     "symptom": "Đèn táp-lô số 17 sáng: Đèn báo bộ lọc hạt khí thải hạt diesel (DPF)",
     "diagnosed_issue": "Bộ lọc muội than khí thải động cơ diesel bị nghẹt do chạy quãng đường ngắn trong phố nhiều.",
@@ -1385,6 +1432,7 @@
   {
     "id": "DASH_LIGHT_18",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#18 - YELLOW)",
     "symptom": "Đèn táp-lô số 18 sáng: Đèn báo sấy bugi sấy (Glow Plug - Xe máy dầu)",
     "diagnosed_issue": "Hệ thống sấy nóng buồng đốt đang làm việc (chờ đèn tắt rồi mới đề máy), hoặc bị lỗi rơ-le sấy.",
@@ -1401,6 +1449,7 @@
   {
     "id": "DASH_LIGHT_19",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Đèn cảnh báo táp-lô (#19 - YELLOW)",
     "symptom": "Đèn táp-lô số 19 sáng: Đèn cảnh báo lỗi hộp số tự động (Hình bánh răng vàng)",
     "diagnosed_issue": "Hộp số tự động (AT / CVT / DCT) bị quá nhiệt, thiếu dầu hộp số hoặc lỗi cụm điều khiển van thủy lực.",
@@ -1433,6 +1482,7 @@
   {
     "id": "CAR_OBD_P0101",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Mã lỗi OBD-II Khí nạp (MAF)",
     "symptom": "Xe ô tô tăng tốc bị hụt hơi, xe chạy ì, tốn xăng bất thường, đèn Check Engine báo mã P0101",
     "diagnosed_issue": "Lỗi cảm biến lưu lượng khí nạp (MAF Sensor Range/Performance) bị bẩn, bám bụi dầu hoặc đứt dây tín hiệu",
@@ -1451,6 +1501,7 @@
   {
     "id": "CAR_OBD_P0171",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Mã lỗi OBD-II Nhiên liệu",
     "symptom": "Đèn Check Engine sáng mã P0171 (System Too Lean Bank 1), động cơ nổ không đều ở chế độ không tải, đạp ga bị khựng",
     "diagnosed_issue": "Hệ thống nhiên liệu bị nghèo xăng (quá nhiều không khí hoặc quá ít xăng) do hở ống hút chân không, tụt áp bơm xăng hoặc tắc lọc xăng",
@@ -1469,6 +1520,7 @@
   {
     "id": "CAR_OBD_P0420",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Mã lỗi OBD-II Khí thải (Catalytic)",
     "symptom": "Đèn Check Engine sáng báo mã P0420, xe có mùi khí xả hôi chua hoặc máy bị nghẽn ga ở tốc độ cao",
     "diagnosed_issue": "Hiệu suất bộ chuyển đổi xúc tác khí xả (Catalytic Converter) dưới ngưỡng cho phép do bầu lọc bị vỡ tổ ong, đóng muội hoặc hỏng cảm biến Oxy số 2",
@@ -1487,6 +1539,7 @@
   {
     "id": "CAR_OBD_P0505",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Mã lỗi OBD-II Cầm chừng (Idle Control)",
     "symptom": "Vòng tua máy ô tô bị trồi sụt thất thường (òa ga lên 1500-2000 vòng/phút hoặc tụt xuống 400 vòng chết máy khi dừng đèn đỏ), đèn Check Engine sáng mã P0505",
     "diagnosed_issue": "Lỗi van điều khiển tốc độ không tải (IACV) hoặc bướm ga điện tử bị đóng cặn bẩn dầu nhớt nghẹt khe hở",
@@ -1505,6 +1558,7 @@
   {
     "id": "CAR_OBD_P0700",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Mã lỗi OBD-II Hộp số tự động",
     "symptom": "Xe ô tô bị giật mạnh khi chuyển số D hoặc R, xe không chịu nhảy số cao, vòng tua máy gầm rú lớn, đèn Check Engine sáng mã P0700",
     "diagnosed_issue": "Lỗi hệ thống điều khiển hộp số tự động (TCM Malfunction), hỏng van điện từ solenoild chuyển số hoặc thiếu dầu hộp số tự động (ATF)",
@@ -1522,6 +1576,7 @@
   {
     "id": "CAR_OBD_P0128",
     "vehicle_type": "CAR",
+    "powertrain": "COMBUSTION",
     "category": "Mã lỗi OBD-II Làm mát",
     "symptom": "Đồng hồ nhiệt độ nước làm mát lên rất chậm hoặc không đạt mức giữa, điều hòa sưởi không ấm, xe tốn xăng, đèn Check Engine sáng P0128",
     "diagnosed_issue": "Van hằng nhiệt bị kẹt ở trạng thái MỞ LIÊN TỤC (Coolant Thermostat Stuck Open), nước làm mát liên tục chảy qua két tản nhiệt khiến động cơ không đạt nhiệt độ vận hành tối ưu",

@@ -1023,21 +1023,22 @@ export default function RescueDescribeScreen() {
                 {/* Thanh tiến trình độ tin cậy */}
                 <View style={styles.aiConfidenceWrap}>
                   <View style={styles.aiScoreRow}>
-                    <Text style={styles.aiScoreText}>🎯 Độ tin cậy: {aiResult.confidenceScore || 85}%</Text>
+                    <Text style={styles.aiScoreText}>🎯 Độ tin cậy: {aiResult.confidenceScore ?? 85}%</Text>
                     <Text style={styles.aiServiceText}>Gợi ý: {aiResult.suggestedService}</Text>
                   </View>
                   <View style={styles.aiConfBarTrack}>
                     <View
                       style={[
                         styles.aiConfBarFill,
-                        { width: `${Math.min(100, Math.max(10, aiResult.confidenceScore || 85))}%` },
+                        { width: `${Math.min(100, Math.max(10, aiResult.confidenceScore ?? 85))}%` },
                       ]}
                     />
                   </View>
                 </View>
 
                 {/* Cảnh báo khi hình ảnh hoặc mô tả không liên quan */}
-                {((aiResult.confidenceScore && aiResult.confidenceScore < 40) ||
+                {((aiResult.confidenceScore != null && aiResult.confidenceScore < 40) ||
+                  aiResult.aiFlags?.includes('INVALID_IMAGE') ||
                   (aiResult.diagnosedIssue && aiResult.diagnosedIssue.toLowerCase().includes('không liên quan'))) && (
                   <View style={styles.aiIrrelevantBox}>
                     <AlertTriangle size={18} color="#c2410c" strokeWidth={2.4} />

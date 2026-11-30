@@ -328,10 +328,33 @@ Lỗi thường gặp (`message` tiếng Việt):
 
 | Method | Path | Body / Params | Mô tả |
 |--------|------|---------------|-------|
-| POST | `/diagnose` | `vehicleType, vehicleModel?, customerVehicleId?, lat?, lng?, address?, symptomDescription, photoUrls[]?` | Chẩn đoán sự cố (`AiDiagnosisResponse`) |
+| POST | `/diagnose` | `vehicleType, vehicleModel?, customerVehicleId?, lat?, lng?, address?, symptomDescription, photoUrls[]?` | Chẩn đoán sự cố (`AiDiagnosisResponse`, thêm `diagnosisSource` `ML`/`GEMINI`/`RULE_BASED` và `aiFlags[]` khi chẩn đoán bằng mô hình tự train) |
 | POST | `/chat` | `messages[{role, content, imageUrl?}], userLocation?, lat?, lng?, vehicleType?, photoUrls[]?` | Trò chuyện với trợ lý (`AiChatResponse`) |
 | GET | `/road-hazard-warning` | `lat?, lng?, address?` | Cảnh báo đoạn đường hay xảy ra sự cố (`RoadHazardWarningResponse`) |
 | POST | `/transcribe-voice` | `multipart/form-data` field `file` (audio) | Giọng nói → văn bản (`{ text }`) |
+
+### ml-service — mô hình tự train (nội bộ, `ml/service/`, cổng 8000)
+
+Dịch vụ Python **chỉ backend gọi**, không mở ra Internet, không đi qua `/api`. Mọi endpoint (trừ `/health`) cần
+header `X-ML-Key` = `ML_API_KEY` (để trống thì không kiểm — chỉ khi chạy thử). Lỗi trả `{ "detail": "..." }`.
+Thử trực tiếp: `http://localhost:8000/docs`.
+
+| Method | Path | Body | Mô tả |
+|--------|------|------|-------|
+| GET | `/health` | — | `{status, textModel, imageModel}` — không cần khóa |
+| GET | `/model-info` | — | Thông tin 2 mô hình (`models/*.json`: ngày train, điểm số) |
+| POST | `/predict/text` | JSON `{text}` (1–2000 ký tự) | Loại sự cố từ mô tả → `Prediction` |
+| POST | `/predict/image` | `multipart` field `file` (≤ `ML_MAX_IMAGE_MB`) | 1 trong 4 lớp ảnh → `Prediction` |
+| POST | `/predict/diagnosis` | `multipart`: `text?` + `images[]?` (≤ `ML_MAX_IMAGES`, cần ít nhất một) | Kết luận cuối gộp chữ + ảnh → `Diagnosis` |
+
+- `Prediction`: `{label, labelVi, confidence, uncertain, top[{label, labelVi, confidence}]}` — nhãn chữ
+  `DEAD_BATTERY · FLAT_TIRE · ENGINE_FAILURE · OUT_OF_FUEL · ACCIDENT · OTHER`; nhãn ảnh
+  `FLAT_TIRE · ACCIDENT · NO_VISIBLE_DAMAGE · INVALID`. `uncertain` khi dưới ngưỡng (chữ 0,4 · ảnh 0,7).
+- `Diagnosis`: `{label, labelVi, confidence, uncertain, decidedBy (TEXT|IMAGE|TEXT+IMAGE|NONE), flags[], text, images[]}`;
+  `flags`: `LOW_CONFIDENCE` (kết luận dưới ngưỡng) · `CONFLICT` (chữ và ảnh chỉ ra 2 sự cố khác nhau) ·
+  `INVALID_IMAGE` (có ảnh không phải ảnh xe). Luật gộp chữ + ảnh: [ml/README.md](../ml/README.md) và
+  `ml/service/predictor.py`.
+- Lỗi: 401 sai/thiếu khóa · 400 thiếu dữ liệu / file không phải ảnh / quá số ảnh · 413 ảnh quá lớn · 422 sai định dạng.
 
 ## 12. Thông báo — `/api/notifications` (cần token)
 

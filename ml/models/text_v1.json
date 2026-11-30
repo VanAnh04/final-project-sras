@@ -1,0 +1,36 @@
+{
+  "name": "text_v1",
+  "task": "Đoán loại sự cố từ mô tả của khách",
+  "labels": [
+    "DEAD_BATTERY",
+    "FLAT_TIRE",
+    "ENGINE_FAILURE",
+    "OUT_OF_FUEL",
+    "ACCIDENT",
+    "OTHER"
+  ],
+  "trained_at": "2026-11-28",
+  "algorithm": "TF-IDF (từ 1-2 + ký tự 2-5, bỏ dấu) + Logistic Regression",
+  "params": {
+    "C": 1.0,
+    "seed": 42
+  },
+  "data": {
+    "sentences": 584,
+    "train_rows_after_augmentation": 1839,
+    "knowledge_base_rows": 87
+  },
+  "metrics": {
+    "test_accuracy": 0.8879,
+    "test_f1_macro": 0.8857,
+    "test_noisy_accuracy": 0.8707,
+    "holdout_accuracy": 0.9333,
+    "holdout_f1_macro": 0.9339,
+    "baseline_holdout_accuracy": 0.3667,
+    "note": "test_* đo bằng mô hình train trên phần train (80%); holdout_* đo bằng mô hình cuối"
+  },
+  "versions": {
+    "python": "3.14.7",
+    "scikit-learn": "1.9.1"
+  }
+}

@@ -6,7 +6,7 @@
 > CSDL [database.md](database.md) · API [api.md](api.md) · luật nghiệp vụ
 > [business-rules.md](business-rules.md) · cài đặt [setup.md](setup.md) · tiến độ [progress.md](progress.md).
 
-Cập nhật: 2026-11-13
+Cập nhật: 2026-11-28
 
 ---
 
@@ -19,6 +19,7 @@ SRAS là một **monorepo** gồm ba ứng dụng độc lập chia sẻ chung m
 | **Backend API** | `backend/` | Java 17, Spring Boot 3.2.5, Maven | — |
 | **Mobile app** | `mobile/sras/` | Expo SDK 58 / React Native 0.88 / React 19.3, expo-router, TypeScript | Khách hàng, Chủ gara, Nhân viên gara |
 | **Web admin** | `web/admin/` | React 19, Vite 8, Tailwind 4, TypeScript | Quản trị viên |
+| **AI tự train + ml-service** | `ml/` | Python 3.14, scikit-learn, PyTorch (chỉ khi train), onnxruntime, FastAPI | Backend gọi nội bộ |
 
 Bốn vai trò (`UserRole`): `CUSTOMER`, `GARAGE_OWNER`, `GARAGE_STAFF`, `ADMIN`. Ba vai trò đầu dùng
 app mobile; `ADMIN` dùng web admin.
@@ -327,7 +328,12 @@ Entity liên quan: `RescueRequest`, `DispatchOffer`, `DispatchConfig`, `RescueRe
 - **Goong Maps** — bản đồ, autocomplete, reverse geocode (mobile + web admin); **Goong Direction** ở backend tính
   km đường bộ cho điều phối và phí ①.
 - **payOS** — kênh thu (thanh toán đơn, cọc, nạp ví) và kênh chi (rút tiền gara).
-- **Gemini** — chẩn đoán, chat trợ lý, nhận định thống kê admin (nhiều key, tự xoay khi hết quota).
+- **Gemini** — chat trợ lý, nhận định thống kê admin, chẩn đoán khi chưa bật ml-service (nhiều key, tự xoay khi hết quota).
+- **ml-service** (`ml/service/`, nội bộ cổng 8000, header `X-ML-Key`) — 2 mô hình tự train: chữ (TF-IDF + Logistic
+  Regression, `models/text_v1.joblib`) và ảnh (MobileNetV3-Large học chuyển giao, `models/image_v1.onnx`), gộp
+  kết quả + cờ `CONFLICT` / `INVALID_IMAGE`. Chạy chung máy với backend, không mở ra Internet. Backend gọi
+  `POST /predict/diagnosis` từ `/api/ai/diagnose` khi đặt `ML_SERVICE_URL` (`MlServiceClient`); lỗi / timeout ⇒ bộ dò
+  từ khóa. Chi tiết: [ml/README.md](../ml/README.md).
 - **Expo Push Service** — thông báo đẩy.
 
 ---

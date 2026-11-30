@@ -469,14 +469,31 @@ header `X-Device-Id` / `X-Client-Device-Id` → IP (`X-Forwarded-For`, `X-Real-I
 | Khách hủy sau khi gara đã nhận / gán nhân viên | `COMPENSATED_TO_GARAGE` | +50.000đ ví tiền mặt gara (không tính vào 2 lượt bồi hoàn/tháng) |
 | Bom đơn được admin duyệt | `FORFEITED_TO_SYSTEM` | Sàn giữ |
 
-## 12. Trợ lý AI (Gemini)
+## 12. Trợ lý AI (Gemini + mô hình tự train)
 
 - Endpoint `/api/ai/**`: chẩn đoán sự cố (`/diagnose`), trò chuyện (`/chat` — nút AI nổi + màn `ai-chat`), cảnh báo
   đoạn đường hay xảy ra sự cố (`/road-hazard-warning`), chuyển giọng nói thành chữ (`/transcribe-voice`).
 - Nhiều key trong `GEMINI_API_KEY` (cách nhau bằng dấu phẩy) — gặp 429/503 thì xoay sang key kế; thử lần lượt nhiều
   model. Gemini lỗi hết → trả lời bằng luật dự phòng trong code.
+- **Chẩn đoán (`/diagnose`) khi bật ml-service** (`ML_SERVICE_URL`): loại sự cố + độ tự tin lấy từ mô hình tự train
+  (chữ + tối đa 5 ảnh khách đã upload), **không gọi Gemini**. ml-service sập / timeout / trả sai ⇒ bộ dò từ khóa
+  (`diagnosisSource = RULE_BASED`). Chưa bật ⇒ Gemini → bộ dò từ khóa như cũ.
+  - Luật gộp chữ + ảnh nằm ở ml-service (`ml/service/predictor.py`): ảnh lốp xẹp / va chạm tự tin ≥ 0,7 trùng chữ ⇒
+    tăng độ tự tin; khác chữ mà chữ tự tin ≥ 0,4 ⇒ giữ nhãn chữ + cờ `CONFLICT`; chữ không chắc ⇒ theo ảnh; ảnh "xe
+    bình thường" ⇒ theo chữ; có ảnh không phải xe ⇒ cờ `INVALID_IMAGE`.
+  - Backend: `confidenceScore = độ tự tin × 100`; `confidence` = `CAN_KIEM_TRA` khi mô hình báo chưa chắc, `CAO` khi
+    ≥ 75, còn lại `TRUNG_BINH`. Chưa chắc (không mâu thuẫn) ⇒ tên bệnh ghi "Chưa chắc chắn — có thể: …". Cờ đổi
+    thành câu nhắc đầu danh sách `troubleshootingSteps`. Tên bệnh / lời khuyên lấy từ ca bệnh **cùng nhãn** khớp mô tả
+    nhất trong kho kiến thức, không có thì theo mẫu của nhãn.
 - Chẩn đoán dùng kho kiến thức `backend/src/main/resources/knowledge/vehicle_fault_knowledge.json`; chat ghép dữ liệu
   thật từ DB (gara gần, đánh giá) để trả lời, không bịa số liệu.
+- **Loại xe khách chọn là chuẩn**: khi `/diagnose` có đăng nhập, backend chỉ lấy xe đã lưu (theo `customerVehicleId`
+  hoặc xe mặc định) nếu **cùng loại** với `vehicleType` khách chọn và thuộc chính khách đó; không có thì giữ dòng xe
+  khách gửi ("Ô tô phổ thông"…). Không để xe mặc định ghi đè loại xe.
+- **Xe điện / xe xăng**: ca bệnh trong kho có trường `powertrain` — `ELECTRIC` chỉ áp dụng xe điện, `COMBUSTION` chỉ
+  áp dụng xe xăng/dầu, không có trường = dùng chung. Xe được coi là xe điện khi dòng xe / mô tả chứa "xe điện", "xe
+  máy điện", "ô tô điện"… hoặc hãng chỉ làm xe điện (VinFast — trừ Fadil/Lux/President —, Yadea, Pega, Dibao, Dat
+  Bike, Selex, Tesla, BYD). Ca bệnh mới thêm vào kho phải gắn `powertrain` nếu chỉ đúng với một loại động cơ.
 - ⚠️ `/api/ai/**` nằm trong `PUBLIC_ENDPOINTS` — gọi được **không cần đăng nhập**, ai cũng tiêu quota Gemini được.
 - Bảng `ai_conversations` / `ai_messages` chưa được ghi (hội thoại không lưu DB).
 

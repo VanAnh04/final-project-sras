@@ -1,0 +1,33 @@
+# Thư viện cho phần AI tự train (ml/). Cài: .venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# Tải dữ liệu từ Kaggle (kaggle 2.2.5 thiếu khai báo `six` nên phải cài kèm)
+kaggle==2.2.5
+six==1.17.0
+
+# Xử lý dữ liệu & vẽ biểu đồ
+numpy==2.5.5
+pandas==3.1.1
+pillow==13.0.0
+matplotlib==3.11.2
+
+# Mô hình chữ (TF-IDF + Logistic Regression)
+scikit-learn==1.9.1
+
+# Mô hình ảnh (học chuyển giao MobileNetV3) + xuất ONNX để chạy nhẹ
+torch==2.15.0
+torchvision==0.29.2
+onnx==1.23.2
+onnxscript==0.7.2
+onnxruntime==1.32.0
+
+# Notebook để vừa chạy vừa học
+jupyter==1.1.1
+ipykernel==7.4.0
+
+# Phục vụ mô hình qua HTTP (ml-service)
+fastapi==0.165.0
+uvicorn==0.54.0
+python-multipart==0.0.34
+
+# Test ml-service
+pytest==9.2.0

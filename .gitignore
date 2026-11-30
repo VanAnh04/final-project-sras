@@ -51,3 +51,8 @@ __pycache__/
 # 8. AI tooling cache & local configs
 .claude/
 **/.claude/
+
+# 9. AI tự train (ml/): môi trường ảo, dữ liệu tải về (vài GB), checkpoint notebook
+ml/.venv/
+ml/data/
+**/.ipynb_checkpoints/

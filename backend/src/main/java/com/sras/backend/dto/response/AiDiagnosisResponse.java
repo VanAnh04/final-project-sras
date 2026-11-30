@@ -47,4 +47,10 @@ public class AiDiagnosisResponse {
 
     /** Số lần xe đã từng gặp sự cố tại đoạn đường/khu vực này */
     private Integer locationIncidentCount;
+
+    /** Nguồn kết luận: "ML" (mô hình tự train), "GEMINI", "RULE_BASED" (bộ dò từ khóa dự phòng) */
+    private String diagnosisSource;
+
+    /** Cờ của mô hình tự train: LOW_CONFIDENCE, CONFLICT (chữ và ảnh mâu thuẫn), INVALID_IMAGE (ảnh không phải xe) */
+    private List<String> aiFlags;
 }

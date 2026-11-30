@@ -4,7 +4,7 @@
 > (lấy theo ngày commit/merge vào nhánh). `- [ ] Hạng mục` = chưa làm / đang làm.
 > Khi hoàn thành một hạng mục: đổi `[ ]` → `[x]` và thêm `(ngày hoàn thành)` ngay bên cạnh.
 
-Cập nhật lần cuối: 2026-11-23
+Cập nhật lần cuối: 2026-11-29
 
 ---
 
@@ -217,3 +217,20 @@ Cập nhật lần cuối: 2026-11-23
 - [ ] Lưu hội thoại AI vào `ai_conversations` / `ai_messages` (bảng có, chưa ghi)
 - [ ] Bảng `location_tracks` không còn được ghi (vị trí chỉ ghi đè trên `rescue_requests`) — quyết định giữ vết GPS hay bỏ bảng
 - [ ] Triển khai (deploy) backend + build app phát hành
+
+## 9. AI tự train (`ml/`)
+
+> Mô hình tự train chẩn đoán sự cố từ mô tả + ảnh, thay Gemini ở bước phân loại — xem [ml/README.md](../ml/README.md).
+
+- [x] Chọn nguồn dữ liệu ảnh trên Kaggle: đếm ảnh thật từng lớp, kiểm giấy phép, phát hiện bẫy ảnh xám (rhammell) và ảnh nhiễu + ám màu (ripik-hackfest) (2026-11-26)
+- [x] Dựng `ml/`: venv Python 3.14, `requirements.txt` (ghim phiên bản), script tải + gom dữ liệu `scripts/download_datasets.py` (tự giải nén, xử lý tên file quá dài + zip slip, khử trùng dHash, `sources.csv`) → 3.288 ảnh / 4 lớp; sửa nhãn số sai mô tả của scene-classification (2026-11-27)
+- [x] Bộ dữ liệu chữ tiếng Việt (600 câu có dấu / không dấu / viết tắt + 60 câu độc lập, hướng dẫn gán nhãn) + notebook `01_text_model.ipynb` (chia train/test theo nhóm, tăng cường viết tắt/gõ sai, TF-IDF + Logistic Regression) → `models/text_v1.joblib`: test 88,8%, test làm nhiễu 87,1%, tập độc lập 93,3% so với bộ dò từ khóa hiện tại 42,2% / 19,8% / 36,7% (2026-11-28)
+- [ ] Kiểm mô hình chữ bằng câu của người thật (bạn bè viết + mô tả thật trong `rescue_requests`), bổ sung dữ liệu cho điểm yếu: "nổ bụp" không có chữ *lốp*, "quên tắt đèn → không khởi động được", nhóm `OTHER` (gạt mưa, đèn...)
+- [ ] Tự chụp ảnh xe máy lốp non + tập test thật 20–30 ảnh/lớp (không dùng để train)
+- [x] Notebook `02_image_model.ipynb`: học chuyển giao MobileNetV3-Large (2 giai đoạn, tăng cường chuyển xám + nhiễu), xuất `models/image_v1.onnx` (17 MB, ~26 ms/ảnh CPU) — test 97,2% (F1 0,972), độ tự tin ≥ 0,7 đúng 99,1% (2026-11-28)
+- [ ] Chấm mô hình ảnh bằng ảnh thật tự chụp (`ml/data/real_test/<LỚP>/`, 20–30 ảnh/lớp, gồm xe máy lốp non)
+- [x] ml-service FastAPI (`ml/service/`): `/health`, `/model-info`, `/predict/text`, `/predict/image`, `/predict/diagnosis` (gộp chữ + ảnh, cờ `CONFLICT` / `INVALID_IMAGE` / `LOW_CONFIDENCE`), khóa `X-ML-Key`, giới hạn ảnh; 23 test pytest (2026-11-28)
+- [x] Backend gọi ml-service thay Gemini ở bước phân loại (`MlServiceClient`, bật bằng `ML_SERVICE_URL` + `ML_API_KEY`); ml-service lỗi / timeout thì quay về bộ dò từ khóa; response thêm `diagnosisSource`, `aiFlags`; mobile sửa độ tin cậy 0% bị hiện thành 85% — 16 test JUnit + chạy thật backend ↔ ml-service (chữ, ảnh, `CONFLICT`, `INVALID_IMAGE`) (2026-11-28)
+- [x] Sửa chẩn đoán ra nội dung sai loại xe: xe mặc định đã lưu không còn ghi đè loại xe khách chọn (chọn ô tô mà ra cách xử lý xe máy điện); kho tri thức thêm trường `powertrain` (5 ca chỉ xe điện, 50 ca chỉ xe xăng/dầu) để xe điện không nhận ca bugi/xăng và ngược lại — 6 test JUnit (2026-11-29)
+- [ ] Web admin: trang AI Lab (thử chữ / ảnh, thông tin mô hình) + cờ AI trong chi tiết đơn
+- [ ] Lớp ảnh `ENGINE_SMOKE` cho mô hình ảnh v2 (chưa có dataset khói khoang máy đủ tốt)

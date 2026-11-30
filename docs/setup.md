@@ -2,7 +2,7 @@
 
 > Hướng dẫn cho người mới clone repo. Mỗi phần chạy độc lập; mobile và web cần backend chạy trước.
 
-Cập nhật: 2026-11-13
+Cập nhật: 2026-11-26
 
 ---
 
@@ -14,6 +14,7 @@ Cập nhật: 2026-11-13
 | Node.js | 20 LTS trở lên + npm | Mobile, web admin |
 | Git | — | — |
 | Expo Go / Android Studio emulator | Expo SDK 58 (Expo Go trên iPhone chỉ chạy SDK mới nhất) | Chạy app mobile |
+| Python | 3.14 (chỉ CPU, không cần GPU) | AI tự train `ml/` |
 | Tài khoản dịch vụ | Supabase, Clerk, Goong, eSMS, Gmail (App Password), payOS (kênh thu + kênh chi), Google AI Studio (Gemini) | Xin key từ trưởng nhóm |
 
 ## 2. Backend (`backend/`)
@@ -60,6 +61,9 @@ Kiểm tra: mở `http://localhost:8080/api/ping` → `success: true`.
 | `GOONG_API_KEY` | ✅ | Goong Direction cho km đường bộ khi điều phối / tính phí. Thiếu / lỗi → haversine × 1.3. ⚠️ Hiện có key thật làm default trong `application.yml` và `GoongRoutingServiceImpl` — phải bỏ và rotate |
 | `GEMINI_API_KEY` | ✅ (AI) | Google AI Studio. Nhiều key cách nhau bằng dấu phẩy — tự xoay khi hết quota |
 | `GEMINI_MODEL` | | Mặc định `gemini-flash-lite-latest` |
+| `ML_SERVICE_URL` | | Gốc ml-service (vd. `http://127.0.0.1:8000`). Có ⇒ `/api/ai/diagnose` dùng mô hình tự train thay Gemini; trống ⇒ Gemini như cũ. ml-service lỗi ⇒ bộ dò từ khóa |
+| `ML_API_KEY` | ✅ khi bật ml-service | Giống `ML_API_KEY` trong `ml/.env` (header `X-ML-Key`) |
+| `ML_CONNECT_TIMEOUT_MS`, `ML_READ_TIMEOUT_MS`, `ML_MAX_IMAGES` | | Mặc định `2000` / `8000` ms / `5` ảnh (≤ `ML_MAX_IMAGES` bên ml-service) |
 | `SERVER_PORT`, `LOG_LEVEL` | | Mặc định `8080`, `INFO` |
 
 Lần chạy đầu Hibernate tự tạo bảng (`ddl-auto=update`). Môi trường chạy `JPA_DDL_AUTO=validate` (production)
@@ -172,7 +176,44 @@ npm run dev                 # http://localhost:5173
 
 Tài khoản admin: user có `role = ADMIN` trong bảng `users` (đặt trực tiếp trên DB).
 
-## 5. Lỗi thường gặp
+## 5. AI tự train (`ml/`)
+
+Mô hình chẩn đoán sự cố từ mô tả + ảnh, train trên CPU. Chi tiết dữ liệu, nhãn và các bẫy dữ liệu xem
+[ml/README.md](../ml/README.md).
+
+```powershell
+cd ml
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe scripts\download_datasets.py    # tải ~4 GB từ Kaggle + gom vào data/images/
+```
+
+- Cần token Kaggle ở `~/.kaggle/access_token` (Kaggle → Settings → API → Create New Token). Token là của
+  từng người, **không** đặt vào repo / `.env`. Chỉ cần khi tải lại dữ liệu để train — chạy ml-service thì không.
+- `ml/.venv/` và `ml/data/` bị git bỏ qua. Mô hình đã train nằm sẵn trong `ml/models/` (có trên git).
+
+**Chạy ml-service** (API nội bộ cho backend, cổng 8000):
+
+```powershell
+cd ml
+copy .env.example .env
+.venv\Scripts\uvicorn.exe service.app:app --port 8000 --env-file .env   # thử: http://localhost:8000/docs
+.venv\Scripts\python.exe -m pytest                                    # 23 test
+```
+
+| Biến (`ml/.env`) | Ý nghĩa |
+|------------------|---------|
+| `ML_API_KEY` | Khóa nội bộ (header `X-ML-Key`), đặt giống ở backend. Để trống = không kiểm, chỉ khi thử trên máy |
+| `ML_TEXT_MODEL` / `ML_IMAGE_MODEL` | Tên file mô hình trong `ml/models/` (mặc định `text_v1` / `image_v1`) — đổi để lên/xuống phiên bản |
+| `ML_MAX_IMAGE_MB` / `ML_MAX_IMAGES` | Giới hạn ảnh gửi lên (mặc định 8 MB, 5 ảnh) |
+
+Bật cho backend: thêm `ML_SERVICE_URL=http://127.0.0.1:8000` và `ML_API_KEY=<giống ml/.env>` vào `backend/.env`, chạy
+ml-service trước rồi mới chạy backend (backend không cần khởi động lại khi ml-service tắt/bật — lỗi thì tự dùng bộ dò
+từ khóa, log `[ml-service] Gọi ... lỗi`).
+
+Khi deploy: chạy chung máy với backend, **không** mở cổng 8000 ra Internet (bind `127.0.0.1` hoặc mạng nội bộ Docker).
+
+## 6. Lỗi thường gặp
 
 | Hiện tượng | Nguyên nhân / cách xử lý |
 |------------|---------------------------|

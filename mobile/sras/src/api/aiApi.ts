@@ -25,6 +25,10 @@ export interface AiDiagnosisResponse {
   personalizationNote?: string;
   isFrequentBreakdownLocation?: boolean;
   locationIncidentCount?: number;
+  /** Nguồn kết luận: ML (mô hình tự train) | GEMINI | RULE_BASED (bộ dò từ khóa dự phòng) */
+  diagnosisSource?: 'ML' | 'GEMINI' | 'RULE_BASED';
+  /** Cờ của mô hình tự train */
+  aiFlags?: ('LOW_CONFIDENCE' | 'CONFLICT' | 'INVALID_IMAGE')[];
 }
 
 export interface PastIncidentSummary {

@@ -130,6 +130,15 @@ app:
       checksum-key: ${PAYOS_PAYOUT_CHECKSUM_KEY:}
       verify-response-signature: ${PAYOS_PAYOUT_VERIFY_RESPONSE_SIGNATURE:true}
 
+  # ml-service (ml/service/) — mô hình tự train chẩn đoán sự cố từ mô tả + ảnh, thay Gemini ở /api/ai/diagnose.
+  # Để trống ML_SERVICE_URL ⇒ tắt, chẩn đoán dùng Gemini như cũ. ml-service lỗi ⇒ bộ dò từ khóa dự phòng.
+  ml:
+    url: ${ML_SERVICE_URL:}
+    api-key: ${ML_API_KEY:}
+    connect-timeout-ms: ${ML_CONNECT_TIMEOUT_MS:2000}
+    read-timeout-ms: ${ML_READ_TIMEOUT_MS:8000}
+    max-images: ${ML_MAX_IMAGES:5}
+
 management:
   endpoints:
     web:

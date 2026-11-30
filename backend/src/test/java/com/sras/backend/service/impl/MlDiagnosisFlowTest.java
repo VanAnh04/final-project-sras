@@ -1,0 +1,289 @@
+package com.sras.backend.service.impl;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sras.backend.config.GeminiApiKeyProvider;
+import com.sras.backend.dto.request.AiDiagnosisRequest;
+import com.sras.backend.dto.response.AiDiagnosisResponse;
+import com.sras.backend.entity.CustomerVehicle;
+import com.sras.backend.entity.User;
+import com.sras.backend.entity.enums.VehicleType;
+import com.sras.backend.repository.CustomerVehicleRepository;
+import com.sras.backend.repository.GarageRepository;
+import com.sras.backend.repository.GarageServicePriceRepository;
+import com.sras.backend.repository.GarageStaffRepository;
+import com.sras.backend.repository.RatingRepository;
+import com.sras.backend.repository.RescueRequestRepository;
+import com.sras.backend.repository.ServiceRepository;
+import com.sras.backend.service.FileStorageService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@code /api/ai/diagnose} khi bật ml-service: nhãn lấy từ mô hình tự train, không gọi Gemini; ml-service lỗi thì
+ * dùng bộ dò từ khóa. Không cần DB.
+ */
+class MlDiagnosisFlowTest {
+
+    private FileStorageService fileStorageService;
+    private GeminiApiKeyProvider geminiApiKeyProvider;
+    private MlServiceClient mlServiceClient;
+    private CustomerVehicleRepository customerVehicleRepository;
+    private GeminiAiDiagnosisServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        fileStorageService = mock(FileStorageService.class);
+        geminiApiKeyProvider = mock(GeminiApiKeyProvider.class);
+        mlServiceClient = mock(MlServiceClient.class);
+        when(mlServiceClient.isEnabled()).thenReturn(true);
+        when(geminiApiKeyProvider.hasKeys()).thenReturn(true);
+        customerVehicleRepository = mock(CustomerVehicleRepository.class);
+
+        service = new GeminiAiDiagnosisServiceImpl(fileStorageService, new ObjectMapper(),
+                mock(GarageRepository.class), mock(GarageServicePriceRepository.class), mock(ServiceRepository.class),
+                mock(RescueRequestRepository.class), customerVehicleRepository,
+                mock(RatingRepository.class), mock(GarageStaffRepository.class), geminiApiKeyProvider, mlServiceClient);
+        service.initKnowledgeBase();
+    }
+
+    private static AiDiagnosisRequest request(String symptom, List<String> photoUrls) {
+        return AiDiagnosisRequest.builder()
+                .vehicleType("MOTORBIKE").vehicleModel("Honda Vision")
+                .symptomDescription(symptom).photoUrls(photoUrls).build();
+    }
+
+    private static AiDiagnosisRequest request(String vehicleType, String vehicleModel, String symptom) {
+        return AiDiagnosisRequest.builder()
+                .vehicleType(vehicleType).vehicleModel(vehicleModel).symptomDescription(symptom).build();
+    }
+
+    private static User customer() {
+        User user = new User();
+        user.setId(7L);
+        return user;
+    }
+
+    private static CustomerVehicle vehicle(User owner, VehicleType type, String brand, String model, boolean isDefault) {
+        CustomerVehicle v = new CustomerVehicle();
+        v.setCustomer(owner);
+        v.setVehicleType(type);
+        v.setBrand(brand);
+        v.setModel(model);
+        v.setIsDefault(isDefault);
+        return v;
+    }
+
+    private static MlServiceClient.MlDiagnosis ml(String label, double confidence, boolean uncertain, String... flags) {
+        return new MlServiceClient.MlDiagnosis(label, label, confidence, uncertain, "TEXT", List.of(flags));
+    }
+
+    @Test
+    void confidentMlLabelIsUsedAndGeminiIsNotCalled() throws Exception {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("FLAT_TIRE", 0.93, false)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("xe cán đinh xì hết hơi", null));
+
+        assertEquals(GeminiAiDiagnosisServiceImpl.SOURCE_ML, res.getDiagnosisSource());
+        assertEquals("FLAT_TIRE", res.getSuggestedIssueType());
+        assertEquals(93, res.getConfidenceScore());
+        assertEquals("CAO", res.getConfidence());
+        assertTrue(res.getAiFlags().isEmpty());
+        assertFalse(res.getTroubleshootingSteps().isEmpty());
+        assertTrue(res.getAutoFilledNote().startsWith("Honda Vision: xe cán đinh xì hết hơi"));
+        verify(geminiApiKeyProvider, never()).hasKeys();
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
+    }
+
+    @Test
+    void mlLabelWinsOverKeywords() {
+        // Bộ dò từ khóa thấy chữ "bánh" sẽ đoán FLAT_TIRE; mô hình đoán DEAD_BATTERY thì phải theo mô hình
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("DEAD_BATTERY", 0.81, false)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("bấm đề bánh không quay, đèn mờ", null));
+
+        assertEquals("DEAD_BATTERY", res.getSuggestedIssueType());
+        assertEquals("CAO", res.getConfidence());
+    }
+
+    @Test
+    void uncertainAndConflictAddWarningsFirst() {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(
+                ml("DEAD_BATTERY", 0.55, true, MlServiceClient.FLAG_CONFLICT, MlServiceClient.FLAG_INVALID_IMAGE)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("đề không lên", null));
+
+        assertEquals("CAN_KIEM_TRA", res.getConfidence());
+        assertEquals(55, res.getConfidenceScore());
+        assertEquals(List.of(MlServiceClient.FLAG_CONFLICT, MlServiceClient.FLAG_INVALID_IMAGE), res.getAiFlags());
+        assertTrue(res.getTroubleshootingSteps().get(0).contains("không phải ảnh xe"));
+        assertTrue(res.getTroubleshootingSteps().get(1).contains("hai sự cố khác nhau"));
+    }
+
+    @Test
+    void lowConfidenceDoesNotAssertDiagnosis() {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(
+                ml("DEAD_BATTERY", 0.31, true, MlServiceClient.FLAG_LOW_CONFIDENCE)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("hôm nay trời đẹp quá", null));
+
+        assertEquals("CAN_KIEM_TRA", res.getConfidence());
+        assertTrue(res.getDiagnosedIssue().startsWith("Chưa chắc chắn — có thể: "));
+        assertTrue(res.getTroubleshootingSteps().get(0).startsWith("AI chưa chắc chắn"));
+    }
+
+    @Test
+    void imageWithoutEvidenceAndNoTextIsUndetermined() {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(
+                ml("OTHER", 0.0, true, MlServiceClient.FLAG_INVALID_IMAGE, MlServiceClient.FLAG_LOW_CONFIDENCE)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("", null));
+
+        assertTrue(res.getDiagnosedIssue().startsWith("Chưa xác định được sự cố"));
+        assertEquals(0, res.getConfidenceScore());
+    }
+
+    @Test
+    void mediumConfidenceIsTrungBinh() {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("OUT_OF_FUEL", 0.6, false)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("xe tắt giữa đường", null));
+
+        assertEquals("TRUNG_BINH", res.getConfidence());
+        assertEquals("OUT_OF_FUEL", res.getSuggestedIssueType());
+    }
+
+    @Test
+    void unknownLabelBecomesOther() {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("SOMETHING_NEW", 0.9, false)));
+
+        assertEquals("OTHER", service.diagnoseBreakdown(null, request("abc", null)).getSuggestedIssueType());
+    }
+
+    @Test
+    void mlFailureFallsBackToKeywords() throws Exception {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.empty());
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("thủng lốp rồi", null));
+
+        assertEquals(GeminiAiDiagnosisServiceImpl.SOURCE_RULE_BASED, res.getDiagnosisSource());
+        assertEquals("FLAT_TIRE", res.getSuggestedIssueType());
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void uploadedPhotosAreSentToMl() {
+        when(fileStorageService.getFileData("abc.jpg")).thenReturn(new byte[]{9, 9});
+        when(fileStorageService.getFileData("missing.png")).thenReturn(null);
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("ACCIDENT", 0.97, false)));
+
+        service.diagnoseBreakdown(null, request("", List.of("/uploads/abc.jpg", "/uploads/missing.png")));
+
+        ArgumentCaptor<List<MlServiceClient.MlImage>> captor = ArgumentCaptor.forClass(List.class);
+        verify(mlServiceClient).diagnose(anyString(), captor.capture());
+        assertEquals(1, captor.getValue().size());
+        assertEquals("abc.jpg", captor.getValue().get(0).fileName());
+    }
+
+    @Test
+    void mlDisabledKeepsGeminiPath() {
+        when(mlServiceClient.isEnabled()).thenReturn(false);
+        when(geminiApiKeyProvider.hasKeys()).thenReturn(false);
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("hết xăng", null));
+
+        assertEquals(GeminiAiDiagnosisServiceImpl.SOURCE_RULE_BASED, res.getDiagnosisSource());
+        verify(mlServiceClient, never()).diagnose(any(), any());
+        verify(geminiApiKeyProvider).hasKeys();
+    }
+
+    @Test
+    void chosenCarIsNotOverriddenByDefaultMotorbike() {
+        // Khách chọn ô tô nhưng xe mặc định đã lưu là xe máy điện → trước đây bị tra nhầm kho tri thức xe máy
+        User owner = customer();
+        when(customerVehicleRepository.findByCustomerAndIsDeletedFalse(owner))
+                .thenReturn(List.of(vehicle(owner, VehicleType.MOTORBIKE, "VinFast", "Evo200", true)));
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("FLAT_TIRE", 0.57, false)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(owner, request("CAR", "Ô tô phổ thông", "xe bị thủng lốp dính đinh xịt hơi"));
+
+        assertTrue(res.getDiagnosedIssue().toLowerCase().contains("ô tô"), res.getDiagnosedIssue());
+        assertTrue(res.getAutoFilledNote().startsWith("Ô tô phổ thông:"), res.getAutoFilledNote());
+    }
+
+    @Test
+    void savedVehicleOfChosenTypeIsUsed() {
+        User owner = customer();
+        when(customerVehicleRepository.findByCustomerAndIsDeletedFalse(owner)).thenReturn(List.of(
+                vehicle(owner, VehicleType.MOTORBIKE, "Honda", "Vision", true),
+                vehicle(owner, VehicleType.CAR, "Toyota", "Vios", false)));
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("FLAT_TIRE", 0.9, false)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(owner, request("CAR", "Ô tô phổ thông", "thủng lốp"));
+
+        assertTrue(res.getAutoFilledNote().startsWith("Toyota Vios:"), res.getAutoFilledNote());
+    }
+
+    @Test
+    void otherCustomersVehicleIdIsIgnored() {
+        User owner = customer();
+        User stranger = new User();
+        stranger.setId(99L);
+        when(customerVehicleRepository.findById(5L))
+                .thenReturn(Optional.of(vehicle(stranger, VehicleType.CAR, "Mercedes", "S450", false)));
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("FLAT_TIRE", 0.9, false)));
+
+        AiDiagnosisRequest req = request("CAR", "Ô tô phổ thông", "thủng lốp");
+        req.setCustomerVehicleId(5L);
+        AiDiagnosisResponse res = service.diagnoseBreakdown(owner, req);
+
+        assertFalse(res.getAutoFilledNote().contains("Mercedes"), res.getAutoFilledNote());
+    }
+
+    @Test
+    void electricOnlyCaseIsChosenOnlyForElectricBike() {
+        String symptom = "vặn ga xe không chạy, bánh xe không quay";
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("ENGINE_FAILURE", 0.9, false)));
+
+        AiDiagnosisResponse electric = service.diagnoseBreakdown(null, request("MOTORBIKE", "VinFast Evo200", symptom));
+        AiDiagnosisResponse gas = service.diagnoseBreakdown(null, request("MOTORBIKE", "Honda Vision", symptom));
+
+        assertTrue(electric.getDiagnosedIssue().contains("ngắt phanh điện"), electric.getDiagnosedIssue());
+        assertFalse(gas.getDiagnosedIssue().contains("ngắt phanh điện"), gas.getDiagnosedIssue());
+    }
+
+    @Test
+    void combustionOnlyCaseIsSkippedForElectricBike() {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("ENGINE_FAILURE", 0.9, false)));
+
+        AiDiagnosisResponse gas = service.diagnoseBreakdown(null, request("MOTORBIKE", "Honda Vision", "kim phun xăng bị nghẹt, bugi ướt"));
+        AiDiagnosisResponse electric = service.diagnoseBreakdown(null, request("MOTORBIKE", "Yadea Odora", "kim phun xăng bị nghẹt, bugi ướt"));
+
+        assertTrue(gas.getDiagnosedIssue().toLowerCase().contains("xăng"), gas.getDiagnosedIssue());
+        assertFalse(electric.getDiagnosedIssue().toLowerCase().contains("kim phun"), electric.getDiagnosedIssue());
+    }
+
+    @Test
+    void detectsElectricVehicles() {
+        assertTrue(GeminiAiDiagnosisServiceImpl.isElectricVehicle("VinFast Evo200", ""));
+        assertTrue(GeminiAiDiagnosisServiceImpl.isElectricVehicle("Xe máy phổ thông", "xe máy điện vặn ga không chạy"));
+        assertFalse(GeminiAiDiagnosisServiceImpl.isElectricVehicle("VinFast Fadil (2020)", ""));
+        assertFalse(GeminiAiDiagnosisServiceImpl.isElectricVehicle("Honda Vision", "hết pin chìa khóa smartkey"));
+        assertFalse(GeminiAiDiagnosisServiceImpl.isElectricVehicle(null, null));
+    }
+}
