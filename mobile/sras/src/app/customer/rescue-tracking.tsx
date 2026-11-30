@@ -12,6 +12,7 @@ import {
   Easing,
   ActivityIndicator,
   Dimensions,
+  useWindowDimensions,
   PanResponder,
   Share,
   Modal,
@@ -114,9 +115,9 @@ const SAFETY_TIPS = [
 ];
 
 const { height: SCREEN_H } = Dimensions.get('window');
-const SHEET_MAX = Math.round(SCREEN_H * 0.88);
-const SHEET_MIN = Math.round(SCREEN_H * 0.58);
-const DRAG_RANGE = SHEET_MAX - SHEET_MIN;
+const DEFAULT_SHEET_MAX = Math.round(SCREEN_H * 0.85);
+const DEFAULT_SHEET_MIN = Math.round(SCREEN_H * 0.32);
+const DEFAULT_DRAG_RANGE = DEFAULT_SHEET_MAX - DEFAULT_SHEET_MIN;
 
 function stepOf(status?: RescueStatus): number {
   switch (status) {
@@ -230,6 +231,12 @@ export default function RescueTrackingScreen() {
   const params = useLocalSearchParams<{ id?: string; lat?: string; lng?: string; from?: string; cashConfirmed?: string }>();
   const requestId = params.id ? parseInt(params.id, 10) : NaN;
   const insets = useSafeAreaInsets();
+  const { height: screenH } = useWindowDimensions();
+  const sheetMax = Math.round(screenH * 0.85);
+  // Đảm bảo ở trạng thái thu gọn, sheetMin luôn đủ cao để hiển thị trọn vẹn:
+  // tay nắm kéo + thanh tiến trình 5 bước (cả chấm, thanh nối & toàn bộ chữ nhãn) + dòng trạng thái tóm tắt + khoảng đệm an toàn dưới đáy
+  const sheetMin = Math.max(160 + insets.bottom, Math.round(screenH * 0.32));
+  const dragRange = Math.max(0, sheetMax - sheetMin);
   const webRef = useRef<WebView>(null);
 
   const [data, setData] = useState<RescueRequestDto | null>(null);
@@ -280,22 +287,30 @@ export default function RescueTrackingScreen() {
     }
   }, [params.cashConfirmed]);
 
-  // 2-snap bottom sheet (thu gọn / mở rộng).
-  const translateY = useRef(new Animated.Value(DRAG_RANGE)).current;
-  const startYRef = useRef(DRAG_RANGE);
-  const snapTo = (to: number) =>
-    Animated.spring(translateY, { toValue: to, useNativeDriver: true, bounciness: 2, speed: 14 }).start();
+  // 2-snap bottom sheet: mở rộng (0) hoặc thu gọn (dragRange).
+  // MẶC ĐỊNH LUÔN LÀ 0 (mở rộng) khi mới gửi đơn cứu hộ hoặc mở màn hình, giúp khách hàng thấy rõ ngay tiến trình, radar và thông tin cứu hộ.
+  const translateY = useRef(new Animated.Value(0)).current;
+  const startYRef = useRef(0);
+  const snapTo = useCallback(
+    (to: number) =>
+      Animated.spring(translateY, { toValue: to, useNativeDriver: true, bounciness: 2, speed: 14 }).start(),
+    [translateY]
+  );
+
+  const dragRangeRef = useRef(dragRange);
+  dragRangeRef.current = dragRange;
+
   const pan = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 6,
       onPanResponderGrant: () => translateY.stopAnimation((v) => (startYRef.current = v)),
       onPanResponderMove: (_, g) => {
-        const next = Math.max(0, Math.min(DRAG_RANGE, startYRef.current + g.dy));
+        const next = Math.max(0, Math.min(dragRangeRef.current, startYRef.current + g.dy));
         translateY.setValue(next);
       },
       onPanResponderRelease: (_, g) => {
         const cur = startYRef.current + g.dy;
-        snapTo(cur > DRAG_RANGE / 2 ? DRAG_RANGE : 0);
+        snapTo(cur > dragRangeRef.current / 2 ? dragRangeRef.current : 0);
       },
     })
   ).current;
@@ -317,7 +332,8 @@ export default function RescueTrackingScreen() {
     declinedAlertShownRef.current = false;
     completedRedirectedRef.current = false;
     paidModalShownRef.current = false;
-  }, [requestId]);
+    snapTo(0);
+  }, [requestId, snapTo]);
 
   // Poll trạng thái thật (lỗi mạng → thử lại êm).
   useEffect(() => {
@@ -489,9 +505,9 @@ export default function RescueTrackingScreen() {
     return buildNavMapHtml(lat, lng, {
       camera: 'watch',
       destinationColor: BRAND,
-      fitPadding: { top: 80, left: 50, right: 50, bottom: SHEET_MIN + 25 },
+      fitPadding: { top: 80, left: 50, right: 50, bottom: sheetMin + 25 },
     });
-  }, [initialCoord.lat, initialCoord.lng]);
+  }, [initialCoord.lat, initialCoord.lng, sheetMin]);
 
   // Định vị người nhân viên sửa chữa của gara:
   // CHỈ lấy tọa độ GPS của người nhân viên sửa chữa (rescuerLat, rescuerLng).
@@ -1113,8 +1129,8 @@ export default function RescueTrackingScreen() {
         </SafeAreaView>
       </View>
 
-      {/* Bottom sheet 2 nấc */}
-      <Animated.View style={[styles.sheet, { height: SHEET_MAX, transform: [{ translateY }] }]}>
+      {/* Bottom sheet 2 nấc: mở rộng mặc định hoặc vuốt kéo thu gọn */}
+      <Animated.View style={[styles.sheet, { height: sheetMax, transform: [{ translateY }] }]}>
         <View style={styles.handleZone} {...pan.panHandlers}>
           <View style={styles.handle} />
         </View>
@@ -1122,7 +1138,7 @@ export default function RescueTrackingScreen() {
         <Animated.ScrollView
           style={styles.scroll}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.sheetBody}
+          contentContainerStyle={[styles.sheetBody, { paddingBottom: Math.max(insets.bottom, 16) + 40 }]}
           keyboardShouldPersistTaps="handled"
         >
           {/* Stepper 5 bước */}
@@ -2865,7 +2881,7 @@ const styles = StyleSheet.create({
   // Sheet cao SHEET_MAX nhưng bị dịch xuống DRAG_RANGE khi thu gọn → chừa đủ padding
   // để nội dung luôn cuộn tới đáy dù ở nấc thu gọn.
   scroll: { flex: 1 },
-  sheetBody: { paddingHorizontal: 16, paddingBottom: DRAG_RANGE + 40 },
+  sheetBody: { paddingHorizontal: 16, paddingBottom: 60 },
 
   /* Stepper */
   stepper: { flexDirection: 'row', marginBottom: 18, marginTop: 4 },
