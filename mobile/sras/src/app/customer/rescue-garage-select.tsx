@@ -948,6 +948,7 @@ export default function RescueGarageSelectScreen() {
 
       <PhoneVerificationModal
         visible={showPhoneVerifyModal}
+        initialPhone={params.contactPhone ? String(params.contactPhone).trim() : undefined}
         onClose={() => {
           setShowPhoneVerifyModal(false);
           setPendingAction(null);

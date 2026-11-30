@@ -42,7 +42,7 @@ export default function OtpCodeInput({
   autoFocus = true,
   ref,
 }: Props) {
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<any>(null);
   const [code, setCode] = useState('');
   const [focused, setFocused] = useState(false);
   const shakeX = useSharedValue(0);

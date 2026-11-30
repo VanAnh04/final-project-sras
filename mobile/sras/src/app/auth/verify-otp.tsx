@@ -15,7 +15,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axiosClient from '../../api/axiosClient';
 import { useAuth } from '../../contexts/AuthContext';
-import { ShieldCheck, CheckCircle2, ArrowRight, ArrowLeft } from 'lucide-react-native';
+import { ShieldCheck, ArrowRight, ArrowLeft } from 'lucide-react-native';
 
 export default function VerifyOtpScreen() {
   const insets = useSafeAreaInsets();
@@ -25,7 +25,7 @@ export default function VerifyOtpScreen() {
   const [successMsg, setSuccessMsg] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  const inputRefs = useRef<Array<TextInput | null>>([]);
+  const inputRefs = useRef<any[]>([]);
   const isSubmittingRef = useRef(false);
   const router = useRouter();
   const params = useLocalSearchParams();
@@ -125,7 +125,7 @@ export default function VerifyOtpScreen() {
           } else if (role === 'GARAGE_STAFF') {
             router.replace('/garage-staff/home');
           } else {
-            router.replace('/customer');
+            router.replace(isRegister ? ({ pathname: '/customer', params: { welcome: '1' } } as any) : '/customer');
           }
         }, 1200);
       } else {
@@ -159,7 +159,7 @@ export default function VerifyOtpScreen() {
             } else if (role === 'GARAGE_STAFF') {
               router.replace('/garage-staff/home');
             } else {
-              router.replace('/customer');
+              router.replace(isRegister ? ({ pathname: '/customer', params: { welcome: '1' } } as any) : '/customer');
             }
           }, 1200);
         } else {

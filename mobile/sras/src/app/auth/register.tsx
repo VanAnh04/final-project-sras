@@ -896,6 +896,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   appleButton: {
+    width: '100%',
     marginTop: 10,
     borderRadius: 10,
     paddingVertical: 11,

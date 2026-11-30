@@ -308,9 +308,9 @@ export default function CustomerProfileScreen() {
       if (user) {
         await authApi.updateProfile({
           userId: user.id,
-          fullName: user.fullName,
-          phone: user.phone,
-          email: user.email,
+          fullName: user.fullName || '',
+          phone: user.phone || '',
+          email: user.email || '',
           avatarUrl: newAvatarUrl,
         });
         await updateUser({ avatarUrl: newAvatarUrl });

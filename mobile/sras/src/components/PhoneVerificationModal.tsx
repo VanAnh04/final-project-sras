@@ -25,18 +25,20 @@ const BG_MUTED = '#f8fafc';
 
 export interface PhoneVerificationModalProps {
   visible: boolean;
+  initialPhone?: string;
   onClose: () => void;
   onSuccess: (verifiedPhone: string) => void;
 }
 
 export function PhoneVerificationModal({
   visible,
+  initialPhone,
   onClose,
   onSuccess,
 }: PhoneVerificationModalProps) {
   const { updateUser } = useAuth();
   const [step, setStep] = useState<'PHONE' | 'OTP'>('PHONE');
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState(initialPhone || '');
   const [otpCode, setOtpCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,15 +46,19 @@ export function PhoneVerificationModal({
   const timerRef = useRef<any>(null);
 
   useEffect(() => {
-    if (!visible) {
+    if (visible) {
+      if (initialPhone && initialPhone.trim().length >= 9) {
+        setPhone(initialPhone.trim());
+      }
+    } else {
       setStep('PHONE');
-      setPhone('');
+      setPhone(initialPhone ? initialPhone.trim() : '');
       setOtpCode('');
       setError(null);
       setLoading(false);
       if (timerRef.current) clearInterval(timerRef.current);
     }
-  }, [visible]);
+  }, [visible, initialPhone]);
 
   useEffect(() => {
     if (countdown > 0) {
