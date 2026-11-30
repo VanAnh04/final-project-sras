@@ -25,6 +25,7 @@ public class RescueRequestResponse {
     private Double pickupLng;
     private String pickupAddress;
     private String locationNote;
+    private String contactPhone;
 
     private RequestPaymentMethod paymentMethod;
     private Boolean cashConfirmedByCustomer;

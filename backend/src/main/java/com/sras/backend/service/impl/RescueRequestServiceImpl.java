@@ -2892,7 +2892,8 @@ public class RescueRequestServiceImpl implements RescueRequestService {
                 .depositAmount(r.getDepositAmount() != null ? r.getDepositAmount() : 0L)
                 .depositStatus(r.getDepositStatus() != null ? r.getDepositStatus() : "NONE")
                 .depositPaymentLink(r.getDepositPaymentLink())
-                .depositPaidAt(r.getDepositPaidAt());
+                .depositPaidAt(r.getDepositPaidAt())
+                .contactPhone(r.getContactPhone());
 
         if (r.getCustomerVehicle() != null) {
             CustomerVehicle cv = r.getCustomerVehicle();
@@ -2911,7 +2912,7 @@ public class RescueRequestServiceImpl implements RescueRequestService {
             b.customer(RescueRequestResponse.CustomerInfo.builder()
                     .id(c.getId())
                     .name(c.getFullName())
-                    .phone(c.getPhone())
+                    .phone(StringUtils.hasText(r.getContactPhone()) ? r.getContactPhone().trim() : c.getPhone())
                     .avatarUrl(c.getAvatarUrl())
                     .build());
         }

@@ -190,13 +190,20 @@ export default function CustomerHome() {
 
     const checkWelcomeBanner = async () => {
       if (!user?.id) return;
+      // Chỉ hiển thị Toast Banner chào mừng KHI VÀ CHỈ KHI có cờ chào mừng từ luồng đăng ký mới
       const isParamWelcome = params.welcome === '1' || params.welcome === 'true' || params.justRegistered === '1';
+      if (!isParamWelcome) {
+        return; // Tài khoản cũ đăng nhập bình thường -> Tuyệt đối không hiển thị
+      }
+
       const storageKey = `sras_welcomed_banner_${user.id}`;
       const hasShown = await SecureStore.getItemAsync(storageKey).catch(() => null);
+      if (hasShown) {
+        return; // Đã hiển thị cho tài khoản mới này rồi -> Không hiển thị lại
+      }
 
-      if (isParamWelcome || !hasShown) {
-        // Đánh dấu đã hiển thị để không hiện lại những lần vào app sau
-        await SecureStore.setItemAsync(storageKey, 'true').catch(() => {});
+      // Đánh dấu đã hiển thị để không hiện lại những lần vào app sau
+      await SecureStore.setItemAsync(storageKey, 'true').catch(() => {});
 
         setTimeout(() => {
           if (!isMounted) return;
@@ -220,7 +227,6 @@ export default function CustomerHome() {
             hideToastBanner();
           }, 30000);
         }, 500);
-      }
     };
 
     checkWelcomeBanner();

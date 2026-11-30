@@ -1341,6 +1341,7 @@ export default function GarageDetailScreen() {
 
       <PhoneVerificationModal
         visible={showPhoneVerifyModal}
+        initialPhone={params.contactPhone ? String(params.contactPhone).trim() : undefined}
         onClose={() => setShowPhoneVerifyModal(false)}
         onSuccess={() => {
           setShowPhoneVerifyModal(false);

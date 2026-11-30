@@ -1371,6 +1371,7 @@ export default function RescueDescribeScreen() {
 
       <PhoneVerificationModal
         visible={showPhoneVerifyModal}
+        initialPhone={phone.trim()}
         onClose={() => setShowPhoneVerifyModal(false)}
         onSuccess={() => {
           setShowPhoneVerifyModal(false);
