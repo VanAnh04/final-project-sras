@@ -1,10 +1,9 @@
 import { useCallback, useState } from 'react';
-import { Alert } from 'react-native';
 import { useRouter } from 'expo-router';
-import * as AuthSession from 'expo-auth-session';
-import { useSSO, useAuth as useClerkAuth } from '@clerk/expo';
+import { useSSO, useAuth as useClerkAuth, useClerk } from '@clerk/expo';
 import { authApi } from '../api/authApi';
 import { useAuth } from '../contexts/AuthContext';
+import { runClerkSsoFlow, cleanupClerkSession } from '../utils/clerkSso';
 
 /**
  * Đăng nhập Apple qua Clerk (OAuth trên trình duyệt → chạy được cả iOS, Android và Expo Go).
@@ -15,7 +14,8 @@ export function useAppleSignIn(onError: (message: string) => void) {
   const router = useRouter();
   const { login } = useAuth();
   const { startSSOFlow } = useSSO();
-  const { getToken, signOut: clerkSignOut } = useClerkAuth();
+  const { getToken, signOut: clerkSignOut, isSignedIn: isClerkSignedIn } = useClerkAuth();
+  const clerk = useClerk();
   const [isAppleLoading, setIsAppleLoading] = useState(false);
 
   const signInWithApple = useCallback(async () => {
@@ -23,29 +23,20 @@ export function useAppleSignIn(onError: (message: string) => void) {
       onError('');
       setIsAppleLoading(true);
 
-      // Session Clerk cũ còn trong tokenCache sẽ làm startSSOFlow báo "You're already signed in" → luôn thoát trước
-      await clerkSignOut().catch(() => { });
-
-      // 1. Clerk lo toàn bộ OAuth với Apple (mở trình duyệt → Apple → quay lại app)
-      const { createdSessionId, setActive } = await startSSOFlow({
+      // 1. Chạy Apple OAuth qua Clerk an toàn (tránh lỗi "You are signed out" trên iOS)
+      const sso = await runClerkSsoFlow({
         strategy: 'oauth_apple',
-        redirectUrl: AuthSession.makeRedirectUri(),
+        startSSOFlow,
+        clerk,
+        isSignedIn: Boolean(isClerkSignedIn),
+        getToken,
+        clerkSignOut,
+        providerLabel: 'Apple',
       });
+      if (!sso) return;
 
-      // Người dùng huỷ, hoặc cần bước bổ sung → không có session
-      if (!createdSessionId || !setActive) {
-        return;
-      }
-
-      // 2. Kích hoạt session Clerk rồi lấy session token gửi cho backend
-      await setActive({ session: createdSessionId });
-      const clerkToken = await getToken();
-      if (!clerkToken) {
-        throw new Error('Không lấy được phiên đăng nhập Apple.');
-      }
-
-      // 3. Đổi Clerk token lấy JWT của hệ thống (backend tự lấy email từ Clerk, không tin client)
-      const result = await authApi.appleExchange(clerkToken);
+      // 2. Đổi Clerk token lấy JWT của hệ thống (backend tự lấy email từ Clerk, không tin client)
+      const result = await authApi.appleExchange(sso.clerkToken);
 
       if (result.exists && result.auth) {
         await login(result.auth.accessToken, result.auth.refreshToken, result.auth.user);
@@ -75,11 +66,11 @@ export function useAppleSignIn(onError: (message: string) => void) {
         error.response?.data?.message || error.message || 'Đăng nhập Apple thất bại. Vui lòng thử lại.',
       );
     } finally {
-      // App chỉ mượn Clerk để xác thực Apple → xong (kể cả lỗi) thì thoát Clerk, dùng JWT riêng
-      await clerkSignOut().catch(() => { });
+      // App chỉ mượn Clerk để xác thực Apple → xong (kể cả lỗi) thì dọn phiên Clerk an toàn
+      await cleanupClerkSession(clerk, clerkSignOut);
       setIsAppleLoading(false);
     }
-  }, [onError, startSSOFlow, getToken, clerkSignOut, login, router]);
+  }, [onError, startSSOFlow, clerk, isClerkSignedIn, getToken, clerkSignOut, login, router]);
 
   return { signInWithApple, isAppleLoading };
 }

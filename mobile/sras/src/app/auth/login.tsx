@@ -18,12 +18,12 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useForm, Controller } from 'react-hook-form';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as WebBrowser from 'expo-web-browser';
-import * as AuthSession from 'expo-auth-session';
-import { useSSO, useAuth as useClerkAuth, useUser } from '@clerk/expo';
+import { useSSO, useAuth as useClerkAuth, useClerk } from '@clerk/expo';
 import axiosClient from '../../api/axiosClient';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAppleSignIn } from '../../hooks/use-apple-sign-in';
 import AppleSignInButton from '../../components/AppleSignInButton';
+import { runClerkSsoFlow, cleanupClerkSession } from '../../utils/clerkSso';
 
 WebBrowser.maybeCompleteAuthSession();
 import {
@@ -109,8 +109,8 @@ export default function LoginScreen() {
 
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const { startSSOFlow } = useSSO();
-  const { getToken, signOut: clerkSignOut } = useClerkAuth();
-  const { user: clerkUser } = useUser();
+  const { getToken, signOut: clerkSignOut, isSignedIn: isClerkSignedIn } = useClerkAuth();
+  const clerk = useClerk();
   const { signInWithApple, isAppleLoading } = useAppleSignIn(setErrorMsg);
 
   const signInWithGoogle = useCallback(async () => {
@@ -118,43 +118,26 @@ export default function LoginScreen() {
       setErrorMsg('');
       setIsGoogleLoading(true);
 
-      // Clerk lưu session vào tokenCache (còn nguyên qua các lần mở lại app). Nếu lần
-      // trước OAuth đã xong phía Clerk nhưng exchange với backend fail, session cũ vẫn
-      // "treo" → startSSOFlow báo "You're already signed in". LUÔN signOut trước khi bắt
-      // đầu flow mới (không dựa vào isSignedIn vì cache có thể chưa load kịp lúc bấm nút).
-      await clerkSignOut().catch(() => { });
-
-      // 1. Clerk lo toàn bộ Google OAuth (mở browser → Google → quay lại app)
-      const { createdSessionId, setActive } = await startSSOFlow({
+      // 1. Chạy Google OAuth qua Clerk an toàn (tránh lỗi "You are signed out" trên iOS)
+      const sso = await runClerkSsoFlow({
         strategy: 'oauth_google',
-        redirectUrl: AuthSession.makeRedirectUri(),
+        startSSOFlow,
+        clerk,
+        isSignedIn: Boolean(isClerkSignedIn),
+        getToken,
+        clerkSignOut,
+        providerLabel: 'Google',
       });
+      if (!sso) return;
 
-      // Người dùng huỷ, hoặc cần bước bổ sung (MFA...) → không có session
-      if (!createdSessionId || !setActive) {
-        return;
-      }
-
-      // 2. Kích hoạt session Clerk rồi lấy session token gửi cho backend
-      await setActive({ session: createdSessionId });
-      const clerkToken = await getToken();
-      if (!clerkToken) {
-        throw new Error('Không lấy được phiên đăng nhập Google.');
-      }
-
-      // 3. Đổi Clerk token lấy JWT của hệ thống (backend verify + map user)
-      const payload: any = { clerkToken };
-      if (clerkUser) {
-        payload.email = clerkUser.primaryEmailAddress?.emailAddress;
-        payload.fullName = clerkUser.fullName || `${clerkUser.firstName || ''} ${clerkUser.lastName || ''}`.trim();
-        payload.avatarUrl = clerkUser.imageUrl;
-      }
+      // 2. Đổi Clerk token lấy JWT của hệ thống (backend verify + map user)
+      const payload: any = { clerkToken: sso.clerkToken };
+      if (sso.email) payload.email = sso.email;
+      if (sso.fullName) payload.fullName = sso.fullName;
+      if (sso.avatarUrl) payload.avatarUrl = sso.avatarUrl;
 
       const response: any = await axiosClient.post('/auth/clerk/exchange', payload);
       const result = response?.data || response;
-
-      // App chỉ mượn Clerk để xác thực Google → xong thì thoát Clerk, dùng JWT riêng
-      await clerkSignOut().catch(() => { });
 
       if (result.exists && result.auth) {
         const authData = result.auth;
@@ -165,7 +148,11 @@ export default function LoginScreen() {
         } else if (role === 'GARAGE_STAFF') {
           router.replace('/garage-staff/home');
         } else {
-          router.replace('/customer');
+          router.replace(
+            result.isNewUser
+              ? ({ pathname: '/customer', params: { welcome: '1' } } as any)
+              : '/customer',
+          );
         }
       } else {
         // Customer mới → bổ sung số điện thoại + OTP
@@ -184,9 +171,11 @@ export default function LoginScreen() {
         error.response?.data?.message || error.message || 'Đăng nhập Google thất bại. Vui lòng thử lại.',
       );
     } finally {
+      // App chỉ mượn Clerk để xác thực Google → xong thì dọn phiên Clerk an toàn
+      await cleanupClerkSession(clerk, clerkSignOut);
       setIsGoogleLoading(false);
     }
-  }, [startSSOFlow, getToken, clerkSignOut, login, router]);
+  }, [startSSOFlow, clerk, isClerkSignedIn, getToken, clerkSignOut, login, router]);
 
   const onSubmit = async (data: any) => {
     try {
