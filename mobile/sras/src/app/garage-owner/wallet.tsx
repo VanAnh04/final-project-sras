@@ -127,6 +127,7 @@ interface GarageWalletData {
   todayOrdersCount: number;
   pendingOrdersCount: number;
   sevenDaysTotal: number;
+  todayChart?: DailyChartPoint[];
   sevenDaysChart: DailyChartPoint[];
   monthlyChart: DailyChartPoint[];
   yearlyChart: DailyChartPoint[];
@@ -232,6 +233,7 @@ export default function GarageOwnerWalletScreen() {
     todayOrdersCount: 0,
     pendingOrdersCount: 0,
     sevenDaysTotal: 0,
+    todayChart: [],
     sevenDaysChart: [],
     monthlyChart: [],
     yearlyChart: [],
@@ -261,6 +263,7 @@ export default function GarageOwnerWalletScreen() {
           todayOrdersCount: d.todayOrdersCount ?? 0,
           pendingOrdersCount: d.pendingOrdersCount ?? 0,
           sevenDaysTotal: d.sevenDaysTotal ?? 0,
+          todayChart: Array.isArray(d.todayChart) ? d.todayChart : [],
           sevenDaysChart: Array.isArray(d.sevenDaysChart) ? d.sevenDaysChart : [],
           monthlyChart: Array.isArray(d.monthlyChart) ? d.monthlyChart : [],
           yearlyChart: Array.isArray(d.yearlyChart) ? d.yearlyChart : [],
@@ -587,11 +590,13 @@ export default function GarageOwnerWalletScreen() {
 
   // Xác định chart points theo Master Filter
   const activeChartPoints: DailyChartPoint[] =
-    masterTimeFilter === 'TODAY' || masterTimeFilter === 'WEEK'
-      ? data.sevenDaysChart
-      : masterTimeFilter === 'MONTH'
-        ? data.monthlyChart
-        : data.yearlyChart;
+    masterTimeFilter === 'TODAY'
+      ? (data.todayChart || [])
+      : masterTimeFilter === 'WEEK'
+        ? data.sevenDaysChart
+        : masterTimeFilter === 'MONTH'
+          ? data.monthlyChart
+          : data.yearlyChart;
 
   const activeChartTotal = activeChartPoints.reduce((acc, cur) => acc + (cur.amount || 0), 0);
   const maxActiveChartAmount = Math.max(...activeChartPoints.map(p => p.amount), 1);
@@ -665,17 +670,29 @@ export default function GarageOwnerWalletScreen() {
       if (t.walletType !== 'CREDIT') return false;
     }
 
-    // Lọc theo Master Time Filter
-    if (masterTimeFilter === 'ALL') return true;
+    // Lọc theo Master Time Filter (kèm điểm chạm biểu đồ)
+    if (masterTimeFilter === 'ALL') {
+      if (selectedChartIndex !== null && t.createdAt) {
+        const targetYear = Number(activeChartPoints[selectedChartIndex]?.dayLabel);
+        if (!Number.isNaN(targetYear)) {
+          return new Date(t.createdAt).getFullYear() === targetYear;
+        }
+      }
+      return true;
+    }
 
     if (t.createdAt) {
       const d = new Date(t.createdAt);
       if (masterTimeFilter === 'TODAY') {
-        return (
+        const isSameDay =
           d.getFullYear() === currentYear &&
           d.getMonth() === currentMonth &&
-          d.getDate() === currentDate
-        );
+          d.getDate() === currentDate;
+        if (!isSameDay) return false;
+        if (selectedChartIndex !== null) {
+          return Math.floor(d.getHours() / 4) === selectedChartIndex;
+        }
+        return true;
       }
       if (masterTimeFilter === 'WEEK') {
         if (selectedChartIndex !== null) {
@@ -694,10 +711,14 @@ export default function GarageOwnerWalletScreen() {
         }
       }
       if (masterTimeFilter === 'MONTH') {
-        return (
+        const isSameMonth =
           d.getFullYear() === currentYear &&
-          d.getMonth() === currentMonth
-        );
+          d.getMonth() === currentMonth;
+        if (!isSameMonth) return false;
+        if (selectedChartIndex !== null) {
+          return Math.floor((d.getDate() - 1) / 7) === selectedChartIndex;
+        }
+        return true;
       }
     } else {
       // Fallback với chuỗi executedAtText
@@ -1006,7 +1027,9 @@ export default function GarageOwnerWalletScreen() {
             <View style={styles.chartMetricTile}>
               <Text style={styles.chartMetricLabel}>ĐỈNH ĐIỂM</Text>
               <Text style={styles.chartMetricValueDark} numberOfLines={1}>
-                {peakChartPoint.dayLabel || '-'}: {formatCompactVnd(peakChartPoint.amount || 0)}
+                {activeChartTotal > 0 && peakChartPoint.dayLabel
+                  ? `${peakChartPoint.dayLabel}: ${formatCompactVnd(peakChartPoint.amount || 0)}`
+                  : '—'}
               </Text>
             </View>
           </View>
@@ -1022,9 +1045,7 @@ export default function GarageOwnerWalletScreen() {
                 <Text style={styles.chartTooltipValueText}>
                   {formatVnd(activeChartPoints[selectedChartIndex].amount || 0)}
                 </Text>
-                {masterTimeFilter === 'WEEK' && (
-                  <Text style={styles.chartTooltipHintText}>· Đang lọc danh sách</Text>
-                )}
+                <Text style={styles.chartTooltipHintText}>· Đang lọc danh sách</Text>
               </View>
               <TouchableOpacity
                 onPress={() => setSelectedChartIndex(null)}
@@ -1197,21 +1218,21 @@ export default function GarageOwnerWalletScreen() {
               <Text style={styles.historySectionTitle}>Lịch sử biến động & Nhận tiền</Text>
               <Text style={styles.historySectionSub}>
                 {filteredTxns.length} giao dịch ·{' '}
-                {masterTimeFilter === 'TODAY'
-                  ? 'Hôm nay'
-                  : masterTimeFilter === 'WEEK'
-                    ? selectedChartIndex !== null
-                      ? `Lọc ${activeChartPoints[selectedChartIndex]?.dayLabel}`
-                      : 'Tuần này'
-                    : masterTimeFilter === 'MONTH'
-                      ? 'Tháng này'
-                      : 'Tất cả'}
+                {selectedChartIndex !== null && activeChartPoints[selectedChartIndex]
+                  ? `Lọc ${activeChartPoints[selectedChartIndex].dayLabel}`
+                  : masterTimeFilter === 'TODAY'
+                    ? 'Hôm nay'
+                    : masterTimeFilter === 'WEEK'
+                      ? 'Tuần này'
+                      : masterTimeFilter === 'MONTH'
+                        ? 'Tháng này'
+                        : 'Tất cả'}
               </Text>
             </View>
           </View>
 
-          {/* Banner báo đang lọc theo ngày chạm biểu đồ */}
-          {selectedChartIndex !== null && masterTimeFilter === 'WEEK' && (
+          {/* Banner báo đang lọc theo điểm chạm biểu đồ */}
+          {selectedChartIndex !== null && activeChartPoints[selectedChartIndex] && (
             <View style={styles.activeDayFilterBanner}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
                 <Calendar size={13} color="#ea580c" />
@@ -1228,7 +1249,15 @@ export default function GarageOwnerWalletScreen() {
                 onPress={() => setSelectedChartIndex(null)}
                 activeOpacity={0.75}
               >
-                <Text style={styles.clearDayFilterBtnText}>✕ Xem cả tuần</Text>
+                <Text style={styles.clearDayFilterBtnText}>
+                  {masterTimeFilter === 'TODAY'
+                    ? '✕ Xem cả ngày'
+                    : masterTimeFilter === 'WEEK'
+                      ? '✕ Xem cả tuần'
+                      : masterTimeFilter === 'MONTH'
+                        ? '✕ Xem cả tháng'
+                        : '✕ Xem tất cả'}
+                </Text>
               </TouchableOpacity>
             </View>
           )}

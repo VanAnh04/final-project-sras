@@ -17,13 +17,13 @@ import {
 import { useRouter } from 'expo-router';
 import { useForm, Controller } from 'react-hook-form';
 import * as WebBrowser from 'expo-web-browser';
-import * as AuthSession from 'expo-auth-session';
-import { useSSO, useAuth as useClerkAuth, useUser } from '@clerk/expo';
+import { useSSO, useAuth as useClerkAuth, useClerk } from '@clerk/expo';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axiosClient from '../../api/axiosClient';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAppleSignIn } from '../../hooks/use-apple-sign-in';
 import AppleSignInButton from '../../components/AppleSignInButton';
+import { runClerkSsoFlow, cleanupClerkSession } from '../../utils/clerkSso';
 
 WebBrowser.maybeCompleteAuthSession();
 import {
@@ -73,8 +73,8 @@ export default function RegisterScreen() {
 
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const { startSSOFlow } = useSSO();
-  const { getToken, signOut: clerkSignOut } = useClerkAuth();
-  const { user: clerkUser } = useUser();
+  const { getToken, signOut: clerkSignOut, isSignedIn: isClerkSignedIn } = useClerkAuth();
+  const clerk = useClerk();
   const { signInWithApple, isAppleLoading } = useAppleSignIn(setErrorMsg);
 
   const signInWithGoogle = useCallback(async () => {
@@ -82,37 +82,24 @@ export default function RegisterScreen() {
       setErrorMsg('');
       setIsGoogleLoading(true);
 
-      // Clerk lưu session vào tokenCache (còn nguyên qua các lần mở lại app). Nếu còn
-      // session cũ "treo", startSSOFlow sẽ báo "You're already signed in". LUÔN signOut
-      // trước khi bắt đầu flow mới (không dựa vào isSignedIn vì cache có thể chưa load kịp).
-      await clerkSignOut().catch(() => {});
-
-      const { createdSessionId, setActive } = await startSSOFlow({
+      const sso = await runClerkSsoFlow({
         strategy: 'oauth_google',
-        redirectUrl: AuthSession.makeRedirectUri(),
+        startSSOFlow,
+        clerk,
+        isSignedIn: Boolean(isClerkSignedIn),
+        getToken,
+        clerkSignOut,
+        providerLabel: 'Google',
       });
+      if (!sso) return;
 
-      if (!createdSessionId || !setActive) {
-        return;
-      }
-
-      await setActive({ session: createdSessionId });
-      const clerkToken = await getToken();
-      if (!clerkToken) {
-        throw new Error('Không lấy được phiên đăng nhập Google.');
-      }
-
-      const payload: any = { clerkToken };
-      if (clerkUser) {
-        payload.email = clerkUser.primaryEmailAddress?.emailAddress;
-        payload.fullName = clerkUser.fullName || `${clerkUser.firstName || ''} ${clerkUser.lastName || ''}`.trim();
-        payload.avatarUrl = clerkUser.imageUrl;
-      }
+      const payload: any = { clerkToken: sso.clerkToken };
+      if (sso.email) payload.email = sso.email;
+      if (sso.fullName) payload.fullName = sso.fullName;
+      if (sso.avatarUrl) payload.avatarUrl = sso.avatarUrl;
 
       const response: any = await axiosClient.post('/auth/clerk/exchange', payload);
       const result = response?.data || response;
-
-      await clerkSignOut().catch(() => {});
 
       if (result.exists && result.auth) {
         const authData = result.auth;
@@ -123,7 +110,11 @@ export default function RegisterScreen() {
         } else if (role === 'GARAGE_STAFF') {
           router.replace('/garage-staff/home');
         } else {
-          router.replace('/customer');
+          router.replace(
+            result.isNewUser
+              ? ({ pathname: '/customer', params: { welcome: '1' } } as any)
+              : '/customer',
+          );
         }
       } else {
         router.push({
@@ -141,9 +132,10 @@ export default function RegisterScreen() {
         error.response?.data?.message || error.message || 'Đăng ký Google thất bại. Vui lòng thử lại.',
       );
     } finally {
+      await cleanupClerkSession(clerk, clerkSignOut);
       setIsGoogleLoading(false);
     }
-  }, [startSSOFlow, getToken, clerkSignOut, login, router]);
+  }, [startSSOFlow, clerk, isClerkSignedIn, getToken, clerkSignOut, login, router]);
 
   const onSubmit = async (data: any) => {
     if (!agreeTerms) {

@@ -207,6 +207,13 @@ export default function GarageOwnerTabsLayout() {
             }}
           />
           <Tabs.Screen
+            name="repair-progress"
+            options={{
+              title: 'Tiến độ sửa chữa tại xưởng',
+              tabBarStyle: { display: 'none' },
+            }}
+          />
+          <Tabs.Screen
             name="add-vehicle"
             options={{
               title: 'Thêm xe cứu hộ',

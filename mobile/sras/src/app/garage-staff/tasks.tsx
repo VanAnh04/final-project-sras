@@ -36,7 +36,7 @@ import {
   Car,
 } from 'lucide-react-native';
 import axiosClient, { resolveFileUrl } from '../../api/axiosClient';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { callManager } from '../../realtime/callManager';
 import { canFreeCall } from '../../utils/call';
 
@@ -112,20 +112,24 @@ function paymentLabel(pm: string | null): string {
 function getActivePaymentLabel(task: any): string {
   if (!task) return '';
   const isPaid = task.status === 'PAID' || task.status === 'RATED';
-  if (isPaid) {
-    return task.paymentMethod === 'CASH' || task.cashConfirmedByCustomer ? 'Tiền mặt' : 'Chuyển khoản';
-  }
-  if (task.cashConfirmedByCustomer) {
-    return 'Tiền mặt';
-  }
-  return '';
+  if (!isPaid) return '';
+  return task.paymentMethod === 'BANK_TRANSFER' ? 'Chuyển khoản' : 'Tiền mặt';
 }
 
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export default function GarageStaffTasksScreen() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'HISTORY'>('ACTIVE');
+  const params = useLocalSearchParams<{ tab?: string }>();
+  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'WORKSHOP' | 'HISTORY'>(
+    params.tab === 'WORKSHOP' ? 'WORKSHOP' : params.tab === 'HISTORY' ? 'HISTORY' : 'ACTIVE'
+  );
+
+  React.useEffect(() => {
+    if (params.tab === 'WORKSHOP' || params.tab === 'HISTORY' || params.tab === 'ACTIVE') {
+      setActiveTab(params.tab);
+    }
+  }, [params.tab]);
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -134,11 +138,17 @@ export default function GarageStaffTasksScreen() {
   const [vehicleFilter, setVehicleFilter] = useState<VehicleFilter>('ALL');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('ALL');
 
-  // Active task (từ API /staff/active)
+  // Active task (từ API /staff/active - chỉ đơn cứu hộ hiện trường)
   const [activeTask, setActiveTask] = useState<any>(null);
   const [activeLoading, setActiveLoading] = useState(false);
   const [activeError, setActiveError] = useState<string | null>(null);
   const hasLoadedActiveRef = useRef(false);
+
+  // Workshop tasks (từ API /staff/workshop - đơn đã kéo về xưởng đang sửa / chờ thanh toán)
+  const [workshopTasks, setWorkshopTasks] = useState<any[]>([]);
+  const [workshopLoading, setWorkshopLoading] = useState(false);
+  const [workshopError, setWorkshopError] = useState<string | null>(null);
+  const hasLoadedWorkshopRef = useRef(false);
 
   // History (từ API /staff/history)
   const [historyTasks, setHistoryTasks] = useState<HistoryItem[]>([]);
@@ -165,6 +175,30 @@ export default function GarageStaffTasksScreen() {
       setActiveError(msg || 'Không thể tải nhiệm vụ hiện tại. Vui lòng thử lại.');
     } finally {
       setActiveLoading(false);
+    }
+  }, []);
+
+  // ── Fetch workshop (đơn đã kéo về xưởng đang sửa / chờ thanh toán) ──
+  const fetchWorkshop = useCallback(async (showSpinner = false) => {
+    if (showSpinner || !hasLoadedWorkshopRef.current) {
+      setWorkshopLoading(true);
+    }
+    setWorkshopError(null);
+    try {
+      const apiRes: any = await axiosClient.get('/rescue-requests/staff/workshop');
+      const list = Array.isArray(apiRes?.data)
+        ? apiRes.data
+        : Array.isArray(apiRes)
+          ? apiRes
+          : [];
+      setWorkshopTasks(list);
+      hasLoadedWorkshopRef.current = true;
+    } catch (e: any) {
+      const msg = e?.response?.data?.message ?? e?.message ?? 'Lỗi kết nối';
+      console.warn('[tasks] fetchWorkshop error:', msg);
+      setWorkshopError(`Không thể tải danh sách xe tại xưởng (${msg}).`);
+    } finally {
+      setWorkshopLoading(false);
     }
   }, []);
 
@@ -197,16 +231,17 @@ export default function GarageStaffTasksScreen() {
   useFocusEffect(
     useCallback(() => {
       fetchActive();
+      fetchWorkshop();
       fetchHistory();
-    }, [fetchActive, fetchHistory])
+    }, [fetchActive, fetchWorkshop, fetchHistory])
   );
 
   // ── Pull-to-refresh ──
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([fetchActive(), fetchHistory()]);
+    await Promise.all([fetchActive(), fetchWorkshop(), fetchHistory()]);
     setRefreshing(false);
-  }, [fetchActive, fetchHistory]);
+  }, [fetchActive, fetchWorkshop, fetchHistory]);
 
   // ── Call & Chat Actions ──
   const handleFreeCallCustomer = (task: any) => {
@@ -413,15 +448,25 @@ export default function GarageStaffTasksScreen() {
         <Text style={styles.headerSub}>Theo dõi và xử lý các ca cứu hộ được phân công</Text>
       </View>
 
-      {/* Tabs Chuyển đổi: Đang thực hiện & Lịch sử */}
+      {/* Tabs Chuyển đổi: Đang thực hiện, Tại xưởng & Lịch sử */}
       <View style={styles.tabsRow}>
         <TouchableOpacity
           style={[styles.tabBtn, activeTab === 'ACTIVE' && styles.tabBtnActive]}
           onPress={() => setActiveTab('ACTIVE')}
           activeOpacity={0.8}
         >
-          <Text style={[styles.tabBtnText, activeTab === 'ACTIVE' && styles.tabBtnTextActive]}>
-            Đang thực hiện{activeTask ? ' (1)' : ' (0)'}
+          <Text style={[styles.tabBtnText, activeTab === 'ACTIVE' && styles.tabBtnTextActive]} numberOfLines={1}>
+            Hiện trường{activeTask ? ' (1)' : ' (0)'}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'WORKSHOP' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('WORKSHOP')}
+          activeOpacity={0.8}
+        >
+          <Text style={[styles.tabBtnText, activeTab === 'WORKSHOP' && styles.tabBtnTextActive]} numberOfLines={1}>
+            Tại xưởng ({workshopTasks.length})
           </Text>
         </TouchableOpacity>
 
@@ -430,7 +475,7 @@ export default function GarageStaffTasksScreen() {
           onPress={() => setActiveTab('HISTORY')}
           activeOpacity={0.8}
         >
-          <Text style={[styles.tabBtnText, activeTab === 'HISTORY' && styles.tabBtnTextActive]}>
+          <Text style={[styles.tabBtnText, activeTab === 'HISTORY' && styles.tabBtnTextActive]} numberOfLines={1}>
             Lịch sử ({historyTasks.length})
           </Text>
         </TouchableOpacity>
@@ -788,7 +833,149 @@ export default function GarageStaffTasksScreen() {
         )}
 
         {/* ══════════════════════════════════════════════════════════════════
-            2. TAB LỊCH SỬ (HISTORY TASKS)
+            2. TAB TẠI XƯỞNG (WORKSHOP ORDERS — KHÔNG KHOÁ TRẠNG THÁI THỢ)
+           ══════════════════════════════════════════════════════════════════ */}
+        {activeTab === 'WORKSHOP' && (
+          <>
+            {workshopLoading ? (
+              <View style={styles.loadingBox}>
+                <ActivityIndicator color="#ea580c" size="large" />
+                <Text style={styles.loadingText}>Đang tải danh sách xe tại xưởng…</Text>
+              </View>
+            ) : workshopError ? (
+              <View style={styles.errorCard}>
+                <AlertCircle size={36} color="#ef4444" />
+                <Text style={styles.errorText}>{workshopError}</Text>
+                <TouchableOpacity style={styles.retryBtn} onPress={() => fetchWorkshop(true)} activeOpacity={0.8}>
+                  <RefreshCw size={14} color="#ffffff" strokeWidth={2.2} />
+                  <Text style={styles.retryText}>Thử lại</Text>
+                </TouchableOpacity>
+              </View>
+            ) : workshopTasks.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <View style={[styles.emptyIconCircle, { backgroundColor: '#fff7ed' }]}>
+                  <Wrench size={34} color="#ea580c" strokeWidth={2.2} />
+                </View>
+                <Text style={styles.emptyTitle}>Không có xe đang sửa tại xưởng</Text>
+                <Text style={styles.emptySub}>
+                  Các xe bạn đã kéo về bàn giao cho gara (chờ phụ tùng hoặc chờ thanh toán) sẽ hiển thị ở đây mà không khoá trạng thái nhận đơn mới của bạn.
+                </Text>
+              </View>
+            ) : (
+              <View style={{ gap: 12 }}>
+                {workshopTasks.map((item) => {
+                  const isRepairingAtWorkshop = item.status === 'TOW_TO_GARAGE';
+                  const statusBadgeLabel = isRepairingAtWorkshop ? 'Đang sửa tại xưởng' : 'Chờ khách thanh toán';
+                  const plate = item.customerVehicle?.licensePlate || item.licensePlate || '';
+                  return (
+                    <View key={item.id} style={styles.activeTaskCard}>
+                      <View style={styles.taskCardHeader}>
+                        <View style={styles.codeBadge}>
+                          <Wrench size={14} color="#ea580c" strokeWidth={2.4} />
+                          <Text style={styles.codeBadgeText}>#{item.code}</Text>
+                        </View>
+                        <View
+                          style={[
+                            styles.statusLiveBadge,
+                            { backgroundColor: isRepairingAtWorkshop ? '#fff7ed' : '#f0fdf4' },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.statusLiveText,
+                              { color: isRepairingAtWorkshop ? '#ea580c' : '#15803d' },
+                            ]}
+                          >
+                            {statusBadgeLabel}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.activeVehicleBox}>
+                        <Text style={styles.activeVehicleTitle} numberOfLines={1}>
+                          {vehicleTypeLabel(item.vehicleType)}
+                          {plate ? ` · ${plate}` : ''}
+                        </Text>
+                        {!!item.symptom && (
+                          <Text style={{ fontSize: 12.5, color: '#475569', marginTop: 2 }} numberOfLines={2}>
+                            {item.symptom}
+                          </Text>
+                        )}
+                      </View>
+
+                      <View style={{ gap: 4, marginTop: 6 }}>
+                        <Text style={{ fontSize: 12.5, color: '#334155', fontWeight: '600' }}>
+                          Khách: {item.customer?.name || 'Khách hàng'} · {item.customer?.phone || '—'}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: '#64748b' }}>
+                          Tổng dự kiến: <Text style={{ fontWeight: '800', color: '#ea580c' }}>{formatMoney(item.totalAmount || item.rescueFee)}</Text>
+                          {item.estimatedCompletionAt ? ` · Hẹn xong: ${formatDateTime(item.estimatedCompletionAt)}` : ''}
+                        </Text>
+                      </View>
+
+                      <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                        <TouchableOpacity
+                          style={{
+                            flex: 1,
+                            backgroundColor: '#ea580c',
+                            borderRadius: 10,
+                            paddingVertical: 10,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                          }}
+                          activeOpacity={0.85}
+                          onPress={() => {
+                            if (isRepairingAtWorkshop) {
+                              router.push({
+                                pathname: '/garage-staff/repair-progress',
+                                params: {
+                                  id: String(item.id),
+                                  from: 'workshop',
+                                  selectedServices: JSON.stringify(item.repairItems || []),
+                                },
+                              } as any);
+                            } else {
+                              router.push({
+                                pathname: '/garage-staff/order-detail',
+                                params: { id: String(item.id), from: 'workshop' },
+                              } as any);
+                            }
+                          }}
+                        >
+                          <Wrench size={14} color="#ffffff" strokeWidth={2.4} />
+                          <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '800' }}>
+                            {isRepairingAtWorkshop ? 'Cập nhật tiến độ xưởng' : 'Xem & Thu tiền'}
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={{
+                            paddingHorizontal: 12,
+                            borderRadius: 10,
+                            borderWidth: 1,
+                            borderColor: '#e2e8f0',
+                            backgroundColor: '#f8fafc',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                          activeOpacity={0.8}
+                          onPress={() => handleOpenChat(item)}
+                        >
+                          <MessageSquare size={16} color="#ea580c" strokeWidth={2.3} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </>
+        )}
+
+        {/* ══════════════════════════════════════════════════════════════════
+            3. TAB LỊCH SỬ (HISTORY TASKS)
            ══════════════════════════════════════════════════════════════════ */}
         {activeTab === 'HISTORY' && (
           <>
@@ -913,7 +1100,7 @@ export default function GarageStaffTasksScreen() {
                             </Text>
                           </View>
                         )}
-                        {!isCancelled && !!item.paymentMethod && (
+                        {(item.status === 'PAID' || item.status === 'RATED') && !!item.paymentMethod && (
                           <View style={styles.paymentMethodBadge}>
                             <CreditCard size={11} color="#64748b" />
                             <Text style={styles.paymentMethodText}>

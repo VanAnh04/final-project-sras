@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -105,6 +105,19 @@ export default function GarageStaffScreen() {
     loading: boolean;
   }>({ visible: false, staff: null, loading: false });
 
+  // Modal xác nhận xóa xe cứu hộ
+  const [removeVehicleModal, setRemoveVehicleModal] = useState<{
+    visible: boolean;
+    vehicle: RescueVehicleDto | null;
+    loading: boolean;
+    error: string | null;
+  }>({ visible: false, vehicle: null, loading: false, error: null });
+
+  // Chống race condition giữa polling 3s và thao tác xóa (tránh xe/thợ vừa xóa bị hiện lại 1 lần rồi mới mất)
+  const loadVersionRef = useRef(0);
+  const deletedVehicleIdsRef = useRef<Set<number>>(new Set());
+  const deletedStaffIdsRef = useRef<Set<number>>(new Set());
+
   const handleBack = useCallback(() => {
     if (staffParams.from === 'notifications' || staffParams.from === 'index_notif') {
       router.replace({ pathname: '/garage-owner', params: { openNotif: '1' } });
@@ -135,10 +148,12 @@ export default function GarageStaffScreen() {
   }, [handleBack]);
 
   const load = useCallback(async () => {
+    const reqVer = ++loadVersionRef.current;
     try {
       const [s, v] = await Promise.all([garageApi.listStaff(), garageApi.listVehicles()]);
-      setStaff(s || []);
-      setVehicles(v || []);
+      if (reqVer !== loadVersionRef.current) return;
+      setStaff((s || []).filter((item) => !deletedStaffIdsRef.current.has(item.id)));
+      setVehicles((v || []).filter((item) => !deletedVehicleIdsRef.current.has(item.id)));
     } catch (e: any) {
       console.warn('Lỗi khi tải danh sách:', e?.message);
     } finally {
@@ -324,7 +339,10 @@ export default function GarageStaffScreen() {
     if (!s) return;
     try {
       setRemoveStaffModal((prev) => ({ ...prev, loading: true }));
+      loadVersionRef.current += 1;
       await axiosClient.delete(`/garages/me/staff/${s.id}`);
+      loadVersionRef.current += 1;
+      deletedStaffIdsRef.current.add(s.id);
       setStaff((prev) => prev.filter((item) => item.id !== s.id));
       setRemoveStaffModal({ visible: false, staff: null, loading: false });
     } catch (e: any) {
@@ -333,36 +351,37 @@ export default function GarageStaffScreen() {
     }
   };
 
-  // Xóa xe cứu hộ
+  // Mở modal xác nhận xóa xe cứu hộ
   const handleRemoveVehicle = (v: RescueVehicleDto) => {
     if (v.status === 'BUSY') {
       Alert.alert('Không thể xóa', 'Xe cứu hộ đang trong ca cứu hộ, không thể xóa lúc này.');
       return;
     }
+    setRemoveVehicleModal({ visible: true, vehicle: v, loading: false, error: null });
+  };
 
-    Alert.alert(
-      'Xác nhận xóa xe cứu hộ',
-      `Bạn có chắc chắn muốn xóa xe cứu hộ biển số "${v.licensePlate}" khỏi Gara?`,
-      [
-        { text: 'Hủy', style: 'cancel' },
-        {
-          text: 'Xác nhận xóa',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              setActionLoadingId(v.id);
-              await garageApi.deleteVehicle(v.id);
-              setVehicles((prev) => prev.filter((item) => item.id !== v.id));
-              Alert.alert('Thành công', `Đã xóa xe cứu hộ "${v.licensePlate}".`);
-            } catch (e: any) {
-              Alert.alert('Lỗi', e?.response?.data?.message || 'Không thể xóa xe cứu hộ');
-            } finally {
-              setActionLoadingId(null);
-            }
-          },
-        },
-      ]
-    );
+  const confirmRemoveVehicle = async () => {
+    const v = removeVehicleModal.vehicle;
+    if (!v || removeVehicleModal.loading) return;
+    try {
+      setRemoveVehicleModal((prev) => ({ ...prev, loading: true, error: null }));
+      setActionLoadingId(v.id);
+      // Vô hiệu hóa các request polling đang bay trước đó để tránh xe vừa xóa bật hiện lại
+      loadVersionRef.current += 1;
+      await garageApi.deleteVehicle(v.id);
+      loadVersionRef.current += 1;
+      deletedVehicleIdsRef.current.add(v.id);
+      setVehicles((prev) => prev.filter((item) => item.id !== v.id));
+      setRemoveVehicleModal({ visible: false, vehicle: null, loading: false, error: null });
+    } catch (e: any) {
+      setRemoveVehicleModal((prev) => ({
+        ...prev,
+        loading: false,
+        error: e?.response?.data?.message || 'Không thể xóa xe cứu hộ lúc này.',
+      }));
+    } finally {
+      setActionLoadingId(null);
+    }
   };
 
   // Thống kê nhanh số liệu thợ (chỉ tính thợ đã chính thức gia nhập)
@@ -843,6 +862,67 @@ export default function GarageStaffScreen() {
           onConfirm={confirmRemoveStaff}
         />
       )}
+
+      {/* Modal xác nhận xóa xe cứu hộ */}
+      <Modal
+        visible={removeVehicleModal.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!removeVehicleModal.loading) {
+            setRemoveVehicleModal({ visible: false, vehicle: null, loading: false, error: null });
+          }
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+          <View style={{ width: '100%', maxWidth: 340, backgroundColor: '#ffffff', borderRadius: 22, padding: 22, alignItems: 'center' }}>
+            <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: '#fef2f2', borderWidth: 1.5, borderColor: '#fecaca', alignItems: 'center', justifyContent: 'center', marginBottom: 14 }}>
+              <Trash2 size={28} color="#dc2626" strokeWidth={2.2} />
+            </View>
+            <Text style={{ fontSize: 17, fontWeight: '800', color: '#0f172a', textAlign: 'center', marginBottom: 6 }}>
+              Xóa xe cứu hộ này?
+            </Text>
+            <Text style={{ fontSize: 13.5, color: '#64748b', textAlign: 'center', lineHeight: 20, marginBottom: 14 }}>
+              Bạn có chắc chắn muốn xóa xe biển số{' '}
+              <Text style={{ fontWeight: '800', color: '#0f172a' }}>
+                {removeVehicleModal.vehicle?.licensePlate}
+              </Text>{' '}
+              khỏi danh sách xe của Gara?
+            </Text>
+
+            {!!removeVehicleModal.error && (
+              <View style={{ width: '100%', backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca', borderRadius: 10, padding: 10, marginBottom: 14 }}>
+                <Text style={{ fontSize: 12.5, color: '#dc2626', fontWeight: '600', textAlign: 'center' }}>
+                  {removeVehicleModal.error}
+                </Text>
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 10, width: '100%' }}>
+              <TouchableOpacity
+                style={{ flex: 1, height: 44, borderRadius: 12, backgroundColor: '#f1f5f9', alignItems: 'center', justifyContent: 'center' }}
+                onPress={() => setRemoveVehicleModal({ visible: false, vehicle: null, loading: false, error: null })}
+                disabled={removeVehicleModal.loading}
+                activeOpacity={0.8}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '700', color: '#475569' }}>Hủy</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{ flex: 1.25, height: 44, borderRadius: 12, backgroundColor: '#dc2626', alignItems: 'center', justifyContent: 'center', opacity: removeVehicleModal.loading ? 0.7 : 1 }}
+                onPress={confirmRemoveVehicle}
+                disabled={removeVehicleModal.loading}
+                activeOpacity={0.85}
+              >
+                {removeVehicleModal.loading ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#ffffff' }}>Xóa xe</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

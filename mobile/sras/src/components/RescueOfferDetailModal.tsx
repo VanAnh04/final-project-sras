@@ -322,31 +322,41 @@ export default function RescueOfferDetailModal({ visible, request, onClose, onDe
             <Text style={styles.symptom}>{request.symptom || 'Không có mô tả'}</Text>
 
             {/* Ảnh khách gửi — để gara biết xe gì / hư gì mà mang đúng thiết bị */}
-            <View style={styles.photoBlock}>
-              <View style={styles.photoHead}>
-                <Camera size={14} color="#64748b" strokeWidth={2.3} />
-                <Text style={styles.photoHeadText}>Ảnh hiện trường khách gửi</Text>
-                {!!request.photos?.length && <Text style={styles.photoCount}>{request.photos.length}</Text>}
-              </View>
+            {(() => {
+              const custPhotos = Array.isArray(request.customerPhotos)
+                ? request.customerPhotos
+                : (request.photos || []).filter((p) => !(request.diagnosisPhotos || []).includes(p));
+              return (
+                <View style={styles.photoBlock}>
+                  <View style={styles.photoHead}>
+                    <Camera size={14} color="#64748b" strokeWidth={2.3} />
+                    <Text style={styles.photoHeadText}>Ảnh hiện trường khách gửi</Text>
+                    {!!custPhotos.length && <Text style={styles.photoCount}>{custPhotos.length}</Text>}
+                  </View>
 
-              {request.photos && request.photos.length > 0 ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoRow}>
-                  {request.photos.map((uri, i) => (
-                    <TouchableOpacity key={i} activeOpacity={0.9} onPress={() => setViewer(uri)}>
-                      <Image source={{ uri }} style={styles.photo} contentFit="cover" transition={180} />
-                      <View style={styles.photoZoom}>
-                        <Maximize2 size={13} color="#ffffff" strokeWidth={2.6} />
-                      </View>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              ) : (
-                <View style={styles.noPhoto}>
-                  <Camera size={18} color="#cbd5e1" strokeWidth={2} />
-                  <Text style={styles.noPhotoText}>Khách chưa gửi ảnh hiện trường</Text>
+                  {custPhotos.length > 0 ? (
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoRow}>
+                      {custPhotos.map((uri, i) => {
+                        const resolved = resolveFileUrl(uri) || uri;
+                        return (
+                          <TouchableOpacity key={i} activeOpacity={0.9} onPress={() => setViewer(resolved)}>
+                            <Image source={{ uri: resolved }} style={styles.photo} contentFit="cover" transition={180} />
+                            <View style={styles.photoZoom}>
+                              <Maximize2 size={13} color="#ffffff" strokeWidth={2.6} />
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                  ) : (
+                    <View style={styles.noPhoto}>
+                      <Camera size={18} color="#cbd5e1" strokeWidth={2} />
+                      <Text style={styles.noPhotoText}>Khách chưa gửi ảnh hiện trường</Text>
+                    </View>
+                  )}
                 </View>
-              )}
-            </View>
+              );
+            })()}
 
             {!!(request.pickupAddress || request.locationNote) && (
               <TouchableOpacity

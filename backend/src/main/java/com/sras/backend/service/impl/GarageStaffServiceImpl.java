@@ -68,17 +68,12 @@ public class GarageStaffServiceImpl implements GarageStaffService {
 
     private static final String PASSWORD_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789@#%&";
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final List<RescueStatus> ONGOING_STAFF_STATUSES = List.of(
-            RescueStatus.ASSIGNED, RescueStatus.EN_ROUTE, RescueStatus.ARRIVED,
-            RescueStatus.DIAGNOSED, RescueStatus.REPAIRING_ONSITE, RescueStatus.TOWING,
-            RescueStatus.TOW_TO_GARAGE, RescueStatus.COMPLETED, RescueStatus.AWAITING_PAYMENT);
-
     private boolean hasOngoingRescueOrder(GarageStaff staff) {
         if (staff == null) {
             return false;
         }
         return staff.getStatus() == WorkStatus.BUSY
-                || rescueRequestRepository.existsByStaffAndIsDeletedFalseAndStatusIn(staff, ONGOING_STAFF_STATUSES);
+                || rescueRequestRepository.existsFieldBusyOrderForStaff(staff, null);
     }
 
     private String generateRandomPassword(int length) {

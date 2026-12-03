@@ -471,6 +471,7 @@ public class FinanceServiceImpl implements FinanceService {
         LocalDate startOfWeek = todayVn.with(DayOfWeek.MONDAY);
         LocalDate endOfWeek = todayVn.with(DayOfWeek.SUNDAY);
         int currentYear = todayVn.getYear();
+        int currentMonth = todayVn.getMonthValue();
 
         List<RescueRequest> garageRequests = garage != null
                 ? rescueRequestRepository.findByGarageAndIsDeletedFalseOrderByCreatedAtDesc(garage)
@@ -502,7 +503,8 @@ public class FinanceServiceImpl implements FinanceService {
         long calculatedCashBalance = ledgerCash != null ? ledgerCash : 0L;
         long calculatedCreditBalance = 0L; // Số dư ví tín dụng ban đầu là 0 VNĐ (chưa nạp tiền)
 
-        // Khởi tạo 7 ngày gần nhất (Tuần này từ T2 đến CN), 12 tháng năm nay, 3 năm gần nhất
+        // Khởi tạo biểu đồ: Hôm nay (6 khung giờ), Tuần này (T2..CN), Tháng này (Tuần 1..5), Tất cả (3 năm gần nhất)
+        List<GarageWalletOverviewResponse.DailyRevenuePoint> todayChart = initTodayChart();
         List<GarageWalletOverviewResponse.DailyRevenuePoint> chartPoints = init7DaysChart();
         List<GarageWalletOverviewResponse.DailyRevenuePoint> monthlyChart = initMonthlyChart();
         List<GarageWalletOverviewResponse.DailyRevenuePoint> yearlyChart = initYearlyChart();
@@ -552,9 +554,10 @@ public class FinanceServiceImpl implements FinanceService {
                     sevenDaysTotal += garageShare;
                 }
 
-                // Phân bổ vào biểu đồ tuần này, tháng này, năm này
+                // Phân bổ vào biểu đồ hôm nay, tuần này, tháng này, tất cả
+                distributeToTodayChart(todayChart, r.getCreatedAt(), garageShare, todayVn);
                 distributeToChart(chartPoints, r.getCreatedAt(), garageShare, startOfWeek, endOfWeek);
-                distributeToMonthlyChart(monthlyChart, r.getCreatedAt(), garageShare, currentYear);
+                distributeToMonthlyChart(monthlyChart, r.getCreatedAt(), garageShare, currentYear, currentMonth);
                 distributeToYearlyChart(yearlyChart, r.getCreatedAt(), garageShare);
 
                 // Mọi khoản chiết khấu hoa hồng (-sysShare) đều TRỪ vào Ví tín dụng (DEC-25).
@@ -745,8 +748,9 @@ public class FinanceServiceImpl implements FinanceService {
                     if (wtDate != null && !wtDate.isBefore(startOfWeek) && !wtDate.isAfter(todayVn)) {
                         sevenDaysTotal += wt.getAmount();
                     }
+                    distributeToTodayChart(todayChart, wt.getCreatedAt(), wt.getAmount(), todayVn);
                     distributeToChart(chartPoints, wt.getCreatedAt(), wt.getAmount(), startOfWeek, endOfWeek);
-                    distributeToMonthlyChart(monthlyChart, wt.getCreatedAt(), wt.getAmount(), currentYear);
+                    distributeToMonthlyChart(monthlyChart, wt.getCreatedAt(), wt.getAmount(), currentYear, currentMonth);
                     distributeToYearlyChart(yearlyChart, wt.getCreatedAt(), wt.getAmount());
 
                     String desc = wt.getDescription() != null ? wt.getDescription() : "Hệ thống hỗ trợ chi phí xăng xe";
@@ -784,8 +788,9 @@ public class FinanceServiceImpl implements FinanceService {
                         if (wtDate != null && !wtDate.isBefore(startOfWeek) && !wtDate.isAfter(todayVn)) {
                             sevenDaysTotal += wt.getAmount();
                         }
+                        distributeToTodayChart(todayChart, wt.getCreatedAt(), wt.getAmount(), todayVn);
                         distributeToChart(chartPoints, wt.getCreatedAt(), wt.getAmount(), startOfWeek, endOfWeek);
-                        distributeToMonthlyChart(monthlyChart, wt.getCreatedAt(), wt.getAmount(), currentYear);
+                        distributeToMonthlyChart(monthlyChart, wt.getCreatedAt(), wt.getAmount(), currentYear, currentMonth);
                         distributeToYearlyChart(yearlyChart, wt.getCreatedAt(), wt.getAmount());
                     }
 
@@ -904,6 +909,7 @@ public class FinanceServiceImpl implements FinanceService {
                 .todayOrdersCount(todayOrdersCount)
                 .pendingOrdersCount(pendingOrdersCount)
                 .sevenDaysTotal(sevenDaysTotal)
+                .todayChart(todayChart)
                 .sevenDaysChart(chartPoints)
                 .monthlyChart(monthlyChart)
                 .yearlyChart(yearlyChart)
@@ -981,6 +987,33 @@ public class FinanceServiceImpl implements FinanceService {
         return String.format("%02d/%02d, %02d:%02d", vnTime.getDayOfMonth(), vnTime.getMonthValue(), vnTime.getHour(), vnTime.getMinute());
     }
 
+    private List<GarageWalletOverviewResponse.DailyRevenuePoint> initTodayChart() {
+        List<GarageWalletOverviewResponse.DailyRevenuePoint> list = new ArrayList<>();
+        int currentSlot = ZonedDateTime.now(VN_ZONE).getHour() / 4; // 0..5
+        String[] labels = {"0-4h", "4-8h", "8-12h", "12-16h", "16-20h", "20-24h"};
+        for (int i = 0; i < labels.length; i++) {
+            list.add(GarageWalletOverviewResponse.DailyRevenuePoint.builder()
+                    .dayLabel(labels[i])
+                    .amount(0L)
+                    .isToday(i == currentSlot)
+                    .build());
+        }
+        return list;
+    }
+
+    private void distributeToTodayChart(List<GarageWalletOverviewResponse.DailyRevenuePoint> chart, OffsetDateTime dt, long amount, LocalDate todayVn) {
+        if (dt == null) return;
+        ZonedDateTime vnDt = dt.atZoneSameInstant(VN_ZONE);
+        if (!vnDt.toLocalDate().isEqual(todayVn)) {
+            return;
+        }
+        int slot = vnDt.getHour() / 4;
+        if (slot >= 0 && slot < chart.size()) {
+            GarageWalletOverviewResponse.DailyRevenuePoint pt = chart.get(slot);
+            pt.setAmount(pt.getAmount() + amount);
+        }
+    }
+
     private List<GarageWalletOverviewResponse.DailyRevenuePoint> init7DaysChart() {
         List<GarageWalletOverviewResponse.DailyRevenuePoint> list = new ArrayList<>();
         LocalDate todayVn = LocalDate.now(VN_ZONE);
@@ -1015,13 +1048,15 @@ public class FinanceServiceImpl implements FinanceService {
 
     private List<GarageWalletOverviewResponse.DailyRevenuePoint> initMonthlyChart() {
         List<GarageWalletOverviewResponse.DailyRevenuePoint> list = new ArrayList<>();
-        int currentMonth = LocalDate.now(VN_ZONE).getMonthValue();
-        for (int m = 1; m <= 12; m++) {
-            boolean isCur = (m == currentMonth);
+        LocalDate todayVn = LocalDate.now(VN_ZONE);
+        int daysInMonth = todayVn.lengthOfMonth();
+        int weekCount = (int) Math.ceil(daysInMonth / 7.0); // 4 tuần (28 ngày) hoặc 5 tuần (29-31 ngày)
+        int currentWeekIdx = (todayVn.getDayOfMonth() - 1) / 7;
+        for (int w = 0; w < weekCount; w++) {
             list.add(GarageWalletOverviewResponse.DailyRevenuePoint.builder()
-                    .dayLabel("T." + m)
+                    .dayLabel("Tuần " + (w + 1))
                     .amount(0L)
-                    .isToday(isCur)
+                    .isToday(w == currentWeekIdx)
                     .build());
         }
         return list;
@@ -1041,16 +1076,16 @@ public class FinanceServiceImpl implements FinanceService {
         return list;
     }
 
-    private void distributeToMonthlyChart(List<GarageWalletOverviewResponse.DailyRevenuePoint> chart, OffsetDateTime dt, long amount, int currentYear) {
+    private void distributeToMonthlyChart(List<GarageWalletOverviewResponse.DailyRevenuePoint> chart, OffsetDateTime dt, long amount, int currentYear, int currentMonth) {
         if (dt == null) return;
         LocalDate orderDate = dt.atZoneSameInstant(VN_ZONE).toLocalDate();
-        // Chỉ nhận các đơn trong NĂM NAY
-        if (orderDate.getYear() != currentYear) {
+        // Chỉ nhận các đơn trong ĐÚNG THÁNG NÀY & NĂM NAY
+        if (orderDate.getYear() != currentYear || orderDate.getMonthValue() != currentMonth) {
             return;
         }
-        int month = orderDate.getMonthValue();
-        if (month >= 1 && month <= chart.size()) {
-            GarageWalletOverviewResponse.DailyRevenuePoint pt = chart.get(month - 1);
+        int weekIdx = (orderDate.getDayOfMonth() - 1) / 7;
+        if (weekIdx >= 0 && weekIdx < chart.size()) {
+            GarageWalletOverviewResponse.DailyRevenuePoint pt = chart.get(weekIdx);
             pt.setAmount(pt.getAmount() + amount);
         }
     }

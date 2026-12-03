@@ -547,9 +547,11 @@ export default function PaymentScreen() {
                 <View style={styles.paidInfoRow}>
                   <Text style={styles.paidInfoLabel}>Hình thức thanh toán:</Text>
                   <Text style={styles.paidInfoVal} numberOfLines={1} ellipsizeMode="tail">
-                    {data?.paymentMethod === 'CASH' || data?.cashConfirmedByCustomer
-                      ? 'Tiền mặt tại hiện trường'
-                      : 'Chuyển khoản VietQR'}
+                    {data?.paymentMethod === 'BANK_TRANSFER'
+                      ? 'Chuyển khoản VietQR'
+                      : data?.quoteType === 'TOW' || data?.isTowing || (data?.towingFee ?? 0) > 0
+                      ? 'Tiền mặt tại gara'
+                      : 'Tiền mặt tại hiện trường'}
                   </Text>
                 </View>
                 {data?.completedAt ? (
@@ -824,7 +826,7 @@ export default function PaymentScreen() {
                   <Text style={styles.listSectionTitle}>Lịch sử hoá đơn điện tử ({paidList.length})</Text>
                   {paidList.map((item) => {
                     const fee = item.totalAmount ?? ((item.inspectionFee ?? item.rescueFee ?? 0) + (item.towingFee ?? 0) + (item.repairFee ?? 0));
-                    const isCash = item.paymentMethod === 'CASH' || item.cashConfirmedByCustomer;
+                    const isCash = item.paymentMethod !== 'BANK_TRANSFER';
                     return (
                       <TouchableOpacity
                         key={item.id}
