@@ -851,22 +851,28 @@ export default function GarageOrdersScreen() {
                   </View>
                 )}
 
-                {req.photos && req.photos.length > 0 && (
-                  <View style={styles.photoBlock}>
-                    <View style={styles.photoHead}>
-                      <Camera size={12.5} color="#64748b" strokeWidth={2.3} />
-                      <Text style={styles.photoHeadText}>Ảnh khách gửi</Text>
-                      <Text style={styles.photoCount}>{req.photos.length}</Text>
+                {(() => {
+                  const custPhotos = Array.isArray(req.customerPhotos)
+                    ? req.customerPhotos
+                    : (req.photos || []).filter((p) => !(req.diagnosisPhotos || []).includes(p));
+                  if (custPhotos.length === 0) return null;
+                  return (
+                    <View style={styles.photoBlock}>
+                      <View style={styles.photoHead}>
+                        <Camera size={12.5} color="#64748b" strokeWidth={2.3} />
+                        <Text style={styles.photoHeadText}>Ảnh khách gửi</Text>
+                        <Text style={styles.photoCount}>{custPhotos.length}</Text>
+                      </View>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
+                        {custPhotos.map((uri, i) => (
+                          <TouchableOpacity key={`${uri}-${i}`} activeOpacity={0.85} onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}>
+                            <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
+                          </TouchableOpacity>
+                        ))}
+                      </ScrollView>
                     </View>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
-                      {req.photos.map((uri, i) => (
-                        <TouchableOpacity key={`${uri}-${i}`} activeOpacity={0.85} onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}>
-                          <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
-                        </TouchableOpacity>
-                      ))}
-                    </ScrollView>
-                  </View>
-                )}
+                  );
+                })()}
 
                 <View style={styles.customerRow}>
                   <Text style={styles.customerName} numberOfLines={1}>

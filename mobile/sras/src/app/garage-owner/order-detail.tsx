@@ -258,7 +258,7 @@ export default function GarageOrderDetailScreen() {
   }, [data?.diagnosisPhotos]);
 
   const customerPhotos = useMemo(() => {
-    if (data?.customerPhotos && data.customerPhotos.length > 0) {
+    if (Array.isArray(data?.customerPhotos)) {
       return data.customerPhotos;
     }
     if (data?.photos && data.photos.length > 0) {

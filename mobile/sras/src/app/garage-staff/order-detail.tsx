@@ -559,34 +559,61 @@ export default function StaffOrderDetailScreen() {
             </View>
           </View>
 
-          {/* CARD: HÌNH ẢNH MINH CHỨNG (NẾU CÓ) */}
-          {((data.photos && data.photos.length > 0) ||
-            (data.customerPhotos && data.customerPhotos.length > 0) ||
-            (data.diagnosisPhotos && data.diagnosisPhotos.length > 0)) && (
-            <View style={styles.card}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
-                <Camera size={16} color={SUB} style={{ marginRight: 6 }} />
-                <Text style={styles.cardSectionTitle}>Hình ảnh chụp hiện trường</Text>
+          {/* CARD: HÌNH ẢNH SỰ CỐ KHÁCH GỬI & MINH CHỨNG NHÂN VIÊN (TÁCH BIỆT RÕ RÀNG) */}
+          {(() => {
+            const custPhotos = Array.isArray(data.customerPhotos)
+              ? data.customerPhotos
+              : (data.photos || []).filter((p) => !(data.diagnosisPhotos || []).includes(p));
+            const diagPhotos = Array.isArray(data.diagnosisPhotos) ? data.diagnosisPhotos : [];
+            if (custPhotos.length === 0 && diagPhotos.length === 0) return null;
+            return (
+              <View style={styles.card}>
+                {custPhotos.length > 0 && (
+                  <View style={{ marginBottom: diagPhotos.length > 0 ? 14 : 0 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Camera size={16} color={SUB} style={{ marginRight: 6 }} />
+                      <Text style={styles.cardSectionTitle}>
+                        Ảnh sự cố khách gửi ban đầu ({custPhotos.length})
+                      </Text>
+                    </View>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+                      {custPhotos.map((uri, idx) => (
+                        <TouchableOpacity
+                          key={`cust-${uri}-${idx}`}
+                          onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}
+                          activeOpacity={0.85}
+                        >
+                          <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {diagPhotos.length > 0 && (
+                  <View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Camera size={16} color={BRAND} style={{ marginRight: 6 }} />
+                      <Text style={styles.cardSectionTitle}>
+                        Ảnh minh chứng hiện trường ({diagPhotos.length})
+                      </Text>
+                    </View>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+                      {diagPhotos.map((uri, idx) => (
+                        <TouchableOpacity
+                          key={`diag-${uri}-${idx}`}
+                          onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}
+                          activeOpacity={0.85}
+                        >
+                          <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
               </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
-                {[
-                  ...(data.customerPhotos || []),
-                  ...(data.diagnosisPhotos || []),
-                  ...(data.photos || []),
-                ]
-                  .filter((v, i, a) => a.indexOf(v) === i)
-                  .map((uri, idx) => (
-                    <TouchableOpacity
-                      key={`${uri}-${idx}`}
-                      onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}
-                      activeOpacity={0.85}
-                    >
-                      <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
-                    </TouchableOpacity>
-                  ))}
-              </ScrollView>
-            </View>
-          )}
+            );
+          })()}
 
           {/* NÚT ĐIỀU HƯỚNG DƯỚI ĐÁY */}
           <View style={styles.bottomActions}>

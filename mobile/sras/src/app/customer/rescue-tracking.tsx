@@ -893,7 +893,11 @@ export default function RescueTrackingScreen() {
         contactPhone: (d as any)?.contactPhone || '',
         paymentMethod: d?.paymentMethod || 'CASH',
         customerVehicleId: d?.customerVehicle?.id ? String(d.customerVehicle.id) : '',
-        photoUrls: JSON.stringify(d?.photos || []),
+        photoUrls: JSON.stringify(
+          Array.isArray(d?.customerPhotos)
+            ? d.customerPhotos
+            : (d?.photos || []).filter((p) => !(d?.diagnosisPhotos || []).includes(p))
+        ),
       },
     } as any);
   };

@@ -2848,7 +2848,8 @@ public class RescueRequestServiceImpl implements RescueRequestService {
                 if (p.getRequest() != null && p.getRequest().getId() != null) {
                     Long reqId = p.getRequest().getId();
                     photosMap.computeIfAbsent(reqId, k -> new ArrayList<>()).add(p.getPhotoUrl());
-                    if (p.getPhotoType() == PhotoType.STAFF_DIAGNOSIS) {
+                    if (p.getPhotoType() == PhotoType.STAFF_DIAGNOSIS
+                            || p.getPhotoType() == PhotoType.STAFF_COMPLETION) {
                         diagnosisPhotosMap.computeIfAbsent(reqId, k -> new ArrayList<>()).add(p.getPhotoUrl());
                     } else {
                         customerPhotosMap.computeIfAbsent(reqId, k -> new ArrayList<>()).add(p.getPhotoUrl());

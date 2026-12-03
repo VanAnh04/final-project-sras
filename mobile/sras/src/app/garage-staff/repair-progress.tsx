@@ -1091,8 +1091,8 @@ export default function RepairProgressScreen() {
 
   const evidencePhoto =
     params.photoUri ||
-    (job?.photos && job.photos.length > 0
-      ? resolveFileUrl(job.photos[0])
+    (job?.diagnosisPhotos && job.diagnosisPhotos.length > 0
+      ? resolveFileUrl(job.diagnosisPhotos[0])
       : null);
 
   // Bóc tách chi tiết từng loại chi phí minh bạch

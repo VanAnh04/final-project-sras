@@ -921,7 +921,9 @@ export default function GarageStaffHomeScreen() {
     const step = NEXT[job.status];
     const arrived = job.status === 'ARRIVED';
     const awaitingCash = job.status === 'COMPLETED';
-    const photos = job.photos || [];
+    const photos = Array.isArray(job.customerPhotos)
+      ? job.customerPhotos
+      : (job.photos || []).filter((p) => !(job.diagnosisPhotos || []).includes(p));
     const feeText = formatVnd(resolveRescueFee(job));
     const hasPaidDeposit = Boolean(
       job?.depositRequired &&
