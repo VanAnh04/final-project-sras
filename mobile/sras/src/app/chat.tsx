@@ -108,8 +108,6 @@ export default function ChatScreen() {
     peerPhone?: string;
     peerRole?: string;
     peerAvatar?: string;
-    peerIsOnline?: string;
-    onlineStatusText?: string;
   }>();
 
   const requestId = params.requestId ? Number(params.requestId) : NaN;
@@ -118,8 +116,6 @@ export default function ChatScreen() {
   const peerName = params.peerName || 'Người dùng';
   const peerPhone = params.peerPhone;
   const rawRole = params.peerRole || 'Đội cứu hộ';
-  const isPeerOnline = params.peerIsOnline === 'true';
-  const onlineStatusText = params.onlineStatusText || (isPeerOnline ? 'Đang hoạt động' : 'Ngoại tuyến');
 
   const hasThread = Number.isFinite(requestId) && requestId > 0 && (peer === 'CUSTOMER' || peer === 'GARAGE' || peer === 'STAFF');
 
@@ -403,23 +399,21 @@ export default function ChatScreen() {
           <ChevronLeft size={24} color="#0f172a" strokeWidth={2.4} />
         </TouchableOpacity>
 
-        {/* Avatar kèm chấm xanh Online */}
+        {/* Avatar */}
         <View style={styles.avatarWrapper}>
           <View style={styles.avatar}>
             <Text style={styles.avatarText}>{peerName.trim().charAt(0).toUpperCase()}</Text>
           </View>
-          <View style={[styles.onlineDot, { backgroundColor: isPeerOnline ? '#22c55e' : '#94a3b8' }]} />
         </View>
 
-        {/* Tên & Trạng thái hoạt động */}
+        {/* Tên & vai trò / xe cứu hộ */}
         <View style={styles.peerInfoCol}>
           <Text style={styles.peerName} numberOfLines={1}>{peerName}</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: isPeerOnline ? '#22c55e' : '#94a3b8', marginRight: 4 }} />
-            <Text style={[styles.peerSubtitle, { color: isPeerOnline ? '#16a34a' : '#64748b' }]} numberOfLines={1}>
-              {onlineStatusText}
+          {!!headerSubtitle && (
+            <Text style={[styles.peerSubtitle, { color: '#64748b' }]} numberOfLines={1}>
+              {headerSubtitle}
             </Text>
-          </View>
+          )}
         </View>
 
         {/* Cụm nút gọi: Gọi qua ứng dụng (xanh lá) & Gọi số điện thoại (cam) */}

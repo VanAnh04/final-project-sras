@@ -154,6 +154,15 @@ export default function StaffOrderDetailScreen() {
     } as any);
   };
 
+  const isCancelled = data?.status === 'CANCELLED' || data?.status === 'DECLINED';
+  const cancelledByLabel =
+    data?.cancelledBy === 'CUSTOMER'
+      ? 'Khách hàng'
+      : data?.cancelledBy === 'GARAGE'
+      ? 'Gara'
+      : data?.cancelledBy
+      ? 'Hệ thống'
+      : '—';
   const isPaid = data?.status === 'PAID' || data?.status === 'RATED';
   const isBankTransfer = isPaid && data?.paymentMethod === 'BANK_TRANSFER';
   const isCash = isPaid && !isBankTransfer;
@@ -227,7 +236,32 @@ export default function StaffOrderDetailScreen() {
       ) : (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
           {/* BANNER KẾT QUẢ CA CỨU HỘ */}
-          {isPaid ? (
+          {isCancelled ? (
+            <View style={styles.cancelledBanner}>
+              <View style={[styles.successIconCircle, { backgroundColor: '#fef2f2' }]}>
+                <AlertCircle size={36} color="#dc2626" strokeWidth={2.4} />
+              </View>
+              <Text style={[styles.successTitle, { color: '#dc2626' }]}>CA CỨU HỘ ĐÃ HUỶ</Text>
+              <Text style={styles.successSub}>Đơn #{data.code} đã bị huỷ và không còn được xử lý.</Text>
+
+              <View style={styles.bannerGrid}>
+                <View style={styles.bannerRow}>
+                  <Text style={styles.bannerLabel}>Người huỷ:</Text>
+                  <Text style={styles.bannerVal}>{cancelledByLabel}</Text>
+                </View>
+                <View style={styles.bannerRow}>
+                  <Text style={styles.bannerLabel}>Thời gian huỷ:</Text>
+                  <Text style={styles.bannerVal}>{formatDateTime(data.cancelledAt || undefined)}</Text>
+                </View>
+                {data.cancelReason ? (
+                  <View style={styles.bannerRow}>
+                    <Text style={styles.bannerLabel}>Lý do:</Text>
+                    <Text style={styles.bannerVal}>{data.cancelReason}</Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          ) : isPaid ? (
             <View style={styles.successBanner}>
               <View style={styles.successIconCircle}>
                 <CheckCircle2 size={36} color={BRAND} strokeWidth={2.4} />
@@ -411,7 +445,8 @@ export default function StaffOrderDetailScreen() {
             </View>
           )}
 
-          {/* CARD 2: BẢNG KÊ CHI TIẾT CHI PHÍ & THU TIỀN */}
+          {/* CARD 2: BẢNG KÊ CHI TIẾT CHI PHÍ & THU TIỀN (đơn đã huỷ không phát sinh hoá đơn) */}
+          {!isCancelled && (
           <View style={styles.card}>
             <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
               <Wrench size={18} color={BRAND} style={{ marginRight: 8 }} />
@@ -522,6 +557,7 @@ export default function StaffOrderDetailScreen() {
               </Text>
             </View>
           </View>
+          )}
 
           {/* CARD: TIẾN TRÌNH THỜI GIAN */}
           <View style={styles.card}>
@@ -554,6 +590,13 @@ export default function StaffOrderDetailScreen() {
                   <View style={[styles.timelineDot, { backgroundColor: BRAND }]} />
                   <Text style={styles.timelineLabel}>Hoàn tất & Thanh toán:</Text>
                   <Text style={[styles.timelineVal, { color: BRAND, fontWeight: '700' }]}>{formatDateTime(data.completedAt)}</Text>
+                </View>
+              ) : null}
+              {isCancelled && data.cancelledAt ? (
+                <View style={styles.timelineRow}>
+                  <View style={[styles.timelineDot, { backgroundColor: '#dc2626' }]} />
+                  <Text style={styles.timelineLabel}>Đơn bị huỷ:</Text>
+                  <Text style={[styles.timelineVal, { color: '#dc2626', fontWeight: '700' }]}>{formatDateTime(data.cancelledAt)}</Text>
                 </View>
               ) : null}
             </View>
@@ -665,7 +708,7 @@ export default function StaffOrderDetailScreen() {
                   activeOpacity={0.9}
                 >
                   <CheckCircle2 size={16} color="#ffffff" style={{ marginRight: 6 }} />
-                  <Text style={styles.primaryText}>Xác nhận đã thu tiền mặt</Text>
+                  <Text style={styles.primaryText}>Khách trả tiền mặt</Text>
                 </TouchableOpacity>
               </>
             )}
@@ -750,6 +793,14 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.08,
     shadowRadius: 10,
     elevation: 3,
+  },
+  cancelledBanner: {
+    backgroundColor: '#ffffff',
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 1.5,
+    borderColor: '#fecaca',
+    alignItems: 'center',
   },
   pendingBanner: {
     backgroundColor: '#ffffff',

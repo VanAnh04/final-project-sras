@@ -43,7 +43,7 @@ import {
   CreditCard,
   RotateCcw,
   Navigation,
-  Banknote,
+  Receipt,
   Clock,
   AlertTriangle,
   AlertCircle,
@@ -227,7 +227,7 @@ function RatingInline({ rating, count }: { rating?: number | null; count?: numbe
 
 export default function RescueTrackingScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ id?: string; lat?: string; lng?: string; from?: string; cashConfirmed?: string }>();
+  const params = useLocalSearchParams<{ id?: string; lat?: string; lng?: string; from?: string }>();
   const requestId = params.id ? parseInt(params.id, 10) : NaN;
   const insets = useSafeAreaInsets();
   const webRef = useRef<WebView>(null);
@@ -269,16 +269,7 @@ export default function RescueTrackingScreen() {
   const [stepperW, setStepperW] = useState(0);
   const quoteRedirectedRef = useRef(false);
   const declinedAlertShownRef = useRef(false);
-  const completedRedirectedRef = useRef(false);
   const paidModalShownRef = useRef(false);
-
-  // Khi điều hướng từ màn hình thanh toán tiền mặt về, đồng bộ cờ tiền mặt ngay lập tức
-  useEffect(() => {
-    if (params.cashConfirmed === '1') {
-      completedRedirectedRef.current = true;
-      setData((prev) => (prev ? { ...prev, cashConfirmedByCustomer: true, paymentMethod: 'CASH' } : prev));
-    }
-  }, [params.cashConfirmed]);
 
   // 2-snap bottom sheet (thu gọn / mở rộng).
   const translateY = useRef(new Animated.Value(DRAG_RANGE)).current;
@@ -315,7 +306,6 @@ export default function RescueTrackingScreen() {
     setShowComplaintTrackingModal(false);
     quoteRedirectedRef.current = false;
     declinedAlertShownRef.current = false;
-    completedRedirectedRef.current = false;
     paidModalShownRef.current = false;
   }, [requestId]);
 
@@ -343,17 +333,8 @@ export default function RescueTrackingScreen() {
           });
         }
 
-        // Khi thợ hoàn thành sửa chữa (COMPLETED) -> tự động mở màn hình thanh toán cho khách (nếu chưa chọn tiền mặt)
-        if (res.status === 'COMPLETED' && !res.cashConfirmedByCustomer && res.paymentMethod !== 'CASH' && !completedRedirectedRef.current) {
-          completedRedirectedRef.current = true;
-          router.push({
-            pathname: '/customer/payment',
-            params: {
-              id: String(requestId),
-              amount: String(res.totalAmount ?? res.rescueFee ?? ''),
-            },
-          });
-        }
+        // COMPLETED: khách không tự chọn hình thức thanh toán nữa — trả trực tiếp cho nhân viên,
+        // màn này hiện hoá đơn và tự chuyển sang PAID khi nhân viên xác nhận / payOS báo về.
 
         // Khi đơn hoàn tất thanh toán (PAID / RATED) -> tự động mở modal đánh giá
         if ((res.status === 'PAID' || res.status === 'RATED') && !res.rated && !paidModalShownRef.current) {
@@ -385,10 +366,10 @@ export default function RescueTrackingScreen() {
         }
 
         if (!TERMINAL.includes(res.status)) {
-          // Khi đang chờ gara nhận, hoặc khi khách đang chờ nhân viên xác nhận tiền mặt -> poll nhanh hơn (2s)
-          const isWaitingCash = res.cashConfirmedByCustomer || res.paymentMethod === 'CASH';
+          // Khi đang chờ gara nhận, hoặc khi đang chờ nhân viên xác nhận thanh toán -> poll nhanh hơn (2s)
+          const isWaitingPayment = res.status === 'COMPLETED' || res.status === 'AWAITING_PAYMENT';
           const nextPollMs =
-            (res.status === 'PENDING_GARAGE' || res.status === 'SEARCHING' || isWaitingCash)
+            (res.status === 'PENDING_GARAGE' || res.status === 'SEARCHING' || isWaitingPayment)
               ? 2000
               : POLL_MS;
           timer = setTimeout(tick, nextPollMs);
@@ -1094,7 +1075,6 @@ export default function RescueTrackingScreen() {
 
   const isDeclined = data?.quoteStatus === 'DECLINED';
   const isTow = !isDeclined && (data?.quoteType === 'TOW' || data?.isTowing === true || ((data?.towingFee ?? 0) > 0 && !!data?.towingReason));
-  const isCash = Boolean(data?.cashConfirmedByCustomer);
   const towingFee = isDeclined ? 0 : (data?.towingFee ?? 0);
   const repairFee = isDeclined ? 0 : (data?.repairFee ?? data?.serviceFee ?? 0);
   const hasPaidDeposit =
@@ -1724,126 +1704,9 @@ export default function RescueTrackingScreen() {
                     </TouchableOpacity>
                   </View>
                 </View>
-              ) : isCash ? (
-                /* 2. KHÁCH ĐÃ CHỌN TIỀN MẶT - CHỜ NHÂN VIÊN / GARA DUYỆT ĐÃ NHẬN TIỀN */
-                <View>
-                  <View style={styles.centerBlock}>
-                    <View style={[styles.stateIcon, { backgroundColor: '#fef3c7' }]}>
-                      <Banknote size={30} color="#b45309" strokeWidth={2.4} />
-                    </View>
-                    <Text style={styles.title}>
-                      {isTow
-                        ? 'Đang chờ garage duyệt nhận tiền mặt'
-                        : 'Đang chờ nhân viên duyệt nhận tiền mặt'}
-                    </Text>
-                    <Text style={styles.subText}>
-                      {isTow
-                        ? `Phương tiện đã được sửa xong tại ${data?.garage?.name || 'garage'}. Bạn đã chọn thanh toán ${formatVnd(data?.totalAmount ?? data?.rescueFee ?? 0)} bằng tiền mặt khi nhận xe. Vui lòng thanh toán cho nhân viên garage, nhân viên sẽ xác nhận trên ứng dụng để hoàn tất.`
-                        : `Bạn đã chọn thanh toán ${formatVnd(data?.totalAmount ?? data?.rescueFee ?? 0)} tiền mặt trực tiếp. Vui lòng gửi tiền cho nhân viên cứu hộ, nhân viên sẽ trượt xác nhận nhận tiền trên ứng dụng để hoàn tất đơn.`}
-                    </Text>
-                  </View>
-
-                  {feeBlock}
-
-                  <View style={{ marginTop: 10, gap: 8 }}>
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 8,
-                        paddingVertical: 12,
-                        paddingHorizontal: 16,
-                        backgroundColor: '#fffbeb',
-                        borderRadius: 12,
-                        borderWidth: 1,
-                        borderColor: '#fde68a',
-                      }}
-                    >
-                      <ActivityIndicator size="small" color="#b45309" />
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#b45309' }}>
-                        Đang chờ nhân viên xác nhận (tự động cập nhật)...
-                      </Text>
-                    </View>
-
-                    <TouchableOpacity
-                      style={[styles.primaryBtn, { backgroundColor: '#475569', height: 44 }]}
-                      onPress={goPayment}
-                      activeOpacity={0.9}
-                    >
-                      <CreditCard size={17} color="#ffffff" strokeWidth={2.2} />
-                      <Text style={[styles.primaryText, { fontSize: 13 }]}>Xem hoá đơn / Đổi sang PayOS</Text>
-                    </TouchableOpacity>
-
-                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
-                      {existingComplaint ? (
-                        <TouchableOpacity
-                          style={[
-                            styles.ghostBtn,
-                            {
-                              flex: 1,
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: 6,
-                              borderColor: existingComplaint.status === 'RESOLVED' ? '#bbf7d0' : '#fde68a',
-                              backgroundColor: existingComplaint.status === 'RESOLVED' ? '#f0fdf4' : '#fffbeb',
-                            },
-                          ]}
-                          onPress={() => setShowComplaintTrackingModal(true)}
-                          activeOpacity={0.85}
-                        >
-                          <Clock
-                            size={15}
-                            color={existingComplaint.status === 'RESOLVED' ? '#16a34a' : '#d97706'}
-                          />
-                          <Text
-                            style={{
-                              fontSize: 13,
-                              fontWeight: '700',
-                              color: existingComplaint.status === 'RESOLVED' ? '#16a34a' : '#d97706',
-                            }}
-                          >
-                            Theo dõi khiếu nại
-                          </Text>
-                        </TouchableOpacity>
-                      ) : (
-                        <TouchableOpacity
-                          style={[
-                            styles.ghostBtn,
-                            {
-                              flex: 1,
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: 6,
-                              borderColor: '#fecaca',
-                              backgroundColor: '#fef2f2',
-                            },
-                          ]}
-                          onPress={() => setShowComplaintModal(true)}
-                          activeOpacity={0.85}
-                        >
-                          <AlertTriangle size={15} color="#dc2626" />
-                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#dc2626' }}>Khiếu nại</Text>
-                        </TouchableOpacity>
-                      )}
-                      <TouchableOpacity
-                        style={[
-                          styles.ghostBtn,
-                          { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-                        ]}
-                        onPress={goBack}
-                        activeOpacity={0.85}
-                      >
-                        <ArrowLeft size={15} color={INK} strokeWidth={2.2} />
-                        <Text style={styles.ghostText}>Quay lại</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                </View>
               ) : (
-                /* 3. CHƯA CHỌN PHƯƠNG THỨC THANH TOÁN */
+                /* 2. CHỜ THANH TOÁN — khách trả trực tiếp cho nhân viên (tiền mặt hoặc quét QR của nhân viên),
+                   nhân viên xác nhận trên máy họ; màn này chỉ hiện hoá đơn và tự cập nhật */
                 <View>
                   <View style={styles.centerBlock}>
                     <View style={[styles.stateIcon, { backgroundColor: '#ffedd5' }]}>
@@ -1858,10 +1721,10 @@ export default function RescueTrackingScreen() {
                     </Text>
                     <Text style={styles.subText}>
                       {isDeclined
-                        ? `Bạn đã từ chối phương án sửa chữa/kéo xe về garage. Vui lòng thanh toán phí di chuyển đến & kiểm tra xe tại hiện trường: ${formatVnd(data?.rescueFee ?? 0)}.`
+                        ? `Bạn đã từ chối phương án sửa chữa/kéo xe về garage. Vui lòng thanh toán phí di chuyển đến & kiểm tra xe tại hiện trường cho nhân viên: ${formatVnd(data?.totalAmount ?? data?.rescueFee ?? 0)} (tiền mặt hoặc quét mã QR nhân viên đưa).`
                         : isTow
-                          ? `Phương tiện của bạn đã được sửa chữa hoàn tất tại garage. Mời bạn đến ${data?.garage?.name || 'garage'} ${data?.garage?.address ? `(${data.garage.address})` : ''} để nhận xe và thanh toán.`
-                          : 'Vui lòng chọn phương thức thanh toán để hoàn tất chuyến đi.'}
+                          ? `Phương tiện của bạn đã được sửa chữa hoàn tất tại garage. Mời bạn đến ${data?.garage?.name || 'garage'} ${data?.garage?.address ? `(${data.garage.address})` : ''} để nhận xe và thanh toán cho nhân viên garage (tiền mặt hoặc quét mã QR).`
+                          : `Vui lòng thanh toán ${formatVnd(data?.totalAmount ?? data?.rescueFee ?? 0)} trực tiếp cho nhân viên cứu hộ bằng tiền mặt hoặc quét mã QR nhân viên đưa.`}
                     </Text>
                   </View>
 
@@ -1880,9 +1743,29 @@ export default function RescueTrackingScreen() {
                   {feeBlock}
 
                   <View style={{ marginTop: 10, gap: 10 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        paddingVertical: 12,
+                        paddingHorizontal: 16,
+                        backgroundColor: '#fffbeb',
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        borderColor: '#fde68a',
+                      }}
+                    >
+                      <ActivityIndicator size="small" color="#b45309" />
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#b45309', flexShrink: 1 }}>
+                        Đang chờ nhân viên xác nhận đã nhận tiền (tự động cập nhật)...
+                      </Text>
+                    </View>
+
                     <TouchableOpacity style={styles.primaryBtn} onPress={goPayment} activeOpacity={0.9}>
-                      <CreditCard size={18} color="#ffffff" strokeWidth={2.4} />
-                      <Text style={styles.primaryText}>Thanh toán ngay</Text>
+                      <Receipt size={18} color="#ffffff" strokeWidth={2.4} />
+                      <Text style={styles.primaryText}>Xem hoá đơn chi tiết</Text>
                     </TouchableOpacity>
 
                     <View style={{ flexDirection: 'row', gap: 10 }}>

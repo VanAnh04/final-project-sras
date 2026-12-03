@@ -385,11 +385,16 @@ export default function GarageStaffTasksScreen() {
       result = result.filter((it) => it.vehicleType === 'MOTORCYCLE' || it.vehicleType === 'MOTORBIKE');
     }
 
-    // 3. Lọc theo hình thức thanh toán
+    // 3. Lọc theo hình thức thanh toán — chỉ tính đơn đã thu tiền (paymentMethod được chọn từ lúc tạo
+    // đơn nên đơn huỷ / chưa thanh toán cũng có, không được lọt vào đây)
     if (paymentFilter === 'CASH') {
-      result = result.filter((it) => it.paymentMethod === 'CASH');
+      result = result.filter(
+        (it) => (it.status === 'PAID' || it.status === 'RATED') && it.paymentMethod === 'CASH'
+      );
     } else if (paymentFilter === 'BANK_TRANSFER') {
-      result = result.filter((it) => it.paymentMethod === 'BANK_TRANSFER');
+      result = result.filter(
+        (it) => (it.status === 'PAID' || it.status === 'RATED') && it.paymentMethod === 'BANK_TRANSFER'
+      );
     }
 
     // 4. Lọc theo từ khóa tìm kiếm
@@ -1096,7 +1101,11 @@ export default function GarageStaffTasksScreen() {
                           <View style={styles.completedBadge}>
                             <CheckCircle2 size={12} color="#16a34a" strokeWidth={2.4} />
                             <Text style={styles.completedText}>
-                              {item.status === 'PAID' ? 'Đã thanh toán' : 'Hoàn thành'}
+                              {item.status === 'PAID'
+                                ? 'Đã thanh toán'
+                                : item.status === 'COMPLETED' || item.status === 'AWAITING_PAYMENT'
+                                ? 'Chờ thanh toán'
+                                : 'Hoàn thành'}
                             </Text>
                           </View>
                         )}

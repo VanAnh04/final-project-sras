@@ -10,35 +10,20 @@ import {
   ScrollView,
   Platform,
   RefreshControl,
-  Image,
-  Linking,
 } from 'react-native';
-import * as Clipboard from 'expo-clipboard';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import {
   ChevronLeft,
   ChevronRight,
-  Banknote,
   CheckCircle2,
-  ShieldCheck,
   FileText,
-  CreditCard,
   AlertCircle,
   HelpCircle,
   Clock,
   Receipt,
-  Car,
-  Wrench,
-  Check,
-  ExternalLink,
-  QrCode,
-  Copy,
-  RefreshCw,
-  X,
 } from 'lucide-react-native';
 import { rescueApi, RescueRequestDto } from '../../api/rescueApi';
-import { paymentApi, PayOSPaymentLinkDto } from '../../api/paymentApi';
 import { formatVnd } from '../../utils/rescueFee';
 
 const BRAND = '#ea580c';
@@ -79,27 +64,7 @@ export default function PaymentScreen() {
   const [data, setData] = useState<RescueRequestDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [paying, setPaying] = useState(false);
-  const [confirmingCash, setConfirmingCash] = useState(false);
-  const [selectedMethod, setSelectedMethod] = useState<'PAYOS' | 'CASH'>('PAYOS');
   const [activeTab, setActiveTab] = useState<'PENDING' | 'PAID'>('PENDING');
-
-  // Modal xác nhận đưa tiền mặt
-  const [cashConfirmModalVisible, setCashConfirmModalVisible] = useState(false);
-
-  // Modal thanh toán PayOS
-  const [payOSData, setPayOSData] = useState<PayOSPaymentLinkDto | null>(null);
-  const [payOSModalVisible, setPayOSModalVisible] = useState(false);
-  const [checkingPayOS, setCheckingPayOS] = useState(false);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
-
-  const copyToClipboard = async (text: string, fieldName: string) => {
-    try {
-      await Clipboard.setStringAsync(text);
-      setCopiedField(fieldName);
-      setTimeout(() => setCopiedField(null), 2000);
-    } catch { }
-  };
 
   // Modal thông báo chung thay cho Alert.alert
   const [noticeModal, setNoticeModal] = useState<{
@@ -115,15 +80,6 @@ export default function PaymentScreen() {
     message: '',
     type: 'info',
   });
-
-  // Tự động kiểm tra trạng thái thanh toán PayOS định kỳ mỗi 3 giây
-  useEffect(() => {
-    if (!payOSModalVisible || !payOSData?.orderCode) return;
-    const pollTimer = setInterval(() => {
-      handleCheckPayOS(true);
-    }, 3000);
-    return () => clearInterval(pollTimer);
-  }, [payOSModalVisible, payOSData]);
 
   // Cập nhật viewingDetailId khi params.id thay đổi từ bên ngoài
   useEffect(() => {
@@ -162,21 +118,11 @@ export default function PaymentScreen() {
         const current = safeList.find((r: RescueRequestDto) => r.id === viewingDetailId);
         if (current) {
           setData(current);
-          if (current.cashConfirmedByCustomer) {
-            setSelectedMethod('CASH');
-          } else {
-            setSelectedMethod('PAYOS');
-          }
         } else {
           // Fallback gọi getOne
           try {
             const single = await rescueApi.getOne(viewingDetailId);
             setData(single);
-            if (single.cashConfirmedByCustomer) {
-              setSelectedMethod('CASH');
-            } else {
-              setSelectedMethod('PAYOS');
-            }
           } catch (err) {
             console.warn('Lỗi lấy đơn đơn lẻ:', err);
           }
@@ -196,6 +142,22 @@ export default function PaymentScreen() {
     }, [loadData, allRequests.length])
   );
 
+  // Đang xem hoá đơn chờ thanh toán -> tự cập nhật để chuyển sang "Đã thanh toán"
+  // ngay khi nhân viên xác nhận tiền mặt hoặc payOS báo khách đã chuyển khoản.
+  const waitingPayment = data?.status === 'COMPLETED' || data?.status === 'AWAITING_PAYMENT';
+  useEffect(() => {
+    if (viewingDetailId == null || !waitingPayment) return;
+    const timer = setInterval(async () => {
+      try {
+        const fresh = await rescueApi.getOne(viewingDetailId);
+        if (fresh) setData(fresh);
+      } catch {
+        /* lỗi mạng -> thử lại ở lượt sau */
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [viewingDetailId, waitingPayment]);
+
   const onRefresh = () => {
     setRefreshing(true);
     loadData();
@@ -210,11 +172,6 @@ export default function PaymentScreen() {
   const handleSelectInvoice = (item: RescueRequestDto) => {
     setData(item);
     setViewingDetailId(item.id);
-    if (item.cashConfirmedByCustomer) {
-      setSelectedMethod('CASH');
-    } else {
-      setSelectedMethod('PAYOS');
-    }
   };
 
   // Quay lại màn hình trước hoặc quay về danh sách hoá đơn
@@ -253,118 +210,6 @@ export default function PaymentScreen() {
     : (data?.totalAmount ?? Math.max(0, inspectionFee + towingFee + repairTotal - depositDeduction));
 
   const isPaid = data?.status === 'PAID' || data?.status === 'RATED';
-
-  // Thực hiện tạo liên kết thanh toán PayOS
-  const handlePayOS = async () => {
-    const targetId = viewingDetailId || data?.id;
-    if (!targetId) return;
-    try {
-      setPaying(true);
-      const linkData = await paymentApi.createPayOSLink(targetId);
-      setPayOSData(linkData);
-      setPayOSModalVisible(true);
-    } catch (e: any) {
-      setNoticeModal({
-        visible: true,
-        title: 'Không thể tạo giao dịch PayOS',
-        message: e?.response?.data?.message || e?.message || 'Có lỗi xảy ra trong quá trình kết nối cổng PayOS.',
-        type: 'error',
-      });
-    } finally {
-      setPaying(false);
-    }
-  };
-
-  // Kiểm tra trạng thái thanh toán PayOS (gọi thủ công hoặc qua polling)
-  const handleCheckPayOS = async (silent = false) => {
-    const targetId = viewingDetailId || data?.id;
-    if (!payOSData?.orderCode && !targetId) return;
-    try {
-      if (!silent) setCheckingPayOS(true);
-
-      let updatedReq: RescueRequestDto | null = null;
-      if (payOSData?.orderCode) {
-        try {
-          const res = await paymentApi.checkPayOSStatus(payOSData.orderCode);
-          if (res) updatedReq = res;
-        } catch (err) {
-          console.warn('Lỗi gọi checkPayOSStatus:', err);
-        }
-      }
-
-      // Nếu check theo orderCode chưa ra PAID, gọi thêm fallback theo request id
-      if ((!updatedReq || (updatedReq.status !== 'PAID' && updatedReq.status !== 'RATED')) && targetId) {
-        try {
-          const fresh = await rescueApi.getOne(targetId);
-          if (fresh && (fresh.status === 'PAID' || fresh.status === 'RATED')) {
-            updatedReq = fresh;
-          }
-        } catch (err) {
-          console.warn('Lỗi getOne fallback:', err);
-        }
-      }
-
-      if (updatedReq && (updatedReq.status === 'PAID' || updatedReq.status === 'RATED')) {
-        setPayOSModalVisible(false);
-        setPayOSData(null);
-        setData(updatedReq);
-        setNoticeModal({
-          visible: true,
-          title: 'Thanh toán PayOS thành công!',
-          message: `Hệ thống đã xác nhận thanh toán thành công cho đơn #${updatedReq.code}. Cảm ơn bạn đã tin tưởng dịch vụ cứu hộ SRAS!`,
-          type: 'success',
-          primaryText: 'Xem hoá đơn',
-          onPrimary: () => {
-            setNoticeModal((prev) => ({ ...prev, visible: false }));
-            loadData();
-          },
-        });
-      } else if (!silent) {
-        setNoticeModal({
-          visible: true,
-          title: 'Chưa nhận được thanh toán',
-          message: 'Hệ thống đang chờ ngân hàng đồng bộ. Nếu bạn đã chuyển khoản thành công, vui lòng bấm thử lại sau 5-10 giây.',
-          type: 'info',
-        });
-      }
-    } catch (e: any) {
-      if (!silent) {
-        setNoticeModal({
-          visible: true,
-          title: 'Kiểm tra thất bại',
-          message: e?.response?.data?.message || e?.message || 'Không thể kiểm tra giao dịch PayOS.',
-          type: 'error',
-        });
-      }
-    } finally {
-      if (!silent) setCheckingPayOS(false);
-    }
-  };
-
-  // Khách hàng bấm nút xác nhận thanh toán tiền mặt
-  const handleConfirmCash = async () => {
-    setCashConfirmModalVisible(false);
-    const targetId = viewingDetailId || data?.id;
-    if (!targetId) return;
-    try {
-      setConfirmingCash(true);
-      const res = await rescueApi.selectCash(targetId);
-      setData((prev) => (prev ? { ...prev, ...res, cashConfirmedByCustomer: true, paymentMethod: 'CASH' } : res));
-      router.replace({
-        pathname: '/customer/rescue-tracking',
-        params: { id: String(targetId), cashConfirmed: '1' },
-      } as any);
-    } catch (e: any) {
-      setNoticeModal({
-        visible: true,
-        title: 'Không thể xác nhận tiền mặt',
-        message: e?.response?.data?.message || e?.message || 'Vui lòng thử lại sau giây lát.',
-        type: 'error',
-      });
-    } finally {
-      setConfirmingCash(false);
-    }
-  };
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
@@ -573,134 +418,30 @@ export default function PaymentScreen() {
               </View>
             </View>
           ) : (
-            /* Trạng thái CHỜ THANH TOÁN */
+            /* Trạng thái CHỜ THANH TOÁN — khách trả trực tiếp cho nhân viên, nhân viên xác nhận trên máy họ */
             <>
-              <Text style={styles.sectionHeading}>Chọn phương thức thanh toán</Text>
+              <View style={styles.cashNoticeBox}>
+                <Text style={styles.cashNoticeText}>
+                  Vui lòng thanh toán <Text style={{ fontWeight: '800' }}>{formatVnd(grandTotal)}</Text>{' '}
+                  {isTow
+                    ? 'cho nhân viên garage khi bạn đến nhận xe'
+                    : 'trực tiếp cho nhân viên cứu hộ'}{' '}
+                  bằng tiền mặt hoặc quét mã QR nhân viên đưa. Hoá đơn sẽ tự cập nhật khi nhân viên xác nhận đã nhận tiền.
+                </Text>
+              </View>
 
-              {/* Tùy chọn 1: PayOS / Chuyển khoản QR */}
+              <View style={styles.waitingRow}>
+                <ActivityIndicator size="small" color="#b45309" />
+                <Text style={styles.waitingText}>Đang chờ nhân viên xác nhận thanh toán...</Text>
+              </View>
+
               <TouchableOpacity
-                style={[
-                  styles.methodOption,
-                  selectedMethod === 'PAYOS' && styles.methodOptionActive,
-                ]}
-                onPress={() => setSelectedMethod('PAYOS')}
-                activeOpacity={0.88}
+                style={[styles.secondaryBtn, { marginTop: 12 }]}
+                onPress={handleBack}
+                activeOpacity={0.85}
               >
-                <View style={[styles.methodIconBox, { backgroundColor: '#eff6ff' }]}>
-                  <CreditCard size={24} color={BLUE} />
-                </View>
-                <View style={{ flex: 1, marginLeft: 12 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                    <Text style={styles.methodTitle}>PayOS / Chuyển khoản ngân hàng</Text>
-                  </View>
-                  <Text style={styles.methodDesc}>Quét mã QR VietQR hoặc chuyển khoản trực tiếp</Text>
-                </View>
-                <View style={[styles.radioCircle, selectedMethod === 'PAYOS' && styles.radioCircleOn]}>
-                  {selectedMethod === 'PAYOS' && <View style={styles.radioDot} />}
-                </View>
+                <Text style={styles.secondaryBtnText}>Quay lại</Text>
               </TouchableOpacity>
-
-              {/* Tùy chọn 2: Tiền mặt */}
-              <TouchableOpacity
-                style={[
-                  styles.methodOption,
-                  selectedMethod === 'CASH' && styles.methodOptionActive,
-                  { marginTop: 10 },
-                ]}
-                onPress={() => setSelectedMethod('CASH')}
-                activeOpacity={0.88}
-              >
-                <View style={[styles.methodIconBox, { backgroundColor: '#f0fdf4' }]}>
-                  <Banknote size={24} color={GREEN} />
-                </View>
-                <View style={{ flex: 1, marginLeft: 12 }}>
-                  <Text style={styles.methodTitle}>Thanh toán tiền mặt</Text>
-                  <Text style={styles.methodDesc}>
-                    {isTow ? 'Thanh toán trực tiếp cho nhân viên khi nhận xe tại garage' : 'Thanh toán trực tiếp cho nhân viên cứu hộ'}
-                  </Text>
-                </View>
-                <View style={[styles.radioCircle, selectedMethod === 'CASH' && styles.radioCircleOn]}>
-                  {selectedMethod === 'CASH' && <View style={styles.radioDot} />}
-                </View>
-              </TouchableOpacity>
-
-              {/* Khu vực nút hành động tương ứng */}
-              {selectedMethod === 'PAYOS' ? (
-                <View style={{ marginTop: 24 }}>
-                  <TouchableOpacity
-                    style={[styles.primaryBtn, paying && { opacity: 0.7 }]}
-                    onPress={handlePayOS}
-                    disabled={paying}
-                    activeOpacity={0.9}
-                  >
-                    {paying ? (
-                      <ActivityIndicator color="#ffffff" />
-                    ) : (
-                      <Text style={styles.primaryText}>Thanh toán {formatVnd(grandTotal)}</Text>
-                    )}
-                  </TouchableOpacity>
-                  <View style={styles.securityRow}>
-                    <ShieldCheck size={16} color={GREEN} />
-                    <Text style={styles.securityText}>Thanh toán bảo mật chuẩn SSL qua cổng PayOS</Text>
-                  </View>
-                </View>
-              ) : (
-                <View style={{ marginTop: 20 }}>
-                  {data?.cashConfirmedByCustomer ? (
-                    <View style={styles.cashConfirmedCard}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
-                        <CheckCircle2 size={20} color={GREEN} />
-                        <Text style={styles.cashConfirmedTitle}>Đã xác nhận trả tiền mặt</Text>
-                      </View>
-                      <Text style={styles.cashConfirmedDesc}>
-                        Bạn đã xác nhận trả <Text style={{ fontWeight: '800' }}>{formatVnd(grandTotal)}</Text> tiền mặt.
-                        {'\n'}
-                        {isTow
-                          ? 'Vui lòng thanh toán cho nhân viên tại garage khi bạn đến nhận xe. Khi nhân viên xác nhận thu tiền, đơn sẽ hoàn tất.'
-                          : 'Vui lòng đưa tiền cho nhân viên cứu hộ. Khi nhân viên xác nhận thu tiền, đơn sẽ hoàn tất ngay.'}
-                      </Text>
-                    </View>
-                  ) : (
-                    <View style={styles.cashNoticeBox}>
-                      <Text style={styles.cashNoticeText}>
-                        {isTow
-                          ? `Bạn chọn trả tiền mặt: Vui lòng nhấn nút xác nhận bên dưới, sau đó thanh toán đúng `
-                          : `Bạn chọn trả tiền mặt: Vui lòng nhấn nút xác nhận bên dưới để thông báo cho nhân viên, sau đó đưa đúng `}
-                        <Text style={{ fontWeight: '800' }}>{formatVnd(grandTotal)}</Text>
-                        {isTow ? ' cho nhân viên khi bạn đến nhận xe tại garage.' : ' cho nhân viên cứu hộ.'}
-                      </Text>
-                    </View>
-                  )}
-
-                  <TouchableOpacity
-                    style={[styles.cashActionBtn, confirmingCash && { opacity: 0.7 }]}
-                    onPress={() => setCashConfirmModalVisible(true)}
-                    disabled={confirmingCash}
-                    activeOpacity={0.88}
-                  >
-                    {confirmingCash ? (
-                      <ActivityIndicator color="#ffffff" />
-                    ) : (
-                      <>
-                        <Banknote size={20} color="#ffffff" style={{ marginRight: 8 }} />
-                        <Text style={styles.cashActionText}>
-                          {data?.cashConfirmedByCustomer
-                            ? `Xác nhận lại trả tiền mặt (${formatVnd(grandTotal)})`
-                            : `Xác nhận thanh toán tiền mặt (${formatVnd(grandTotal)})`}
-                        </Text>
-                      </>
-                    )}
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[styles.secondaryBtn, { marginTop: 12 }]}
-                    onPress={() => router.back()}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.secondaryBtnText}>Về màn hình theo dõi cứu hộ</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
             </>
           )}
         </ScrollView>
@@ -800,7 +541,7 @@ export default function PaymentScreen() {
                             <Text style={styles.itemFeeVal}>{formatVnd(fee)}</Text>
                           </View>
                           <View style={styles.payNowBtn}>
-                            <Text style={styles.payNowText}>Thanh toán</Text>
+                            <Text style={styles.payNowText}>Xem hoá đơn</Text>
                             <ChevronRight size={16} color="#ffffff" strokeWidth={2.4} />
                           </View>
                         </View>
@@ -874,217 +615,6 @@ export default function PaymentScreen() {
         </View>
       )}
 
-      {/* ── MODAL XÁC NHẬN CHỌN TRẢ TIỀN MẶT ── */}
-      <Modal visible={cashConfirmModalVisible} transparent animationType="fade">
-        <View style={styles.customModalOverlay}>
-          <View style={styles.customModalBox}>
-            <View style={[styles.customModalIconCircle, { backgroundColor: '#fff7ed' }]}>
-              <Banknote size={36} color={BRAND} />
-            </View>
-            <Text style={styles.customModalTitle}>Xác nhận thanh toán tiền mặt?</Text>
-            <Text style={styles.customModalDesc}>
-              Bạn đồng ý thanh toán trực tiếp số tiền{' '}
-              <Text style={{ fontWeight: '800', color: INK }}>{formatVnd(grandTotal)}</Text>{' '}
-              {isTow ? 'cho nhân viên khi đến nhận xe tại garage.' : 'cho nhân viên cứu hộ tại hiện trường.'}{'\n\n'}
-              Sau khi bạn xác nhận, nhân viên mới có thể hoàn tất quy trình thu tiền và bàn giao xe cho bạn.
-            </Text>
-
-            <View style={styles.customModalBtnRow}>
-              <TouchableOpacity
-                style={styles.customModalCancelBtn}
-                onPress={() => setCashConfirmModalVisible(false)}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.customModalCancelText}>Huỷ bỏ</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.customModalConfirmBtn, { backgroundColor: BRAND }]}
-                onPress={handleConfirmCash}
-                disabled={confirmingCash}
-                activeOpacity={0.88}
-              >
-                {confirmingCash ? (
-                  <ActivityIndicator color="#ffffff" size="small" />
-                ) : (
-                  <Text style={styles.customModalConfirmText}>Xác nhận ngay</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ── MODAL THANH TOÁN PAYOS (QUÉT MÃ VIETQR HOẶC MỞ LINK) ── */}
-      <Modal visible={payOSModalVisible} transparent animationType="slide">
-        <View style={styles.payOSOverlay}>
-          <View style={styles.payOSModalContainer}>
-            {/* Header Modal */}
-            <View style={styles.payOSHeader}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <View style={styles.payOSIconPill}>
-                  <CreditCard size={18} color="#ffffff" />
-                </View>
-                <View>
-                  <Text style={styles.payOSHeaderTitle}>Thanh toán trực tuyến PayOS</Text>
-                  <Text style={styles.payOSHeaderSub}>Chuyển khoản VietQR tự động 24/7</Text>
-                </View>
-              </View>
-              <TouchableOpacity
-                style={styles.payOSCloseBtn}
-                onPress={() => setPayOSModalVisible(false)}
-                activeOpacity={0.7}
-              >
-                <X size={20} color={BRAND} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.payOSScrollContent}>
-              {/* Badge số tiền */}
-              <View style={styles.payOSAmountBox}>
-                <Text style={styles.payOSAmountLabel}>Số tiền cần thanh toán</Text>
-                <Text style={styles.payOSAmountValue}>{formatVnd(payOSData?.amount || grandTotal)}</Text>
-              </View>
-
-              {/* Box Mã QR VietQR */}
-              {payOSData && (
-                <View style={styles.payOSQRCard}>
-                  <Text style={styles.payOSQRInstruction}>Mở app ngân hàng bất kỳ để quét mã QR:</Text>
-                  <View style={styles.payOSQRImageWrap}>
-                    <Image
-                      source={{
-                        uri: payOSData.bin && payOSData.accountNumber
-                          ? `https://img.vietqr.io/image/${payOSData.bin}-${payOSData.accountNumber}-compact2.png?amount=${payOSData.amount}&addInfo=${encodeURIComponent(payOSData.description)}&accountName=${encodeURIComponent(payOSData.accountName || '')}`
-                          : `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(payOSData.checkoutUrl)}`,
-                      }}
-                      style={styles.payOSQRImage}
-                      resizeMode="contain"
-                    />
-                  </View>
-                  <View style={styles.payOSQRStatusRow}>
-                    <ActivityIndicator size="small" color={BRAND} />
-                    <Text style={styles.payOSQRStatusText}>Đang chờ bạn quét mã thanh toán...</Text>
-                  </View>
-                </View>
-              )}
-
-              {/* Thông tin chuyển khoản chi tiết */}
-              {payOSData && (
-                <View style={styles.payOSInfoCard}>
-                  {payOSData.accountName ? (
-                    <View style={styles.payOSInfoRow}>
-                      <Text style={styles.payOSInfoLabel}>Người nhận:</Text>
-                      <Text style={styles.payOSInfoValBold}>{payOSData.accountName}</Text>
-                    </View>
-                  ) : null}
-                  {payOSData.accountNumber ? (
-                    <View style={styles.payOSInfoRow}>
-                      <Text style={styles.payOSInfoLabel}>Số tài khoản:</Text>
-                      <TouchableOpacity
-                        style={styles.payOSCopyRow}
-                        onPress={() => copyToClipboard(payOSData.accountNumber!, 'acc')}
-                        activeOpacity={0.7}
-                      >
-                        <Text style={styles.payOSInfoValMono}>{payOSData.accountNumber}</Text>
-                        <Copy size={13} color={copiedField === 'acc' ? GREEN : BRAND} />
-                        <Text style={[styles.copyTip, copiedField === 'acc' && { color: GREEN }]}>
-                          {copiedField === 'acc' ? 'Đã chép' : 'Sao chép'}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  ) : null}
-                  <View style={styles.payOSInfoRow}>
-                    <Text style={styles.payOSInfoLabel}>Số tiền:</Text>
-                    <Text style={[styles.payOSInfoValBold, { color: BRAND, fontSize: 16 }]}>
-                      {formatVnd(payOSData.amount || grandTotal)}
-                    </Text>
-                  </View>
-                </View>
-              )}
-
-              {/* Box nội dung chuyển khoản riêng biệt, hiển thị đầy đủ, không bao giờ tràn viền */}
-              {payOSData && (
-                <View style={styles.payOSDescCard}>
-                  <View style={styles.payOSDescHeader}>
-                    <Text style={styles.payOSDescLabel}>Nội dung chuyển khoản (bắt buộc):</Text>
-                    <TouchableOpacity
-                      style={styles.payOSDescCopyBtn}
-                      onPress={() => copyToClipboard(payOSData.description || 'SRAS chuyen tien sua xe', 'desc')}
-                      activeOpacity={0.7}
-                    >
-                      <Copy size={13} color={copiedField === 'desc' ? GREEN : BRAND} />
-                      <Text style={[styles.copyTip, copiedField === 'desc' && { color: GREEN }]}>
-                        {copiedField === 'desc' ? 'Đã chép' : 'Sao chép'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                  <View style={styles.payOSDescBox}>
-                    <Text style={styles.payOSDescText} selectable>
-                      {payOSData.description || 'SRAS chuyen tien sua xe'}
-                    </Text>
-                  </View>
-                  <Text style={styles.payOSDescNote}>
-                    * Vui lòng giữ đúng nội dung chuyển khoản để hệ thống tự động hoàn tất đơn.
-                  </Text>
-                </View>
-              )}
-
-              {/* Tự động xác nhận giao dịch & các hành động */}
-              <View style={styles.payOSActionGroup}>
-                <View style={styles.payOSAutoStatusBox}>
-                  <View style={styles.payOSAutoStatusPulse}>
-                    <ActivityIndicator size="small" color="#16a34a" />
-                  </View>
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={styles.payOSAutoStatusTitle}>Đang tự động ghi nhận chuyển khoản...</Text>
-                    <Text style={styles.payOSAutoStatusSub}>
-                      Sau khi chuyển khoản thành công, hệ thống sẽ tự động hoàn tất đơn tức thì mà bạn không cần phải bấm xác nhận.
-                    </Text>
-                  </View>
-                </View>
-
-                {payOSData?.accountNumber && payOSData?.description ? (
-                  <TouchableOpacity
-                    style={styles.payOSCopyAllBtn}
-                    onPress={async () => {
-                      try {
-                        await Clipboard.setStringAsync(
-                          `STK: ${payOSData.accountNumber}\nNội dung: ${payOSData.description}\nSố tiền: ${payOSData.amount}`
-                        );
-                        copyToClipboard(payOSData.accountNumber || '', 'all');
-                      } catch { }
-                    }}
-                    activeOpacity={0.88}
-                  >
-                    <Copy size={16} color={copiedField === 'all' ? GREEN : BLUE} style={{ marginRight: 8 }} />
-                    <Text style={[styles.payOSCopyAllText, copiedField === 'all' && { color: GREEN }]}>
-                      {copiedField === 'all' ? '✓ Đã chép thông tin chuyển khoản' : 'Sao chép đầy đủ thông tin chuyển khoản'}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-
-                {payOSData?.checkoutUrl ? (
-                  <TouchableOpacity
-                    style={styles.payOSOpenBrowserBtn}
-                    onPress={async () => {
-                      if (payOSData.accountNumber && payOSData.description) {
-                        try {
-                          await Clipboard.setStringAsync(payOSData.description);
-                        } catch { }
-                      }
-                      Linking.openURL(payOSData.checkoutUrl);
-                    }}
-                    activeOpacity={0.88}
-                  >
-                    <ExternalLink size={16} color={BRAND} style={{ marginRight: 8 }} />
-                    <Text style={styles.payOSOpenBrowserText}>Mở trang thanh toán PayOS trên web</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
       {/* ── MODAL THÔNG BÁO CHUNG (THAY CHO ALERT.ALERT) ── */}
       <Modal visible={noticeModal.visible} transparent animationType="fade">
         <View style={styles.customModalOverlay}>
@@ -1146,6 +676,20 @@ export default function PaymentScreen() {
 }
 
 const styles = StyleSheet.create({
+  waitingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    backgroundColor: '#fffbeb',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#fde68a',
+  },
+  waitingText: { fontSize: 13, fontWeight: '700', color: '#b45309', flexShrink: 1 },
   root: { flex: 1, backgroundColor: '#f8fafc' },
   header: {
     flexDirection: 'row',
