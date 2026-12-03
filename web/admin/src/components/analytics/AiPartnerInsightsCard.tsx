@@ -196,11 +196,13 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
                 Điểm Sáng Đối Tác & Thợ ({insight.highlights?.length || 0})
               </h5>
               <div className="space-y-2.5">
-                {insight.highlights?.map((item, idx) => (
+                {insight.highlights?.map((item, idx) => {
+                  const showMetric = Boolean(item.metric && !/fulfillment\s*rate/i.test(item.metric));
+                  return (
                   <div key={idx} className="bg-white p-3 rounded-lg border border-emerald-100/60 shadow-2xs">
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span className="font-bold text-gray-900 text-xs">{item.title}</span>
-                      {item.metric && (
+                      {showMetric && (
                         <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-50 text-emerald-700">
                           {item.metric}
                         </span>
@@ -208,7 +210,8 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
                     </div>
                     <p className="text-[11px] text-gray-500">{item.description}</p>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -219,11 +222,13 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
                 Cảnh Báo Rủi Ro & Vấn Đề Tồn Đọng ({insight.bottlenecks?.length || 0})
               </h5>
               <div className="space-y-2.5">
-                {insight.bottlenecks?.map((item, idx) => (
+                {insight.bottlenecks?.map((item, idx) => {
+                  const showMetric = Boolean(item.metric && !/fulfillment\s*rate/i.test(item.metric));
+                  return (
                   <div key={idx} className="bg-white p-3 rounded-lg border border-rose-100/60 shadow-2xs">
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span className="font-bold text-gray-900 text-xs">{item.title}</span>
-                      {item.metric && (
+                      {showMetric && (
                         <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-50 text-rose-700">
                           {item.metric}
                         </span>
@@ -231,7 +236,8 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
                     </div>
                     <p className="text-[11px] text-gray-500">{item.description}</p>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

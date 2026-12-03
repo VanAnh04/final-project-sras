@@ -33,7 +33,7 @@ interface Props {
 export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const [activeFilter, setActiveFilter] = useState<
-    'ALL' | 'HIGH_CANCELLATION' | 'GARAGE_CANCELLATION' | 'CUSTOMER_CANCELLATION' | 'LATE_ARRIVAL' | 'BOTH'
+    'ALL' | 'GARAGE_CANCELLATION' | 'CUSTOMER_CANCELLATION' | 'BOTH'
   >('ALL');
   
   // Trạng thái lưu gara đã gửi thông báo thành công
@@ -144,47 +144,6 @@ export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, on
     if (activeFilter === 'ALL') return true;
     return item.issueType === activeFilter;
   });
-
-  const getIssueBadge = (type: string) => {
-    switch (type) {
-      case 'BOTH':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-black bg-red-50 text-red-700 border border-red-200">
-            <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
-            Hủy cao & Đi trễ
-          </span>
-        );
-      case 'GARAGE_CANCELLATION':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-black bg-rose-50 text-rose-700 border border-rose-200">
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-            Lỗi Gara tự hủy đơn
-          </span>
-        );
-      case 'CUSTOMER_CANCELLATION':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-black bg-purple-50 text-purple-700 border border-purple-200">
-            <AlertCircle className="w-3.5 h-3.5 text-purple-600" />
-            Khách hủy tại Gara
-          </span>
-        );
-      case 'HIGH_CANCELLATION':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-black bg-orange-50 text-orange-700 border border-orange-200">
-            <AlertCircle className="w-3.5 h-3.5 text-orange-600" />
-            Tỷ lệ hủy đơn cao
-          </span>
-        );
-      case 'LATE_ARRIVAL':
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-black bg-amber-50 text-amber-700 border border-amber-200">
-            <Clock className="w-3.5 h-3.5 text-amber-600" />
-            Tiếp cận hiện trường trễ
-          </span>
-        );
-    }
-  };
 
   const getHealthBadge = (status: string) => {
     switch (status) {
@@ -401,22 +360,6 @@ export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, on
                     Khách hủy tại gara
                   </button>
                   <button
-                    onClick={() => setActiveFilter('HIGH_CANCELLATION')}
-                    className={`px-2.5 py-1 rounded-lg transition-all ${
-                      activeFilter === 'HIGH_CANCELLATION' ? 'bg-orange-50 text-orange-700 shadow-xs' : 'text-gray-500 hover:text-gray-700'
-                    }`}
-                  >
-                    Hủy đơn cao
-                  </button>
-                  <button
-                    onClick={() => setActiveFilter('LATE_ARRIVAL')}
-                    className={`px-2.5 py-1 rounded-lg transition-all ${
-                      activeFilter === 'LATE_ARRIVAL' ? 'bg-amber-50 text-amber-700 shadow-xs' : 'text-gray-500 hover:text-gray-700'
-                    }`}
-                  >
-                    Tiếp cận trễ
-                  </button>
-                  <button
                     onClick={() => setActiveFilter('BOTH')}
                     className={`px-2.5 py-1 rounded-lg transition-all ${
                       activeFilter === 'BOTH' ? 'bg-red-50 text-red-700 shadow-xs' : 'text-gray-500 hover:text-gray-700'
@@ -456,7 +399,6 @@ export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, on
                             <Building2 className="w-4 h-4 text-orange-600" />
                             {alert.garageName}
                           </span>
-                          {getIssueBadge(alert.issueType)}
                           <span className="text-[11px] font-semibold text-gray-500 bg-gray-50 px-2 py-0.5 rounded-md border border-gray-200">
                             {alert.issueSummary}
                           </span>
@@ -483,16 +425,6 @@ export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, on
                           {(alert.cancelledByCustomer !== undefined && alert.cancelledByCustomer > 0) && (
                             <span className="font-semibold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-md border border-purple-200">
                               Khách hủy: <strong>{alert.cancelledByCustomer} ca</strong> ({alert.customerCancelRate ?? 0}%)
-                            </span>
-                          )}
-                          {alert.cancelledJobs > 0 && (
-                            <span className="font-medium text-orange-700">
-                              Tổng hủy: <strong>{alert.cancelledJobs} ca</strong> ({alert.cancelRate}%)
-                            </span>
-                          )}
-                          {alert.avgArrivalMinutes > 0 && (
-                            <span className="font-medium text-amber-700">
-                              Thời gian đến: <strong>{alert.avgArrivalMinutes} phút</strong>
                             </span>
                           )}
                         </div>
@@ -565,9 +497,7 @@ export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, on
                 <span className="font-bold text-gray-900 block">{modalAlert.garageName}</span>
                 <span className="text-[11px] text-gray-500">{modalAlert.phone} • {modalAlert.address}</span>
               </div>
-              <div>
-                {getIssueBadge(modalAlert.issueType)}
-              </div>
+              <div />
             </div>
 
             {/* Form Fields */}

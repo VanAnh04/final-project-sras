@@ -40,6 +40,9 @@ public interface GarageRepository extends JpaRepository<Garage, Long> {
 
     List<Garage> findByStatusAndIsDeletedFalse(GarageStatus status);
 
+    @Query("SELECT g FROM Garage g LEFT JOIN FETCH g.owner WHERE g.status = :status AND g.isDeleted = false")
+    List<Garage> findByStatusAndIsDeletedFalseWithOwner(@Param("status") GarageStatus status);
+
     @Query("SELECT g FROM Garage g WHERE (:status IS NULL OR g.status = :status) " +
            "AND (LOWER(g.name) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
            "OR LOWER(g.phone) LIKE LOWER(CONCAT('%', :keyword, '%')) " +

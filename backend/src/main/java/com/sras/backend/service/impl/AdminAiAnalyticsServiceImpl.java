@@ -9,13 +9,22 @@ import com.sras.backend.dto.response.IncidentAnalyticsResponse;
 import com.sras.backend.dto.response.PartnerAnalyticsResponse;
 import com.sras.backend.dto.response.RescueOperationsMetricsResponse;
 import com.sras.backend.entity.Garage;
+import com.sras.backend.entity.GarageInventoryItem;
+import com.sras.backend.entity.GarageServicePrice;
+import com.sras.backend.entity.RescueRequestItem;
 import com.sras.backend.entity.User;
 import com.sras.backend.entity.enums.GarageStatus;
+import com.sras.backend.entity.enums.InventoryItemType;
 import com.sras.backend.entity.enums.NotificationType;
 import com.sras.backend.exception.ResourceNotFoundException;
+import com.sras.backend.repository.GarageDocumentRepository;
+import com.sras.backend.repository.GarageInventoryItemRepository;
 import com.sras.backend.repository.GarageRepository;
+import com.sras.backend.repository.GarageServicePriceRepository;
+import com.sras.backend.repository.RescueRequestItemRepository;
 import com.sras.backend.service.AdminAiAnalyticsService;
 import com.sras.backend.service.AdminAnalyticsService;
+import com.sras.backend.service.InventoryService;
 import com.sras.backend.service.NotificationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,8 +39,15 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.text.NumberFormat;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -46,6 +62,11 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
 
     private final AdminAnalyticsService adminAnalyticsService;
     private final GarageRepository garageRepository;
+    private final GarageDocumentRepository garageDocumentRepository;
+    private final GarageServicePriceRepository garageServicePriceRepository;
+    private final GarageInventoryItemRepository garageInventoryItemRepository;
+    private final RescueRequestItemRepository rescueRequestItemRepository;
+    private final InventoryService inventoryService;
     private final NotificationService notificationService;
     private final ObjectMapper objectMapper;
     private final GeminiApiKeyProvider geminiApiKeyProvider;
@@ -86,9 +107,9 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
         RescueOperationsMetricsResponse opsData = adminAnalyticsService.getOperationsMetrics(range, from, to);
         PartnerAnalyticsResponse partnerData = adminAnalyticsService.getPartnerAnalytics(range, from, to);
 
-        // 2. Thử gọi Gemini AI phân tích
+        // 2. Thử gọi Gemini AI phân tích (chỉ gọi khi có phát sinh đơn trong kỳ; nếu 0 đơn trả kết quả sẵn sàng ngay)
         AiAnalyticsInsightResponse response = null;
-        if (geminiApiKeyProvider.hasKeys()) {
+        if (opsData.getTotalRequests() > 0 && geminiApiKeyProvider.hasKeys()) {
             try {
                 response = geminiApiKeyProvider.executeWithFailover(activeKey -> callGeminiForOperationsInsights(activeKey, opsData, range));
             } catch (Exception ex) {
@@ -164,7 +185,14 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
                     if (candidates.isEmpty()) {
                         throw new IllegalStateException("Gemini returned empty candidates: " + response.body());
                     }
-                    return candidates.get(0).path("content").path("parts").get(0).path("text").asText();
+                    String rawText = candidates.get(0).path("content").path("parts").get(0).path("text").asText();
+                    if (rawText != null) {
+                        rawText = rawText.trim();
+                        if (rawText.startsWith("```")) {
+                            rawText = rawText.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
+                        }
+                    }
+                    return rawText;
                 } else {
                     String errBody = response.body();
                     log.warn("[Gemini AI] Model {} với key {} trả về HTTP {}: {}. Đang thử model kế tiếp...",
@@ -254,6 +282,32 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
         double successRate = ops.getSuccessRate();
         double arrivalMin = ops.getAvgArrivalMinutes();
         double handlingMin = ops.getAvgHandlingMinutes();
+
+        if (total == 0) {
+            return AiAnalyticsInsightResponse.builder()
+                    .executiveSummary(String.format(
+                            "Trong kỳ phân tích (%s), hệ thống chưa ghi nhận yêu cầu cứu hộ mới nào. Mạng lưới đối tác Gara đang ở trạng thái sẵn sàng tiếp nhận điều phối.",
+                            range
+                    ))
+                    .overallHealthStatus("STABLE")
+                    .healthScore(100.0)
+                    .highlights(List.of(AiAnalyticsInsightResponse.InsightItem.builder()
+                            .title("Hệ thống sẵn sàng vận hành")
+                            .description("Chưa phát sinh sự cố quá tải hay đơn hủy trong khung thời gian đang chọn.")
+                            .metric("0 ca phát sinh")
+                            .build()))
+                    .bottlenecks(List.of())
+                    .recommendations(List.of(AiAnalyticsInsightResponse.AiActionRecommendation.builder()
+                            .id("REC-OP-00")
+                            .title("Theo dõi trạng thái trực tuyến của Gara đối tác")
+                            .priority("STRATEGIC")
+                            .category("COVERAGE")
+                            .problemStatement("Chưa có đơn cứu hộ phát sinh trong chu kỳ ngắn đang xem.")
+                            .proposedAction("Kiểm tra danh sách Gara đang bật Online để đảm bảo sẵn sàng tiếp nhận ngay khi có yêu cầu mới, hoặc mở rộng bộ lọc sang 30 ngày / Tháng này để xem xu hướng tổng thể.")
+                            .expectedImpact("Duy trì độ phủ điều phối ổn định 24/7.")
+                            .build()))
+                    .build();
+        }
 
         double healthScore = Math.min(100.0, Math.max(0.0, (successRate * 0.7) + (arrivalMin > 0 && arrivalMin <= 20 ? 30.0 : 15.0)));
         String healthStatus = healthScore >= 80 ? "EXCELLENT" : healthScore >= 65 ? "STABLE" : healthScore >= 45 ? "WARNING" : "CRITICAL";
@@ -621,36 +675,42 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
 
     @Override
     public AiAnalyticsInsightResponse getIncidentAiInsights(String range, String from, String to, boolean forceRefresh) {
-        String cacheKey = "INCIDENTS:" + (range != null ? range : "7_DAYS") + ":" + (from != null ? from : "") + ":" + (to != null ? to : "");
+        String cacheKey = "INCIDENTS_V5:" + (range != null ? range : "7_DAYS") + ":" + (from != null ? from : "") + ":" + (to != null ? to : "");
 
         if (!forceRefresh) {
             CacheItem cached = cache.get(cacheKey);
             if (cached != null && (System.currentTimeMillis() - cached.timestamp()) < CACHE_TTL_MS) {
                 log.info("Lấy AI insights Trục 3 từ Cache (key={})", cacheKey);
                 AiAnalyticsInsightResponse res = cached.data();
+                sanitizeAiInsight(res);
                 res.setFromCache(true);
                 return res;
             }
         }
 
-        // 1. Lấy dữ liệu phân tích sự cố & bản đồ thực tế
+        // 1. Lấy dữ liệu phân tích tuyến đường sự cố, dịch vụ & phụ tùng thực tế
         IncidentAnalyticsResponse incData = adminAnalyticsService.getIncidentAnalytics(range, from, to);
 
-        // 2. Thử gọi Gemini AI phân tích
+        // 2. Chạy động cơ đối chiếu Cung - Cầu tồn kho để sinh danh sách Gara cần nhập thêm phụ tùng
+        List<AiAnalyticsInsightResponse.GarageRestockAlert> restockAlerts = buildGarageRestockAlerts(incData, range, from, to);
+
+        // 3. Thử gọi Gemini AI phân tích chuyên sâu nhu cầu phụ tùng & đề xuất nhập kho
         AiAnalyticsInsightResponse response = null;
         if (geminiApiKeyProvider.hasKeys()) {
             try {
-                response = geminiApiKeyProvider.executeWithFailover(activeKey -> callGeminiForIncidentInsights(activeKey, incData, range));
+                response = geminiApiKeyProvider.executeWithFailover(activeKey ->
+                        callGeminiForIncidentInsights(activeKey, incData, restockAlerts, range));
             } catch (Exception ex) {
                 log.warn("Gọi Gemini AI phân tích Trục 3 thất bại (sẽ kích hoạt heuristic fallback): {}", ex.getMessage());
             }
         }
 
-        // 3. Fallback Heuristic Rule-based nếu Gemini lỗi hoặc chưa có key
+        // 4. Fallback Heuristic Rule-based nếu Gemini lỗi hoặc chưa có key
         if (response == null) {
-            response = buildFallbackIncidentInsights(incData, range);
+            response = buildFallbackIncidentInsights(incData, restockAlerts, range);
         }
 
+        response.setGarageRestockAlerts(restockAlerts);
         response.setPillar("INCIDENTS");
         response.setTimeRange(range != null ? range : "7_DAYS");
         response.setGeneratedAt(OffsetDateTime.now().toString());
@@ -663,176 +723,559 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
     }
 
     /**
-     * Gửi dữ liệu sự cố và bản đồ sang Gemini Generative Language API với định dạng JSON schema yêu cầu.
+     * Gửi dữ liệu tuyến đường sự cố, dịch vụ/phụ tùng tiêu hao và cảnh báo tồn kho sang Gemini AI.
      */
-    private AiAnalyticsInsightResponse callGeminiForIncidentInsights(String activeKey, IncidentAnalyticsResponse inc, String range) throws Exception {
-        // Rút gọn mapPoints để tránh vượt quá token limit
-        IncidentAnalyticsResponse compactData = IncidentAnalyticsResponse.builder()
-                .totalIncidents(inc.getTotalIncidents())
-                .vehicleBreakdown(inc.getVehicleBreakdown())
-                .resolutionBreakdown(inc.getResolutionBreakdown())
-                .peakHourLabel(inc.getPeakHourLabel())
-                .peakHourCount(inc.getPeakHourCount())
-                .nightIncidentRate(inc.getNightIncidentRate())
-                .hourlyDistribution(inc.getHourlyDistribution())
-                .topIssueTypes(inc.getTopIssueTypes())
-                .topHotspots(inc.getTopHotspots())
-                .build();
+    private AiAnalyticsInsightResponse callGeminiForIncidentInsights(
+            String activeKey,
+            IncidentAnalyticsResponse inc,
+            List<AiAnalyticsInsightResponse.GarageRestockAlert> restockAlerts,
+            String range
+    ) throws Exception {
+        Map<String, Object> compactPayload = new LinkedHashMap<>();
+        compactPayload.put("totalIncidents", inc.getTotalIncidents());
+        compactPayload.put("vehicleBreakdown", inc.getVehicleBreakdown());
+        compactPayload.put("resolutionBreakdown", inc.getResolutionBreakdown());
+        compactPayload.put("topRoutes", inc.getTopRoutes() != null ? inc.getTopRoutes() : List.of());
+        compactPayload.put("topUsedParts", inc.getTopUsedParts() != null ? inc.getTopUsedParts() : List.of());
+        compactPayload.put("topUsedServices", inc.getTopUsedServices() != null ? inc.getTopUsedServices() : List.of());
+        compactPayload.put("inventoryRiskSummary", inc.getInventoryRiskSummary());
 
-        String dataJson = objectMapper.writeValueAsString(compactData);
+        // Tóm tắt gọn danh sách gara đang thiếu/sắp hết phụ tùng để tối ưu token
+        List<Map<String, Object>> compactAlerts = restockAlerts.stream().limit(10).map(a -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("garageName", a.getGarageName());
+            m.put("address", a.getAddress());
+            m.put("urgencyLevel", a.getUrgencyLevel());
+            m.put("issueSummary", a.getIssueSummary());
+            m.put("suggestedParts", a.getSuggestedParts() == null ? List.of() : a.getSuggestedParts().stream().map(p -> Map.of(
+                    "partName", p.getPartName(),
+                    "availableQty", p.getAvailableQty(),
+                    "minStockQty", p.getMinStockQty(),
+                    "usedInPeriod", p.getUsedInPeriod(),
+                    "platformDemandQty", p.getPlatformDemandQty(),
+                    "suggestedImportQty", p.getSuggestedImportQty(),
+                    "urgencyLevel", p.getUrgencyLevel()
+            )).toList());
+            return m;
+        }).toList();
+        compactPayload.put("garageRestockAlertsSummary", compactAlerts);
+
+        String dataJson = objectMapper.writeValueAsString(compactPayload);
 
         String prompt = """
-            Bạn là một Chuyên gia Trưởng về An toàn Giao thông và Điều phối Cứu hộ Đô thị (Urban Mobility & Roadside Incident Dispatch Expert).
-            Dưới đây là số liệu phân tích Trục 3: Bản đồ Sự cố, Loại hỏng hóc & Mật độ Khu vực trong kỳ (%s):
-            
+            Bạn là Chuyên gia Chuỗi Cung Ứng Phụ Tùng & Phân Tích Dữ Liệu Cứu Hộ Giao Thông (Automotive Spare Parts Supply Chain & Roadside Analytics Expert) của nền tảng SRAS.
+            Dưới đây là số liệu thực tế Trục 3 (Tuyến đường hay gặp sự cố nhất, Dịch vụ & Phụ tùng sử dụng nhiều nhất, và Đối chiếu tồn kho tại các Gara) trong kỳ (%s):
+
             %s
-            
-            Hãy đóng vai trò chuyên gia, phân tích dữ liệu trên và đưa ra đánh giá cùng đề xuất hành động tối ưu vị trí trực chiến cứu hộ và giảm thiểu tắc nghẽn sự cố.
-            BẮT BUỘC TRẢ VỀ ĐÚNG ĐỊNH DẠNG JSON với cấu trúc sau:
+
+            Hãy phân tích mối liên hệ giữa các tuyến đường hay xảy ra sự cố, các loại dịch vụ/phụ tùng tiêu hao mạnh nhất, và tình trạng tồn kho thực tế của các Gara.
+            Mục tiêu cốt lõi: Gợi ý rõ ràng cho Ban Quản Trị và các Gara **loại phụ tùng nào nên được nhập thêm nhiều để tránh thiếu/hết hàng**.
+            BẮT BUỘC TRẢ VỀ ĐÚNG ĐỊNH DẠNG JSON thuần túy với cấu trúc sau:
             {
-              "executiveSummary": "Đoạn văn ngắn gọn 2-3 câu tóm tắt cốt lõi mật độ rủi ro, phân bổ địa bàn nóng, sự cố chủ đạo (lốp, ắc quy, chết máy) và khung giờ cao điểm phát sinh sự cố.",
-              "overallHealthStatus": "EXCELLENT" (nếu mật độ phân tán đều, tỷ lệ ca đêm kiểm soát tốt) hoặc "STABLE" hoặc "WARNING" hoặc "CRITICAL",
-              "healthScore": điểm số từ 0.0 đến 100.0,
+              "executiveSummary": "Đoạn văn ngắn gọn 2-3 câu tóm tắt: tuyến đường nóng nhất, nhóm dịch vụ & phụ tùng tiêu thụ mạnh nhất, và cảnh báo nguy cơ thiếu hụt phụ tùng cần ưu tiên nhập kho ngay.",
+              "overallHealthStatus": "EXCELLENT" (tồn kho dồi dào, không có gara cạn hàng hot) hoặc "STABLE" hoặc "WARNING" (có một số gara sắp hết phụ tùng hot) hoặc "CRITICAL" (nhiều mã phụ tùng bán chạy đã hết hàng),
+              "healthScore": điểm sẵn sàng vật tư & đáp ứng tuyến đường từ 0.0 đến 100.0,
               "highlights": [
                 {
-                  "title": "Tiêu đề điểm sáng vùng phủ/xử lý",
-                  "description": "Mô tả chi tiết điểm tích cực trong năng lực ứng cứu sự cố",
-                  "metric": "Số liệu đo lường cụ thể (ví dụ: '88.2%% xử lý tại chỗ', '100%% điểm nóng có gara trực')"
+                  "title": "Tiêu đề điểm sáng về đáp ứng dịch vụ / nguồn hàng",
+                  "description": "Mô tả cụ thể dựa trên dữ liệu thực tế",
+                  "metric": "Số liệu đo lường cụ thể (VD: '18 cái xuất dùng', '85%% xử lý tại chỗ')"
                 }
               ],
               "bottlenecks": [
                 {
-                  "title": "Tiêu đề điểm nóng quá tải/rủi ro",
-                  "description": "Mô tả vấn đề địa bàn, khung giờ dễ thiếu thợ hoặc loại sự cố cần phương tiện chuyên dụng",
-                  "metric": "Số liệu chứng minh (ví dụ: '18 ca lúc 17h-18h', '24.5%% ca đêm', 'Quận Ngũ Hành Sơn chiếm 45%%')"
+                  "title": "Tiêu đề nguy cơ thiếu hàng / tuyến đường áp lực cao",
+                  "description": "Chỉ rõ tuyến đường nào gây tiêu hao phụ tùng nào mạnh và gara nào đang cạn tồn kho",
+                  "metric": "Số liệu chứng minh cụ thể (VD: '3 gara hết hàng', '12 ca trên Đường Nguyễn Văn Linh')"
                 }
               ],
               "recommendations": [
                 {
-                  "id": "REC-INC-01",
-                  "title": "Tiêu đề hành động ngắn gọn",
-                  "priority": "URGENT" (🔴 khẩn cấp trong 24h) hoặc "OPTIMIZATION" (🟡 tối ưu bố trí đội thợ) hoặc "STRATEGIC" (🟢 chiến lược vùng phủ),
-                  "category": "HOTSPOT" hoặc "NIGHT_SHIFT" hoặc "VEHICLE_TYPE" hoặc "TOWING",
-                  "problemStatement": "Chỉ rõ vấn đề/rủi ro phát hiện từ bản đồ và dữ liệu sự cố",
-                  "proposedAction": "Hành động thực thi cụ thể cần làm",
-                  "expectedImpact": "Tác động định lượng kỳ vọng đạt được"
+                  "id": "REC-PART-01",
+                  "title": "Tiêu đề gợi ý nhập kho / tối ưu phụ tùng cụ thể",
+                  "priority": "URGENT" (khẩn cấp nhập ngay trong 24-48h) hoặc "OPTIMIZATION" (tăng định mức tồn kho) hoặc "STRATEGIC" (kế hoạch dự trữ dài hạn),
+                  "category": "RESTOCK_URGENT" hoặc "ROUTE_DEMAND" hoặc "SERVICE_MIX" hoặc "INVENTORY_PLANNING",
+                  "problemStatement": "Chỉ rõ phụ tùng/dịch vụ nào đang tăng mạnh trên tuyến đường nào nhưng kho gara đang mỏng hoặc cạn",
+                  "proposedAction": "Gợi ý cụ thể loại phụ tùng nên nhập nhiều hơn, số lượng/định mức nên duy trì cho các gara quanh khu vực nóng",
+                  "expectedImpact": "Tác động kỳ vọng: giảm tỷ lệ từ chối đơn do hết phụ tùng, rút ngắn thời gian sửa chữa tại chỗ"
                 }
               ]
             }
             Lưu ý:
-            - Phân tích đúng dựa trên số liệu thực tế được cung cấp.
-            - Các đề xuất phải sát thực tế nghiệp vụ cứu hộ xe máy, ô tô trên địa bàn đô thị.
-            - Trả về JSON thuần túy, không có markdown bọc ngoài hay chú thích thừa.
+            - Chỉ dựa trên số liệu thực tế được cung cấp, KHÔNG bịa tên tuyến đường hay tên phụ tùng không có trong dữ liệu.
+            - Đưa ra 2-3 highlights, 2-3 bottlenecks và 3-4 recommendations thực chiến, tập trung mạnh vào gợi ý nhập phụ tùng tránh hết hàng.
+            - Trả về JSON thuần túy, không có markdown bọc ngoài (không dùng ```json) hay lời giải thích thêm.
             """.formatted(range, dataJson);
 
         String aiText = callGeminiContent(activeKey, prompt);
-        log.info("Gemini AI phân tích Trục 3 (Sự cố & Bản đồ) thành công (length={})", aiText.length());
+        log.info("Gemini AI phân tích Trục 3 (Tuyến đường, Dịch vụ & Gợi ý nhập Phụ tùng) thành công (length={})", aiText.length());
 
         return objectMapper.readValue(aiText, AiAnalyticsInsightResponse.class);
     }
 
     /**
-     * Fallback Heuristic Rule-based Engine cho Trục Sự cố khi Gemini offline hoặc rate-limit.
+     * Xây dựng danh sách Gara gần các vị trí hay cứu hộ nhất (sắp xếp từ gần nhất đến ít gần nhất),
+     * CHỈ liệt kê các phụ tùng mà các đơn cứu hộ hay sử dụng nhất trong kỳ (KHÔNG hiện phụ tùng tồn=0 nhưng không ai dùng)
+     * để Admin gửi thông báo nhắc chủ Gara chuẩn bị đủ / dự trữ sẵn hàng cho cứu hộ.
      */
-    private AiAnalyticsInsightResponse buildFallbackIncidentInsights(IncidentAnalyticsResponse inc, String range) {
-        long total = inc.getTotalIncidents();
-        String peakHour = inc.getPeakHourLabel() != null ? inc.getPeakHourLabel() : "17:00 - 18:00";
-        long peakCount = inc.getPeakHourCount();
-        double nightRate = inc.getNightIncidentRate();
+    private List<AiAnalyticsInsightResponse.GarageRestockAlert> buildGarageRestockAlerts(
+            IncidentAnalyticsResponse inc,
+            String range,
+            String from,
+            String to
+    ) {
+        // 1. Chỉ lấy các phụ tùng THỰC SỰ được các đơn cứu hộ sử dụng nhiều nhất trong kỳ (totalQuantityUsed > 0)
+        List<IncidentAnalyticsResponse.PartUsageStat> topUsedParts = inc.getTopUsedParts() == null
+                ? List.of()
+                : inc.getTopUsedParts().stream()
+                        .filter(p -> p.getTotalQuantityUsed() > 0)
+                        .limit(6)
+                        .toList();
 
-        String topIssueName = "Thủng / Nổ lốp xe";
-        double topIssuePct = 40.0;
-        if (inc.getTopIssueTypes() != null && !inc.getTopIssueTypes().isEmpty()) {
-            topIssueName = inc.getTopIssueTypes().get(0).getIssueName();
-            topIssuePct = inc.getTopIssueTypes().get(0).getPercentage();
+        if (topUsedParts.isEmpty()) {
+            return List.of();
         }
 
-        String topHotspotName = "Đà Nẵng & Hội An";
-        if (inc.getTopHotspots() != null && !inc.getTopHotspots().isEmpty()) {
-            topHotspotName = inc.getTopHotspots().get(0).getAddress();
+        OffsetDateTime[] dateRange = resolveDateRangeForInsights(range, from, to);
+        OffsetDateTime fromDt = dateRange[0];
+        OffsetDateTime toDt = dateRange[1];
+
+        List<Garage> approvedGarages = garageRepository.findByStatusAndIsDeletedFalseWithOwner(GarageStatus.APPROVED);
+        if (approvedGarages.isEmpty()) {
+            return List.of();
         }
 
-        double healthScore = Math.min(100.0, Math.max(0.0, 85.0 - (nightRate * 0.4) - (peakCount > 10 ? 10.0 : 0.0)));
-        String healthStatus = healthScore >= 80 ? "EXCELLENT" : healthScore >= 65 ? "STABLE" : healthScore >= 45 ? "WARNING" : "CRITICAL";
+        // Lấy ảnh đại diện / ảnh mặt tiền Gara (ưu tiên GARAGE_PHOTO, fallback sang avatar chủ gara)
+        List<Long> garageIds = approvedGarages.stream().map(Garage::getId).toList();
+        Map<Long, String> garagePhotoMap = new HashMap<>();
+        for (Object[] row : garageDocumentRepository.findGaragePhotoUrlsByGarageIds(garageIds)) {
+            if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                Long gId = ((Number) row[0]).longValue();
+                String url = String.valueOf(row[1]).trim();
+                if (!url.isEmpty()) {
+                    garagePhotoMap.putIfAbsent(gId, url);
+                }
+            }
+        }
 
-        String summary = String.format(
-                "Trong kỳ (%s), ghi nhận %d sự cố cứu hộ. Loại hỏng hóc phổ biến nhất là '%s' (chiếm %.1f%%). " +
-                "Khung giờ cao điểm phát sinh sự cố là %s với %d ca ghi nhận; tỷ lệ sự cố ban đêm (22h - 6h) là %.1f%%. Điểm nóng tập trung nhiều nhất tại %s.",
-                range, total, topIssueName, topIssuePct, peakHour, peakCount, nightRate, topHotspotName
-        );
+        // Lấy trạng thái bật/tắt dịch vụ của từng Gara (garage_service_prices)
+        Map<Long, Map<Long, GarageServicePrice>> servicePriceByGarage = new HashMap<>();
+        Map<Long, Map<String, GarageServicePrice>> servicePriceByGarageAndName = new HashMap<>();
+        for (GarageServicePrice gsp : garageServicePriceRepository.findAllWithGarageAndService()) {
+            if (gsp.getGarage() == null || gsp.getService() == null) continue;
+            Long gId = gsp.getGarage().getId();
+            Long sId = gsp.getService().getId();
+            servicePriceByGarage.computeIfAbsent(gId, k -> new HashMap<>()).put(sId, gsp);
+            if (gsp.getService().getName() != null && !gsp.getService().getName().isBlank()) {
+                servicePriceByGarageAndName
+                        .computeIfAbsent(gId, k -> new HashMap<>())
+                        .putIfAbsent(gsp.getService().getName().trim().toLowerCase(Locale.ROOT), gsp);
+            }
+        }
 
-        List<AiAnalyticsInsightResponse.InsightItem> highlights = new ArrayList<>();
-        if (inc.getResolutionBreakdown() != null && inc.getResolutionBreakdown().getOnsitePercentage() >= 50.0) {
-            highlights.add(AiAnalyticsInsightResponse.InsightItem.builder()
-                    .title("Xử lý sự cố tại chỗ chiếm tỷ trọng áp đảo")
-                    .description("Đa phần sự cố được khắc phục nhanh tại hiện trường, giảm thiểu thời gian chờ kéo xe.")
-                    .metric(String.format("%.1f%% (%d ca)", inc.getResolutionBreakdown().getOnsitePercentage(), inc.getResolutionBreakdown().getOnsiteCount()))
+        // Lấy tồn kho hiện tại của từng Gara để đối chiếu (biết gara đó đang còn bao nhiêu của các món hot)
+        List<GarageInventoryItem> allInv = garageInventoryItemRepository.findAllActiveWithGarageAndService().stream()
+                .filter(gi -> gi.getGarage() != null
+                        && !Boolean.TRUE.equals(gi.getGarage().getIsDeleted())
+                        && gi.getGarage().getStatus() == GarageStatus.APPROVED
+                        && !Boolean.FALSE.equals(gi.getIsActive()))
+                .toList();
+
+        Map<Long, Map<String, GarageInventoryItem>> invByGarageAndKey = new HashMap<>();
+        for (GarageInventoryItem gi : allInv) {
+            Long gId = gi.getGarage().getId();
+            Long svcId = gi.getService() != null ? gi.getService().getId() : null;
+            Map<String, GarageInventoryItem> gMap = invByGarageAndKey.computeIfAbsent(gId, k -> new HashMap<>());
+            if (svcId != null) {
+                gMap.putIfAbsent("SVC:" + svcId, gi);
+            }
+            if (gi.getName() != null && !gi.getName().isBlank()) {
+                gMap.putIfAbsent("NAME:" + gi.getName().trim().toLowerCase(Locale.ROOT), gi);
+            }
+        }
+
+        // Tính lượng tiêu thụ riêng tại từng Gara cho các món hot
+        List<RescueRequestItem> approvedItems = rescueRequestItemRepository.findApprovedItemsInDateRange(fromDt, toDt);
+        Map<Long, Map<String, Long>> garageDemandByKey = new HashMap<>();
+        for (RescueRequestItem item : approvedItems) {
+            if (item == null || item.getRequest() == null || item.getRequest().getGarage() == null) continue;
+            com.sras.backend.entity.Service svc = item.getService();
+            String itemName = item.getNameSnapshot() != null ? item.getNameSnapshot().trim() : (svc != null ? svc.getName() : "");
+            boolean isPart = item.getInventoryItem() != null
+                    || (svc != null && svc.getItemType() == InventoryItemType.PART)
+                    || (inventoryService != null && inventoryService.isPhysicalPart(svc, itemName));
+            if (!isPart) continue;
+
+            long qty = item.getQuantity() != null && item.getQuantity() > 0 ? item.getQuantity() : 1L;
+            String key = partMatchKey(svc != null ? svc.getId() : null, svc != null ? svc.getName() : itemName);
+            Long gId = item.getRequest().getGarage().getId();
+            garageDemandByKey.computeIfAbsent(gId, k -> new HashMap<>()).merge(key, qty, Long::sum);
+        }
+
+        // 2. Lấy các vị trí / tuyến đường hay xảy ra cứu hộ nhất có tọa độ GPS thật (ưu tiên Top 3 tuyến nóng nhất)
+        List<IncidentAnalyticsResponse.RouteHotspotStat> hotspotRoutesWithCoords = inc.getTopRoutes() == null
+                ? List.of()
+                : inc.getTopRoutes().stream()
+                        .filter(r -> r.getCenterLat() != null && r.getCenterLng() != null)
+                        .limit(3)
+                        .toList();
+
+        IncidentAnalyticsResponse.RouteHotspotStat fallbackTopRoute =
+                (inc.getTopRoutes() != null && !inc.getTopRoutes().isEmpty()) ? inc.getTopRoutes().get(0) : null;
+
+        List<AiAnalyticsInsightResponse.GarageRestockAlert> alerts = new ArrayList<>();
+
+        for (Garage g : approvedGarages) {
+            // Tính khoảng cách từ Gara tới tuyến đường hay xảy ra cứu hộ gần nhất trong Top 3 tuyến nóng
+            Double minDistKm = null;
+            IncidentAnalyticsResponse.RouteHotspotStat nearestRoute = fallbackTopRoute;
+
+            if (g.getLat() != null && g.getLng() != null && !hotspotRoutesWithCoords.isEmpty()) {
+                for (IncidentAnalyticsResponse.RouteHotspotStat r : hotspotRoutesWithCoords) {
+                    double d = haversineKm(g.getLat(), g.getLng(), r.getCenterLat(), r.getCenterLng());
+                    if (minDistKm == null || d < minDistKm) {
+                        minDistKm = d;
+                        nearestRoute = r;
+                    }
+                }
+            }
+
+            Double roundedDist = minDistKm != null ? Math.round(minDistKm * 10.0) / 10.0 : null;
+            String nearestName = nearestRoute != null ? nearestRoute.getRouteName() : "Khu vực cứu hộ trọng điểm";
+            long nearestIncidents = nearestRoute != null ? nearestRoute.getIncidentCount() : inc.getTotalIncidents();
+
+            Map<String, GarageInventoryItem> gInvMap = invByGarageAndKey.getOrDefault(g.getId(), Map.of());
+            Map<Long, GarageServicePrice> gPriceMap = servicePriceByGarage.getOrDefault(g.getId(), Map.of());
+            Map<String, GarageServicePrice> gPriceByNameMap = servicePriceByGarageAndName.getOrDefault(g.getId(), Map.of());
+            Map<String, Long> gDemandMap = garageDemandByKey.getOrDefault(g.getId(), Map.of());
+
+            // 3. Đối chiếu từng phụ tùng cứu hộ hay dùng nhất với trạng thái Bật/Tắt & tồn kho hiện tại của Gara này
+            List<AiAnalyticsInsightResponse.RestockPartSuggestion> suggestions = new ArrayList<>();
+            long needPrepareCount = 0;
+            int enabledCount = 0;
+            int disabledCount = 0;
+
+            for (IncidentAnalyticsResponse.PartUsageStat hotPart : topUsedParts) {
+                String svcKey = hotPart.getServiceId() != null ? "SVC:" + hotPart.getServiceId() : null;
+                String nameLower = hotPart.getPartName() != null ? hotPart.getPartName().trim().toLowerCase(Locale.ROOT) : "";
+                String nameKey = "NAME:" + nameLower;
+
+                GarageInventoryItem gi = svcKey != null ? gInvMap.get(svcKey) : null;
+                if (gi == null) {
+                    gi = gInvMap.get(nameKey);
+                }
+
+                GarageServicePrice gp = hotPart.getServiceId() != null ? gPriceMap.get(hotPart.getServiceId()) : null;
+                if (gp == null && !nameLower.isEmpty()) {
+                    gp = gPriceByNameMap.get(nameLower);
+                }
+
+                // Kiểm tra chính xác Gara có đang BẬT dịch vụ/phụ tùng này hay không
+                boolean serviceEnabled = gp != null
+                        ? Boolean.TRUE.equals(gp.getIsActive())
+                        : (gi != null && Boolean.TRUE.equals(gi.getIsActive()));
+                if (serviceEnabled) {
+                    enabledCount++;
+                } else {
+                    disabledCount++;
+                }
+
+                boolean inInv = gi != null;
+                int onHand = gi != null && gi.getOnHandQty() != null ? gi.getOnHandQty() : 0;
+                int reserved = gi != null && gi.getReservedQty() != null ? gi.getReservedQty() : 0;
+                int avail = gi != null ? gi.getAvailableQty() : 0;
+                int minStock = gi != null && gi.getMinStockQty() != null && gi.getMinStockQty() > 0 ? gi.getMinStockQty() : 3;
+
+                String demandKey = partMatchKey(hotPart.getServiceId(), hotPart.getPartName());
+                long usedAtGarage = gDemandMap.getOrDefault(demandKey, 0L);
+
+                // Mục tiêu dự trữ tối thiểu theo nhu cầu cứu hộ thực tế trong kỳ
+                int targetReserve = Math.max(minStock + 2, (int) Math.ceil(hotPart.getTotalQuantityUsed() * 1.5));
+                int suggestedQty = avail < targetReserve
+                        ? Math.max(3, targetReserve - avail)
+                        : Math.max(2, (int) Math.ceil(hotPart.getTotalQuantityUsed() * 0.5));
+
+                String partUrgency;
+                String reason;
+                if (!serviceEnabled) {
+                    partUrgency = "CRITICAL";
+                    needPrepareCount++;
+                    reason = String.format("Dịch vụ/phụ tùng này hay xảy ra cứu hộ (%d %s / %d đơn) nhưng gara chưa bật",
+                            hotPart.getTotalQuantityUsed(), hotPart.getUnitLabel(), hotPart.getUsageOrdersCount());
+                } else if (avail <= minStock) {
+                    partUrgency = avail <= 0 ? "CRITICAL" : "HIGH";
+                    needPrepareCount++;
+                    reason = String.format("Hay được cứu hộ (%d %s / %d đơn), tồn kho gara còn %d %s — cần duy trì nguồn hàng",
+                            hotPart.getTotalQuantityUsed(), hotPart.getUnitLabel(), hotPart.getUsageOrdersCount(), avail, hotPart.getUnitLabel());
+                } else {
+                    partUrgency = "RESTOCK_ADVISED";
+                    reason = String.format("Hay được cứu hộ (%d %s / %d đơn) — vui lòng duy trì sẵn nguồn hàng tại kho",
+                            hotPart.getTotalQuantityUsed(), hotPart.getUnitLabel(), hotPart.getUsageOrdersCount());
+                }
+
+                suggestions.add(AiAnalyticsInsightResponse.RestockPartSuggestion.builder()
+                        .inventoryItemId(gi != null ? gi.getId() : (hotPart.getServiceId() != null ? -hotPart.getServiceId() : 0L))
+                        .serviceId(hotPart.getServiceId())
+                        .skuCode(gi != null ? gi.getSkuCode() : "")
+                        .partName(hotPart.getPartName())
+                        .unitLabel(hotPart.getUnitLabel() != null ? hotPart.getUnitLabel() : "Cái")
+                        .serviceEnabled(serviceEnabled)
+                        .inGarageInventory(inInv)
+                        .onHandQty(onHand)
+                        .reservedQty(reserved)
+                        .availableQty(avail)
+                        .minStockQty(minStock)
+                        .usedInPeriod(usedAtGarage)
+                        .platformDemandQty(hotPart.getTotalQuantityUsed())
+                        .platformOrdersCount(hotPart.getUsageOrdersCount())
+                        .estimatedDaysLeft(null)
+                        .suggestedImportQty(suggestedQty)
+                        .urgencyLevel(partUrgency)
+                        .reason(reason)
+                        .build());
+            }
+
+            String garageUrgency = needPrepareCount > 0 ? "HIGH" : "RESTOCK_ADVISED";
+            String distText = roundedDist != null ? String.format("cách %s khoảng %.1f km", nearestName, roundedDist) : ("gần tuyến " + nearestName);
+            String issueSummary = String.format("Đang bật %d/%d phụ tùng hay được cứu hộ nhất", enabledCount, suggestions.size());
+
+            // 4. Soạn sẵn thông báo tổng hợp (phân rõ nhóm cần thêm dịch vụ & nhóm cần duy trì nguồn hàng)
+            StringBuilder partLines = new StringBuilder();
+            for (var p : suggestions) {
+                if (!p.isServiceEnabled()) {
+                    partLines.append(String.format("\n• [Chưa bật] %s (hay xảy ra: %d %s / %d đơn) → Gợi ý bật & thêm dịch vụ để có thể cứu hộ.",
+                            p.getPartName(), p.getPlatformDemandQty(), p.getUnitLabel(), p.getPlatformOrdersCount()));
+                } else {
+                    partLines.append(String.format("\n• [Đang bật] %s (hay được sử dụng: %d %s / %d đơn, tồn hiện tại: %d %s) → Vui lòng duy trì nguồn hàng ổn định.",
+                            p.getPartName(), p.getPlatformDemandQty(), p.getUnitLabel(), p.getPlatformOrdersCount(), p.getAvailableQty(), p.getUnitLabel()));
+                }
+            }
+
+            String draftTitle = String.format("[Gợi ý dịch vụ & nguồn hàng cứu hộ] Gửi %s", g.getName());
+            String draftBody = String.format(
+                    "Kính gửi Chủ Gara %s,\n\nDựa trên dữ liệu cứu hộ thực tế gần đây, các dịch vụ/phụ tùng sau đang được khách hàng yêu cầu rất nhiều:%s\n\nQuý đối tác vui lòng xem xét bổ sung dịch vụ chưa bật và duy trì đủ nguồn hàng đối với các dịch vụ đang bật để kịp thời cứu hộ cho khách hàng!",
+                    g.getName(), partLines
+            );
+
+            String garageAvatarUrl = garagePhotoMap.get(g.getId());
+            if (!StringUtils.hasText(garageAvatarUrl) && g.getOwner() != null && StringUtils.hasText(g.getOwner().getAvatarUrl())) {
+                garageAvatarUrl = g.getOwner().getAvatarUrl();
+            }
+
+            alerts.add(AiAnalyticsInsightResponse.GarageRestockAlert.builder()
+                    .garageId(g.getId())
+                    .garageName(g.getName())
+                    .avatarUrl(garageAvatarUrl)
+                    .phone(g.getPhone())
+                    .address(g.getAddress())
+                    .distanceToHotspotKm(roundedDist)
+                    .nearestHotspotName(nearestName)
+                    .nearestHotspotIncidents(nearestIncidents)
+                    .urgencyLevel(garageUrgency)
+                    .issueSummary(issueSummary)
+                    .relatedRouteContext(nearestName + " (" + nearestIncidents + " ca)")
+                    .enabledHotPartsCount(enabledCount)
+                    .disabledHotPartsCount(disabledCount)
+                    .suggestedParts(suggestions)
+                    .aiDraftNotificationTitle(draftTitle)
+                    .aiDraftNotificationBody(draftBody)
+                    .notificationSent(false)
                     .build());
         }
 
-        if (inc.getVehicleBreakdown() != null) {
+        return alerts;
+    }
+
+    private double haversineKm(double lat1, double lng1, double lat2, double lng2) {
+        final double R = 6371.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLng = Math.toRadians(lng2 - lng1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
+    }
+
+    private String partMatchKey(Long serviceId, String name) {
+        if (serviceId != null) return "SVC:" + serviceId;
+        return "NAME:" + (name != null ? name.trim().toLowerCase(Locale.ROOT) : "");
+    }
+
+    private int urgencyRank(String urgency) {
+        if ("CRITICAL".equals(urgency)) return 3;
+        if ("HIGH".equals(urgency)) return 2;
+        return 1;
+    }
+
+    private String findRelatedRouteForGarage(
+            Garage g,
+            List<IncidentAnalyticsResponse.RouteHotspotStat> topRoutes,
+            String fallbackHeadline
+    ) {
+        if (topRoutes == null || topRoutes.isEmpty()) return fallbackHeadline;
+        String gAddr = g.getAddress() != null ? g.getAddress().toLowerCase(Locale.ROOT) : "";
+        for (var r : topRoutes) {
+            String area = r.getAreaName() != null ? r.getAreaName().toLowerCase(Locale.ROOT) : "";
+            String route = r.getRouteName() != null ? r.getRouteName().toLowerCase(Locale.ROOT) : "";
+            if (!gAddr.isEmpty() && ((!area.isEmpty() && gAddr.contains(area.split(",")[0].trim()))
+                    || (!route.isEmpty() && gAddr.contains(route.replace("đường ", "").trim())))) {
+                return r.getRouteName() + " (" + r.getIncidentCount() + " ca sự cố)";
+            }
+        }
+        return fallbackHeadline;
+    }
+
+    private OffsetDateTime[] resolveDateRangeForInsights(String range, String from, String to) {
+        ZoneId vn = ZoneId.of("Asia/Ho_Chi_Minh");
+        OffsetDateTime now = OffsetDateTime.now(vn);
+        OffsetDateTime toDt = now;
+        OffsetDateTime fromDt;
+        String r = range != null ? range.toUpperCase(Locale.ROOT) : "7_DAYS";
+        switch (r) {
+            case "TODAY" -> fromDt = LocalDate.now(vn).atStartOfDay(vn).toOffsetDateTime();
+            case "30_DAYS" -> fromDt = now.minusDays(29).toLocalDate().atStartOfDay(vn).toOffsetDateTime();
+            case "THIS_MONTH" -> fromDt = LocalDate.now(vn).withDayOfMonth(1).atStartOfDay(vn).toOffsetDateTime();
+            case "CUSTOM" -> {
+                try {
+                    LocalDate fDate = StringUtils.hasText(from) ? LocalDate.parse(from) : LocalDate.now(vn).minusDays(6);
+                    LocalDate tDate = StringUtils.hasText(to) ? LocalDate.parse(to) : LocalDate.now(vn);
+                    fromDt = fDate.atStartOfDay(vn).toOffsetDateTime();
+                    toDt = tDate.atTime(LocalTime.MAX).atZone(vn).toOffsetDateTime();
+                } catch (Exception e) {
+                    fromDt = now.minusDays(6).toLocalDate().atStartOfDay(vn).toOffsetDateTime();
+                }
+            }
+            default -> fromDt = now.minusDays(6).toLocalDate().atStartOfDay(vn).toOffsetDateTime();
+        }
+        return new OffsetDateTime[]{fromDt, toDt};
+    }
+
+    /**
+     * Fallback Heuristic Rule-based Engine cho Trục 3 khi Gemini offline hoặc rate-limit.
+     */
+    private AiAnalyticsInsightResponse buildFallbackIncidentInsights(
+            IncidentAnalyticsResponse inc,
+            List<AiAnalyticsInsightResponse.GarageRestockAlert> restockAlerts,
+            String range
+    ) {
+        long total = inc.getTotalIncidents();
+        IncidentAnalyticsResponse.RouteHotspotStat topRoute =
+                (inc.getTopRoutes() != null && !inc.getTopRoutes().isEmpty()) ? inc.getTopRoutes().get(0) : null;
+        IncidentAnalyticsResponse.PartUsageStat topPart =
+                (inc.getTopUsedParts() != null && !inc.getTopUsedParts().isEmpty()) ? inc.getTopUsedParts().get(0) : null;
+        IncidentAnalyticsResponse.ServiceUsageStat topService =
+                (inc.getTopUsedServices() != null && !inc.getTopUsedServices().isEmpty()) ? inc.getTopUsedServices().get(0) : null;
+        IncidentAnalyticsResponse.InventoryRiskSummary risk = inc.getInventoryRiskSummary();
+
+        int critGarages = (int) restockAlerts.stream().filter(a -> "CRITICAL".equals(a.getUrgencyLevel())).count();
+        int highGarages = (int) restockAlerts.stream().filter(a -> "HIGH".equals(a.getUrgencyLevel())).count();
+        int critSkus = risk != null ? risk.getCriticalSkuCount() : 0;
+        int lowSkus = risk != null ? risk.getLowStockSkuCount() : 0;
+
+        // Công thức tính Điểm Sẵn Sàng Nguồn Hàng & Vật Tư (0 - 100)
+        double penalty = (critSkus * 6.0) + (lowSkus * 2.5) + (critGarages * 4.0);
+        double healthScore = Math.max(20.0, Math.min(100.0, Math.round((100.0 - penalty) * 10.0) / 10.0));
+        String healthStatus = healthScore >= 85 ? "EXCELLENT" : healthScore >= 65 ? "STABLE" : healthScore >= 45 ? "WARNING" : "CRITICAL";
+
+        String topRouteText = topRoute != null
+                ? String.format("%s (%d ca, chiếm %.1f%%)", topRoute.getRouteName(), topRoute.getIncidentCount(), topRoute.getPercentage())
+                : "chưa ghi nhận tuyến đường nổi bật";
+        String topPartText = topPart != null
+                ? String.format("'%s' (%d %s)", topPart.getPartName(), topPart.getTotalQuantityUsed(), topPart.getUnitLabel())
+                : "chưa phát sinh xuất kho phụ tùng";
+        String topServiceText = topService != null
+                ? String.format("'%s' (%d lượt)", topService.getServiceName(), topService.getUsageCount())
+                : "chưa ghi nhận dịch vụ công thợ";
+
+        String summary = String.format(
+                "Trong kỳ (%s), toàn hệ thống ghi nhận %d sự cố tập trung nhiều nhất tại tuyến %s. " +
+                "Phụ tùng tiêu hao mạnh nhất là %s và dịch vụ phổ biến nhất là %s. " +
+                "Hiện phát hiện %d gara cần lưu ý nhập bổ sung phụ tùng (trong đó %d gara ở mức khẩn cấp) nhằm ngăn ngừa rủi ro hết hàng.",
+                range, total, topRouteText, topPartText, topServiceText, restockAlerts.size(), critGarages
+        );
+
+        List<AiAnalyticsInsightResponse.InsightItem> highlights = new ArrayList<>();
+        if (topService != null) {
             highlights.add(AiAnalyticsInsightResponse.InsightItem.builder()
-                    .title("Phân bổ cân bằng theo chủng loại xe")
-                    .description("Hệ thống phục vụ đồng thời cả phương tiện xe máy và ô tô theo đúng năng lực gara.")
-                    .metric(String.format("Xe máy: %.0f%% | Ô tô: %.0f%%", inc.getVehicleBreakdown().getMotorbikePercentage(), inc.getVehicleBreakdown().getCarPercentage()))
+                    .title("Dịch vụ chủ lực đáp ứng tốt nhu cầu hiện trường")
+                    .description("Dịch vụ '" + topService.getServiceName() + "' dẫn đầu nhu cầu sử dụng của khách hàng trong kỳ.")
+                    .metric(topService.getUsageCount() + " lượt (" + topService.getUsageSharePct() + "%)")
+                    .build());
+        }
+        if (topPart != null) {
+            highlights.add(AiAnalyticsInsightResponse.InsightItem.builder()
+                    .title("Vòng quay phụ tùng cứu hộ rõ nét")
+                    .description("Mặt hàng '" + topPart.getPartName() + "' có tốc độ tiêu thụ dẫn đầu, tạo cơ sở chính xác cho kế hoạch nhập kho.")
+                    .metric(topPart.getTotalQuantityUsed() + " " + topPart.getUnitLabel())
+                    .build());
+        }
+        if (highlights.isEmpty()) {
+            highlights.add(AiAnalyticsInsightResponse.InsightItem.builder()
+                    .title("Nguồn hàng tại các Gara đang ở trạng thái ổn định")
+                    .description("Hệ thống giám sát kho phụ tùng hoạt động đồng bộ theo từng đơn báo giá cứu hộ.")
+                    .metric(total + " ca ghi nhận")
                     .build());
         }
 
         List<AiAnalyticsInsightResponse.InsightItem> bottlenecks = new ArrayList<>();
-        if (peakCount >= 3) {
+        if (critSkus > 0 || lowSkus > 0) {
             bottlenecks.add(AiAnalyticsInsightResponse.InsightItem.builder()
-                    .title("Áp lực điều phối trong khung giờ cao điểm")
-                    .description("Nhu cầu cứu hộ dồn cục vào khung giờ tan tầm, dễ dẫn đến thiếu thợ trực tuyến.")
-                    .metric(peakCount + " ca lúc " + peakHour)
+                    .title("Nguy cơ thiếu hụt phụ tùng tại mạng lưới Gara")
+                    .description("Một số mặt hàng có tần suất thay thế cao đang chạm đáy tồn kho, có thể làm chậm tiến độ cứu hộ.")
+                    .metric(critSkus + " hết hàng · " + lowSkus + " sắp hết")
                     .build());
         }
-
-        if (nightRate > 15.0) {
+        if (topRoute != null) {
             bottlenecks.add(AiAnalyticsInsightResponse.InsightItem.builder()
-                    .title("Tỷ lệ sự cố ban đêm đáng lưu ý")
-                    .description("Sự cố xảy ra từ 22h - 6h sáng tiềm ẩn rủi ro khách chờ lâu do nhiều gara đóng cửa.")
-                    .metric(String.format("%.1f%% ca đêm", nightRate))
+                    .title("Áp lực sự cố dồn cục trên tuyến " + topRoute.getRouteName())
+                    .description("Sự cố chủ đạo là '" + topRoute.getTopIssueName() + "'" +
+                            (topRoute.getTopPartName() != null ? ", kéo theo tiêu hao mạnh mặt hàng '" + topRoute.getTopPartName() + "'." : "."))
+                    .metric(topRoute.getIncidentCount() + " ca (" + topRoute.getPercentage() + "%)")
                     .build());
         }
 
         List<AiAnalyticsInsightResponse.AiActionRecommendation> recs = new ArrayList<>();
+        if (topPart != null) {
+            recs.add(AiAnalyticsInsightResponse.AiActionRecommendation.builder()
+                    .id("REC-PART-01")
+                    .title("Ưu tiên nhập tăng cường mặt hàng: " + topPart.getPartName())
+                    .priority(critGarages > 0 ? "URGENT" : "OPTIMIZATION")
+                    .category("RESTOCK_URGENT")
+                    .problemStatement("'" + topPart.getPartName() + "' là phụ tùng tiêu hao nhiều nhất kỳ (" + topPart.getTotalQuantityUsed() + " " + topPart.getUnitLabel() + "), hiện có " + (topPart.getOutOfStockGarageCount() + topPart.getLowStockGarageCount()) + " gara đang hết hoặc sắp hết.")
+                    .proposedAction("Gửi thông báo đề xuất các gara nhập bổ sung tối thiểu gấp đôi định mức an toàn (đủ dùng 14 ngày tới) cho nhóm mặt hàng này.")
+                    .expectedImpact("Giảm tối đa tình trạng từ chối báo giá hoặc chờ mua phụ tùng ngoài khi khách gặp sự cố.")
+                    .build());
+        }
+        if (topRoute != null) {
+            recs.add(AiAnalyticsInsightResponse.AiActionRecommendation.builder()
+                    .id("REC-PART-02")
+                    .title("Bổ sung vật tư chuyên biệt cho các gara quanh " + topRoute.getRouteName())
+                    .priority("OPTIMIZATION")
+                    .category("ROUTE_DEMAND")
+                    .problemStatement("Tuyến " + topRoute.getRouteName() + " dẫn đầu về tần suất sự cố (" + topRoute.getIncidentCount() + " ca), tập trung lỗi '" + topRoute.getTopIssueName() + "'.")
+                    .proposedAction("Khuyến nghị các gara lân cận tuyến đường này trang bị sẵn bộ phụ tùng xử lý nhanh trên xe cứu hộ lưu động.")
+                    .expectedImpact("Tăng tỷ lệ sửa chữa dứt điểm ngay tại hiện trường lên trên 85%.")
+                    .build());
+        }
         recs.add(AiAnalyticsInsightResponse.AiActionRecommendation.builder()
-                .id("REC-INC-01")
-                .title("Điều động đội cứu hộ lưu động trực chiến tại điểm nóng")
-                .priority(peakCount >= 5 ? "URGENT" : "OPTIMIZATION")
-                .category("HOTSPOT")
-                .problemStatement("Các điểm nóng như " + topHotspotName + " có mật độ sự cố cao vào khung giờ tan tầm " + peakHour + ".")
-                .proposedAction("Khuyến khích 1-2 thợ xe máy ứng trực sẵn tại ngã tư trọng điểm từ 16h30 đến 19h30.")
-                .expectedImpact("Rút ngắn thời gian tiếp cận xuống dưới 10 phút và giải tỏa nhanh tình trạng ùn ứ.")
-                .build());
-
-        recs.add(AiAnalyticsInsightResponse.AiActionRecommendation.builder()
-                .id("REC-INC-02")
-                .title("Xây dựng danh sách Gara trực đêm chuyên trách (Night Shift)")
-                .priority("OPTIMIZATION")
-                .category("NIGHT_SHIFT")
-                .problemStatement("Khoảng " + String.format("%.1f%%", nightRate) + " sự cố phát sinh vào ca đêm (22h - 6h) khi số lượng gara online giảm sút.")
-                .proposedAction("Ký thỏa thuận trực đêm với 2-3 gara chủ lực, hỗ trợ thêm phụ cấp trực đêm trên mỗi cuốc.")
-                .expectedImpact("Đảm bảo tỷ lệ đáp ứng cuốc đêm đạt > 90% và hạn chế tình trạng khách bị hủy đơn.")
-                .build());
-
-        recs.add(AiAnalyticsInsightResponse.AiActionRecommendation.builder()
-                .id("REC-INC-03")
-                .title("Tăng cường xe cẩu kéo chuyên dụng trên tuyến vành đai")
+                .id("REC-PART-03")
+                .title("Thiết lập định mức tồn kho tối thiểu động theo chu kỳ 14 ngày")
                 .priority("STRATEGIC")
-                .category("TOWING")
-                .problemStatement("Sự cố ô tô trên các trục đường ngoại ô và vành đai thường đòi hỏi xe kéo sàn trượt chuyên dụng.")
-                .proposedAction("Mở rộng mạng lưới liên kết với các đội xe cứu hộ cẩu kéo ngoại thành và niêm yết giá kéo cố định.")
-                .expectedImpact("Mở rộng bán kính cứu trợ ô tô lên toàn tuyến và gia tăng doanh thu phí kéo xe.")
+                .category("INVENTORY_PLANNING")
+                .problemStatement("Hiện có " + (critGarages + highGarages) + " gara đang có mã phụ tùng dưới ngưỡng an toàn.")
+                .proposedAction("Định kỳ mỗi tuần rà soát bảng gợi ý nhập kho từ Trục 3 và gửi cảnh báo chủ động cho chủ gara trước khi tồn kho về 0.")
+                .expectedImpact("Duy trì Điểm Sẵn Sàng Vật Tư toàn sàn luôn trên mức 85/100.")
                 .build());
 
         return AiAnalyticsInsightResponse.builder()
                 .executiveSummary(summary)
                 .overallHealthStatus(healthStatus)
-                .healthScore(Math.round(healthScore * 10.0) / 10.0)
+                .healthScore(healthScore)
                 .highlights(highlights)
                 .bottlenecks(bottlenecks)
                 .recommendations(recs)
+                .garageRestockAlerts(restockAlerts)
                 .build();
     }
 
@@ -845,6 +1288,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             if (cached != null && (System.currentTimeMillis() - cached.timestamp()) < CACHE_TTL_MS) {
                 log.info("Lấy AI insights Trục 4 từ Cache (key={})", cacheKey);
                 AiAnalyticsInsightResponse res = cached.data();
+                sanitizeAiInsight(res);
                 res.setFromCache(true);
                 return res;
             }
@@ -867,6 +1311,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
         if (response == null) {
             response = buildFallbackPartnerInsights(partnerData, range);
         }
+        sanitizeAiInsight(response);
 
         response.setPillar("PARTNERS");
         response.setTimeRange(range != null ? range : "7_DAYS");
@@ -891,11 +1336,12 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             %s
 
             Nhiệm vụ của bạn:
-            1. Đánh giá chất lượng mạng lưới đối tác (số gara online, tỷ lệ hoàn thành cuốc networkFulfillmentRate, điểm đánh giá trung bình avgNetworkRating).
-            2. Phân tích bảng xếp hạng gara (Leaderboard), nhận diện gara dẫn đầu về doanh số/đơn và phát hiện các gara bị quá tải hoặc hiệu suất giảm sút.
-            3. Đánh giá đội ngũ Kỹ thuật viên (Top Technicians), mức độ hoàn thành và sự tận tụy trong phục vụ.
-            4. Phân tích danh sách cảnh báo rủi ro (riskWatchlist): gara có tỷ lệ hủy cao, đánh giá thấp, hoặc có khiếu nại chưa xử lý để đề xuất chế tài/hỗ trợ kịp thời.
-            5. Đưa ra 3-4 khuyến nghị hành động chiến lược (recommendations) mang tính thực thi cao cho Quản trị viên nền tảng.
+            1. Đánh giá chất lượng mạng lưới đối tác (số gara online, tỷ lệ hoàn thành cuốc toàn mạng, điểm đánh giá sao trung bình).
+            2. Phân tích bảng xếp hạng gara, nhận diện gara dẫn đầu về doanh số/đơn và phát hiện các gara bị quá tải hoặc hiệu suất giảm sút.
+            3. Đánh giá đội ngũ Kỹ thuật viên, mức độ hoàn thành và sự tận tụy trong phục vụ.
+            4. Phân tích danh sách cảnh báo rủi ro: gara có tỷ lệ hủy cao, đánh giá thấp, hoặc có khiếu nại chưa xử lý để đề xuất chế tài/hỗ trợ kịp thời.
+            5. Đưa ra 3-4 khuyến nghị hành động chiến lược mang tính thực thi cao cho Quản trị viên nền tảng.
+            - TUYỆT ĐỐI viết 100% tiếng Việt thuần túy; KHÔNG dùng các từ/tên trường tiếng Anh như "Network Fulfillment Rate", "Fulfillment Rate", "GMV", "Leaderboard", "SLA", "Watchlist" trong tiêu đề, mô tả hay chỉ số metric.
 
             BẮT BUỘC TRẢ VỀ DUY NHẤT MỘT ĐỐI TƯỢNG JSON theo đúng cấu trúc schema sau (không dùng markdown backticks ```json ... ```):
             {
@@ -1265,7 +1711,14 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             }
             if (item.data().getGarageFinancialAlerts() != null) {
                 for (AiAnalyticsInsightResponse.GarageFinancialAlert alert : item.data().getGarageFinancialAlerts()) {
-                    if (alert.getGarageId() == garageId) {
+                    if (alert.getGarageId().equals(garageId)) {
+                        alert.setNotificationSent(true);
+                    }
+                }
+            }
+            if (item.data().getGarageRestockAlerts() != null) {
+                for (AiAnalyticsInsightResponse.GarageRestockAlert alert : item.data().getGarageRestockAlerts()) {
+                    if (alert.getGarageId() != null && alert.getGarageId().equals(garageId)) {
                         alert.setNotificationSent(true);
                     }
                 }

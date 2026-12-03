@@ -126,8 +126,35 @@ export function formatRelativeTime(iso?: string): string {
 export function getWarningCategoryInfo(n: NotificationDto) {
   const text = `${n.title || ''} ${n.body || ''}`.toLowerCase();
 
-  // 1. CẢNH BÁO KHO PHỤ TÙNG & HẾT HÀNG / SẮP HẾT (GỢI Ý NHẬP HÀNG & QUẢN LÝ KHO)
+  // 1. CẢNH BÁO KHO PHỤ TÙNG & ĐỀ XUẤT NHẬP HÀNG / BẬT DỊCH VỤ PHỤ TÙNG
   if (isInventoryNotification(n)) {
+    const isAdminGarageSuggestion =
+      String(n.refType || '').toUpperCase() === 'GARAGE' ||
+      String(n.type || '').toUpperCase() === 'SYSTEM_WARNING';
+
+    if (isAdminGarageSuggestion) {
+      return {
+        category: 'INVENTORY',
+        badgeLabel: 'Đề xuất Phụ tùng & Dịch vụ',
+        badgeBg: '#fff7ed',
+        badgeColor: '#ea580c',
+        actionLabel: 'Quản lý kho & Phụ tùng',
+        actionRoute: {
+          pathname: '/garage-owner/inventory',
+          params: {
+            tab: 'STOCK',
+            from: 'warning_modal',
+          },
+        },
+        ActionIcon: Boxes,
+        steps: [
+          'Kiểm tra các phụ tùng cứu hộ đang có nhu cầu cao được Quản trị viên đề cập trong thông báo.',
+          'Bật cung cấp dịch vụ đối với các phụ tùng Gara chưa kích hoạt để tăng khả năng nhận đơn cứu hộ.',
+          'Chủ động kiểm tra tồn kho và nhập bổ sung kịp thời để duy trì nguồn hàng ổn định.',
+        ],
+      };
+    }
+
     const isOut = text.includes('đã hết') || text.includes('hết hàng') || text.includes('còn 0');
 
     // Trích xuất tên mặt hàng từ thông báo để truyền sang kho

@@ -118,11 +118,6 @@ export const PartnerRiskWatchlistCard = ({ watchlist, capabilities }: Props) => 
                     <div>
                       <div className="flex items-center gap-2">
                         <h5 className="font-extrabold text-gray-900 text-xs">{item.garageName}</h5>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                          item.severity === 'HIGH' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-                        }`}>
-                          {item.severity === 'HIGH' ? 'Nghiêm trọng' : 'Cảnh báo'}
-                        </span>
                       </div>
                       <p className="text-[11px] text-red-600 font-semibold mt-0.5">{item.reason}</p>
                       <div className="flex items-center gap-3 text-[10px] text-gray-400 mt-1">
@@ -231,11 +226,6 @@ export const PartnerRiskWatchlistCard = ({ watchlist, capabilities }: Props) => 
                 <span className="font-bold text-gray-900 block">{modalAlert.garageName}</span>
                 <span className="text-[11px] text-red-600 font-semibold">{modalAlert.reason}</span>
               </div>
-              <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                modalAlert.severity === 'HIGH' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-              }`}>
-                {modalAlert.severity === 'HIGH' ? 'Nghiêm trọng' : 'Cảnh báo'}
-              </span>
             </div>
 
             <div className="space-y-3">
