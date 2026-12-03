@@ -48,6 +48,7 @@ import {
   Camera,
   PersonStanding,
   Truck,
+  Wrench,
 } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { rescueApi, RescueRequestDto, RescueStatus } from '../../api/rescueApi';
@@ -77,7 +78,7 @@ const MUTE = '#94a3b8';
 const POLL_MS = 5000;
 // App khách đang mở thì tối đa 15s gửi một lần; lâu hơn nhiều vậy là khách đã thoát app hoặc mất mạng.
 const CUSTOMER_LOCATION_STALE_SEC = 45;
-const TRACKING_STATUSES = ['ACCEPTED', 'ASSIGNED', 'EN_ROUTE', 'ARRIVED', 'DIAGNOSED', 'REPAIRING_ONSITE', 'TOWING', 'TOW_TO_GARAGE'];
+const TRACKING_STATUSES = ['ACCEPTED', 'ASSIGNED', 'EN_ROUTE', 'ARRIVED', 'DIAGNOSED', 'REPAIRING_ONSITE', 'TOWING'];
 
 const VEHICLE_LABEL: Record<string, string> = { CAR: 'Ô tô', MOTORBIKE: 'Xe máy' };
 
@@ -238,6 +239,7 @@ export default function GarageStaffHomeScreen() {
   const [paymentWaitingModalVisible, setPaymentWaitingModalVisible] = useState(false);
   const [arrivedGarageModalVisible, setArrivedGarageModalVisible] = useState(false);
   const [cashConfirmModalVisible, setCashConfirmModalVisible] = useState(false);
+  const [handoverSuccessData, setHandoverSuccessData] = useState<{ jobId: number; repairItems: any[] } | null>(null);
 
   useEffect(() => {
     if (job?.status !== 'ARRIVED') return;
@@ -935,17 +937,17 @@ export default function GarageStaffHomeScreen() {
 
     const confirmArrivedGarage = async () => {
       if (!job?.id) return;
+      const handedOverJobId = job.id;
+      const fallbackItems = job.repairItems || [];
       try {
         setAdvancing(true);
         setArrivedGarageModalVisible(false);
-        const updated = await rescueApi.advance(job.id, 'TOW_TO_GARAGE');
-        setJob(updated);
-        router.push({
-          pathname: '/garage-staff/repair-progress',
-          params: {
-            id: String(job.id),
-            selectedServices: JSON.stringify(updated.repairItems || job.repairItems || []),
-          },
+        const updated = await rescueApi.advance(handedOverJobId, 'TOW_TO_GARAGE');
+        // Nhân viên và xe cứu hộ đã được giải phóng về FREE -> trả Home về trạng thái sẵn sàng nhận cuốc mới
+        setJob(null);
+        setHandoverSuccessData({
+          jobId: handedOverJobId,
+          repairItems: updated.repairItems || fallbackItems,
         });
       } catch (err: any) {
         const msg = err?.response?.data?.message || err?.message || 'Không thể cập nhật trạng thái';
@@ -2439,6 +2441,72 @@ export default function GarageStaffHomeScreen() {
           </Text>
         </View>
       </View>
+
+      {/* Modal thông báo đã bàn giao xe về xưởng thành công */}
+      <Modal
+        visible={!!handoverSuccessData}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setHandoverSuccessData(null)}
+      >
+        <View style={styles.confirmModalOverlay}>
+          <View style={styles.confirmModalBox}>
+            <View style={[styles.confirmModalIconCircle, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}>
+              <CheckCircle2 size={36} color={GREEN} strokeWidth={2.3} />
+            </View>
+
+            <Text style={styles.confirmModalTitle}>Đã bàn giao xe về xưởng</Text>
+
+            <Text style={styles.confirmModalDesc}>
+              Trạng thái làm việc của bạn và xe cứu hộ đã được giải phóng (Sẵn sàng) để nhận cuốc cứu hộ mới. Bạn có thể theo dõi đơn này bất cứ lúc nào ở tab "Tại xưởng" trong mục Nhiệm vụ.
+            </Text>
+
+            <View style={{ width: '100%', gap: 10 }}>
+              <TouchableOpacity
+                style={styles.confirmModalConfirmBtn}
+                onPress={() => setHandoverSuccessData(null)}
+                activeOpacity={0.88}
+              >
+                <Text style={styles.confirmModalConfirmText}>Sẵn sàng nhận đơn mới</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={{
+                  width: '100%',
+                  height: 44,
+                  borderRadius: 14,
+                  backgroundColor: '#FFF7ED',
+                  borderWidth: 1,
+                  borderColor: '#FED7AA',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+                onPress={() => {
+                  const target = handoverSuccessData;
+                  setHandoverSuccessData(null);
+                  if (!target) return;
+                  router.push({
+                    pathname: '/garage-staff/repair-progress',
+                    params: {
+                      id: String(target.jobId),
+                      from: 'workshop',
+                      selectedServices: JSON.stringify(target.repairItems || []),
+                    },
+                  } as any);
+                }}
+                activeOpacity={0.85}
+              >
+                <Wrench size={15} color={BRAND} strokeWidth={2.3} />
+                <Text style={{ fontSize: 13.5, fontWeight: '800', color: BRAND }}>
+                  Cập nhật tiến độ xưởng
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

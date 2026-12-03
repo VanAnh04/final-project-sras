@@ -50,7 +50,7 @@ const STATUS_LABEL: Record<string, string> = {
   ARRIVED: 'Nhân viên đã đến nơi',
   DIAGNOSED: 'Đã kiểm tra · chờ duyệt báo giá',
   REPAIRING_ONSITE: 'Đang sửa chữa tại chỗ',
-  TOW_TO_GARAGE: 'Đang kéo xe về xưởng',
+  TOW_TO_GARAGE: 'Đã về xưởng · Đang sửa chữa',
   TOWING: 'Đang kéo xe về xưởng',
   AWAITING_PAYMENT: 'Chờ thanh toán',
   COMPLETED: 'Chờ thanh toán',
@@ -893,7 +893,7 @@ export default function GarageOrdersScreen() {
                           {historyBadge.label}
                         </Text>
                       </View>
-                      {req.paymentMethod && (
+                      {(req.status === 'PAID' || req.status === 'RATED') && req.paymentMethod && (
                         <View style={styles.payMethodBadge}>
                           <CreditCard size={10} color="#64748b" />
                           <Text style={styles.payMethodText}>

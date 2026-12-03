@@ -36,6 +36,7 @@ import {
   ZoomIn,
   ShieldCheck,
   Star,
+  QrCode,
 } from 'lucide-react-native';
 import { rescueApi, RescueRequestDto, RescueStatus } from '../../api/rescueApi';
 import { goongApi } from '../../api/goongApi';
@@ -43,6 +44,8 @@ import { GOONG_MAPTILES_KEY } from '../../config/goong';
 import axiosClient, { resolveFileUrl } from '../../api/axiosClient';
 import { canFreeCall } from '../../utils/call';
 import { callManager } from '../../realtime/callManager';
+import PayOSQrModal from '../../components/PayOSQrModal';
+import ConfirmCashModal from '../../components/ConfirmCashModal';
 
 const POLL_MS = 4000;
 const STEPS = ['Đã nhận', 'Đã phân công', 'Đang tới', 'Đã đến'];
@@ -153,6 +156,7 @@ const STATUS_TEXT: Record<string, string> = {
   DIAGNOSED: 'Đã kiểm tra · chờ duyệt báo giá',
   REPAIRING_ONSITE: 'Đang sửa chữa tại chỗ',
   TOWING: 'Đang kéo xe về xưởng',
+  TOW_TO_GARAGE: 'Đã về xưởng · Đang sửa chữa',
   AWAITING_PAYMENT: 'Chờ thanh toán',
   COMPLETED: 'Đã hoàn thành',
   PAID: 'Đã thanh toán',
@@ -170,6 +174,8 @@ export default function GarageOrderDetailScreen() {
   const [data, setData] = useState<RescueRequestDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewPhoto, setViewPhoto] = useState<string | null>(null);
+  const [qrModalVisible, setQrModalVisible] = useState(false);
+  const [cashModalVisible, setCashModalVisible] = useState(false);
   const [routeInfo, setRouteInfo] = useState<{ distanceKm: number; durationMin: number } | null>(null);
   const [ratingData, setRatingData] = useState<any>(null);
   const routeCoordsRef = useRef<[number, number][] | null>(null);
@@ -943,13 +949,28 @@ export default function GarageOrderDetailScreen() {
                 </View>
               )}
 
-              <View style={styles.payMethodRow}>
-                <CreditCard size={13} color="#64748b" strokeWidth={2.2} />
-                <Text style={styles.payMethodLabel}>Phương thức:</Text>
-                <Text style={styles.payMethodVal}>
-                  {data?.paymentMethod === 'BANK_TRANSFER' ? 'Chuyển khoản ngân hàng' : 'Tiền mặt'}
-                </Text>
-              </View>
+              {(() => {
+                const isOrderPaid = data?.status === 'PAID' || data?.status === 'RATED';
+                const isBank = isOrderPaid && data?.paymentMethod === 'BANK_TRANSFER';
+                const isTow = data?.quoteType === 'TOW' || data?.isTowing === true || (data?.towingFee ?? 0) > 0;
+                const methodLabel = !isOrderPaid
+                  ? 'Chưa thanh toán'
+                  : isBank
+                  ? 'Chuyển khoản VietQR'
+                  : isTow
+                  ? 'Tiền mặt tại gara'
+                  : 'Tiền mặt tại hiện trường';
+                const methodColor = !isOrderPaid ? '#64748b' : isBank ? '#2563eb' : '#16a34a';
+                return (
+                  <View style={styles.payMethodRow}>
+                    <CreditCard size={13} color={methodColor} strokeWidth={2.2} />
+                    <Text style={styles.payMethodLabel}>Phương thức:</Text>
+                    <Text style={[styles.payMethodVal, { color: methodColor }]}>
+                      {methodLabel}
+                    </Text>
+                  </View>
+                );
+              })()}
             </View>
           </View>
 
@@ -993,6 +1014,94 @@ export default function GarageOrderDetailScreen() {
             </View>
           )}
 
+          {/* Thao tác quản lý sửa chữa & thu tiền tại xưởng (Chủ gara tiếp quản sau khi giải phóng thợ/xe) */}
+          {data && data.status === 'TOW_TO_GARAGE' && (
+            <View style={[styles.card, { borderColor: '#fed7aa', backgroundColor: '#fff7ed' }]}>
+              <Text style={[styles.cardSectionTitle, { color: '#9a3412' }]}>
+                Quản lý sửa chữa tại xưởng
+              </Text>
+              <Text style={{ fontSize: 12.5, color: '#7c2d12', lineHeight: 18 }}>
+                Xe đã được bàn giao về gara và nhân viên/xe cứu hộ đã được giải phóng để nhận đơn mới. Chủ gara có thể tiếp tục cập nhật tiến độ, thêm phụ tùng phát sinh, hẹn ngày giao xe và chốt hoàn thành tại đây.
+              </Text>
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  backgroundColor: '#ea580c',
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                  marginTop: 2,
+                }}
+                activeOpacity={0.85}
+                onPress={() => {
+                  router.push({
+                    pathname: '/garage-owner/repair-progress',
+                    params: {
+                      id: String(data.id),
+                      fromOwner: '1',
+                      selectedServices: JSON.stringify(data.repairItems || []),
+                    },
+                  } as any);
+                }}
+              >
+                <Wrench size={15} color="#ffffff" strokeWidth={2.4} />
+                <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>
+                  Mở tiến độ sửa chữa tại xưởng
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {data && (data.status === 'COMPLETED' || data.status === 'AWAITING_PAYMENT') && (
+            <View style={[styles.card, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}>
+              <Text style={[styles.cardSectionTitle, { color: '#166534' }]}>
+                Thanh toán tại quầy Gara
+              </Text>
+              <Text style={{ fontSize: 12.5, color: '#14532d', lineHeight: 18 }}>
+                Đưa mã QR VietQR (PayOS) cho khách quét chuyển khoản tự động hoặc xác nhận đã thu đủ tiền mặt khi bàn giao xe.
+              </Text>
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  backgroundColor: '#2563eb',
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                  marginTop: 2,
+                }}
+                activeOpacity={0.85}
+                onPress={() => setQrModalVisible(true)}
+              >
+                <QrCode size={15} color="#ffffff" strokeWidth={2.4} />
+                <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>
+                  Hiện mã QR cho khách thanh toán
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  backgroundColor: '#16a34a',
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                }}
+                activeOpacity={0.85}
+                onPress={() => setCashModalVisible(true)}
+              >
+                <CheckCircle2 size={15} color="#ffffff" strokeWidth={2.4} />
+                <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>
+                  Xác nhận đã thu tiền mặt
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
           <View style={{ height: 20 }} />
         </ScrollView>
       )}
@@ -1011,6 +1120,24 @@ export default function GarageOrderDetailScreen() {
           {!!viewPhoto && <Image source={{ uri: viewPhoto }} style={styles.lightboxImg} resizeMode="contain" />}
         </TouchableOpacity>
       </Modal>
+
+      <PayOSQrModal
+        visible={qrModalVisible}
+        requestId={data?.id ?? null}
+        orderCodeLabel={data?.code}
+        fallbackAmount={data?.totalAmount ?? ((data?.rescueFee || 0) + (data?.towingFee || 0) + (data?.serviceFee || 0))}
+        onClose={() => setQrModalVisible(false)}
+        onPaid={(updated) => setData(updated)}
+      />
+
+      <ConfirmCashModal
+        visible={cashModalVisible}
+        requestId={data?.id ?? null}
+        orderCode={data?.code}
+        amount={data?.totalAmount ?? ((data?.rescueFee || 0) + (data?.towingFee || 0) + (data?.serviceFee || 0))}
+        onClose={() => setCashModalVisible(false)}
+        onConfirmed={(updated) => setData(updated)}
+      />
     </View>
   );
 }

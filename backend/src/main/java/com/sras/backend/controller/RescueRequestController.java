@@ -111,11 +111,18 @@ public class RescueRequestController {
         return ResponseEntity.ok(ApiResponse.success(rescueRequestService.listGarageHistory(user)));
     }
 
-    /** Đơn đang gán cho nhân viên đăng nhập (null nếu không có). */
+    /** Đơn cứu hộ hiện trường đang gán cho nhân viên đăng nhập (null nếu không có). */
     @GetMapping("/staff/active")
     public ResponseEntity<ApiResponse<RescueRequestResponse>> staffActive(Authentication authentication) {
         User user = getCurrentUser(authentication);
         return ResponseEntity.ok(ApiResponse.success(rescueRequestService.getStaffActive(user)));
+    }
+
+    /** Danh sách đơn đã kéo về xưởng đang sửa chữa / chờ thanh toán tại xưởng của nhân viên. */
+    @GetMapping("/staff/workshop")
+    public ResponseEntity<ApiResponse<List<RescueRequestResponse>>> staffWorkshop(Authentication authentication) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success(rescueRequestService.listStaffWorkshop(user)));
     }
 
     /** Lịch sử đơn đã hoàn thành của nhân viên đăng nhập. */

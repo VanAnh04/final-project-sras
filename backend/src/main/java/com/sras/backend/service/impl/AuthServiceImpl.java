@@ -1213,17 +1213,13 @@ public class AuthServiceImpl implements AuthService {
             });
         }
 
-        // 3. Nếu là thợ cứu hộ: kiểm tra đơn đang thực hiện / chờ thanh toán rồi mới ngừng hoạt động thợ
+        // 3. Nếu là thợ cứu hộ: kiểm tra đơn cứu hộ hiện trường đang thực hiện rồi mới ngừng hoạt động thợ
+        // (đơn đã bàn giao về xưởng TOW_TO_GARAGE do Gara tiếp tục chịu trách nhiệm)
         if (user.getRole() == UserRole.GARAGE_STAFF) {
             List<GarageStaff> staffs = garageStaffRepository.findByUserAndIsDeletedFalseOrderByIdDesc(user);
             if (!staffs.isEmpty()) {
-                List<RescueStatus> ongoingStaffStatuses = List.of(
-                        RescueStatus.ASSIGNED, RescueStatus.EN_ROUTE, RescueStatus.ARRIVED,
-                        RescueStatus.DIAGNOSED, RescueStatus.REPAIRING_ONSITE, RescueStatus.TOWING,
-                        RescueStatus.TOW_TO_GARAGE, RescueStatus.COMPLETED, RescueStatus.AWAITING_PAYMENT);
                 boolean hasBusyStaff = staffs.stream().anyMatch(s -> s.getStatus() == WorkStatus.BUSY);
-                boolean hasOngoingStaffJobs = rescueRequestRepository.existsByStaffInAndIsDeletedFalseAndStatusIn(
-                        staffs, ongoingStaffStatuses);
+                boolean hasOngoingStaffJobs = rescueRequestRepository.existsFieldBusyOrderForStaffs(staffs);
                 if (hasBusyStaff || hasOngoingStaffJobs) {
                     throw new BadRequestException("Bạn đang có đơn cứu hộ chưa hoàn tất hoặc chờ thanh toán. Không thể xóa tài khoản lúc này.");
                 }

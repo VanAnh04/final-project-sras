@@ -8,6 +8,7 @@ import com.sras.backend.entity.WalletTransaction;
 import com.sras.backend.entity.enums.PaymentMethod;
 import com.sras.backend.entity.enums.PaymentStatus;
 import com.sras.backend.entity.enums.PaymentType;
+import com.sras.backend.entity.enums.RequestPaymentMethod;
 import com.sras.backend.entity.enums.RescueStatus;
 import com.sras.backend.entity.enums.WalletTxnType;
 import com.sras.backend.entity.enums.WalletType;
@@ -178,6 +179,35 @@ class PayOSWebhookSecurityTest {
 
         service.processWebhook(webhook(KEY));
         assertTrue(ledger.isEmpty());
+    }
+
+    @Test
+    void webhookIgnoredWhenOrderAlreadyPaidByCash() {
+        request.setStatus(RescueStatus.PAID);
+        request.setPaymentMethod(RequestPaymentMethod.CASH);
+        request.setCashConfirmedByCustomer(true);
+        payOS.expect(requestTo(STATUS_URL)).andRespond(status("PAID", 150_000, 150_000));
+
+        service.processWebhook(webhook(KEY));
+
+        assertEquals(PaymentStatus.CANCELLED, payment.getStatus());
+        assertEquals(RequestPaymentMethod.CASH, request.getPaymentMethod());
+        assertTrue(ledger.isEmpty());
+    }
+
+    @Test
+    void webhookResetsCashChoiceFlagWhenSwitchingToQr() {
+        request.setStatus(RescueStatus.COMPLETED);
+        request.setPaymentMethod(RequestPaymentMethod.CASH);
+        request.setCashConfirmedByCustomer(true);
+        payOS.expect(requestTo(STATUS_URL)).andRespond(status("PAID", 150_000, 150_000));
+
+        service.processWebhook(webhook(KEY));
+
+        assertEquals(PaymentStatus.SUCCESS, payment.getStatus());
+        assertEquals(RescueStatus.PAID, request.getStatus());
+        assertEquals(RequestPaymentMethod.BANK_TRANSFER, request.getPaymentMethod());
+        assertEquals(Boolean.FALSE, request.getCashConfirmedByCustomer());
     }
 
     // ───────────────────────────── helpers ─────────────────────────────

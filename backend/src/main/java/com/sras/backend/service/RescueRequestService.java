@@ -33,8 +33,11 @@ public interface RescueRequestService {
     /** Lịch sử các đơn đã xử lý (COMPLETED / PAID / RATED / CANCELLED / DECLINED) của gara. */
     List<RescueRequestResponse> listGarageHistory(User garageOwner);
 
-    /** Đơn đang được gán cho nhân viên đăng nhập (ASSIGNED / EN_ROUTE / ARRIVED); null nếu không có. */
+    /** Đơn cứu hộ hiện trường đang được gán cho nhân viên đăng nhập; null nếu không có. */
     RescueRequestResponse getStaffActive(User staff);
+
+    /** Các đơn đã kéo về xưởng đang sửa chữa / chờ thanh toán tại xưởng (không khoá trạng thái làm việc). */
+    List<RescueRequestResponse> listStaffWorkshop(User staff);
 
     /** Lịch sử các đơn đã hoàn thành (PAID / COMPLETED) của nhân viên đăng nhập. */
     List<RescueRequestResponse> listStaffHistory(User staff);
