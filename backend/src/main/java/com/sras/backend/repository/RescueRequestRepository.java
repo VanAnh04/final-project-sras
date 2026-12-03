@@ -86,6 +86,125 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
 
     boolean existsByRescueVehicleAndIsDeletedFalseAndStatusIn(RescueVehicle rescueVehicle, Collection<RescueStatus> statuses);
 
+    /**
+     * Kiểm tra nhân viên có đang bận cuốc cứu hộ ngoài hiện trường nào khác hay không
+     * (loại trừ đơn đã bàn giao về xưởng TOW_TO_GARAGE và đơn kéo về đang chờ thanh toán tại xưởng).
+     */
+    @Query("""
+            SELECT (COUNT(r) > 0) FROM RescueRequest r
+            WHERE r.staff = :staff
+              AND r.isDeleted = false
+              AND (:excludeRequestId IS NULL OR r.id <> :excludeRequestId)
+              AND (
+                   r.status IN (
+                       com.sras.backend.entity.enums.RescueStatus.ASSIGNED,
+                       com.sras.backend.entity.enums.RescueStatus.EN_ROUTE,
+                       com.sras.backend.entity.enums.RescueStatus.ARRIVED,
+                       com.sras.backend.entity.enums.RescueStatus.DIAGNOSED,
+                       com.sras.backend.entity.enums.RescueStatus.REPAIRING_ONSITE,
+                       com.sras.backend.entity.enums.RescueStatus.TOWING
+                   )
+                   OR (
+                       r.status IN (
+                           com.sras.backend.entity.enums.RescueStatus.COMPLETED,
+                           com.sras.backend.entity.enums.RescueStatus.AWAITING_PAYMENT
+                       )
+                       AND UPPER(COALESCE(r.quoteType, '')) <> 'TOW'
+                       AND (r.towingFee IS NULL OR r.towingFee <= 0)
+                   )
+              )
+            """)
+    boolean existsFieldBusyOrderForStaff(
+            @Param("staff") GarageStaff staff,
+            @Param("excludeRequestId") Long excludeRequestId);
+
+    /**
+     * Kiểm tra danh sách bản ghi nhân viên (của cùng 1 user) có đơn cứu hộ hiện trường nào đang chạy không.
+     */
+    @Query("""
+            SELECT (COUNT(r) > 0) FROM RescueRequest r
+            WHERE r.staff IN :staffs
+              AND r.isDeleted = false
+              AND (
+                   r.status IN (
+                       com.sras.backend.entity.enums.RescueStatus.ASSIGNED,
+                       com.sras.backend.entity.enums.RescueStatus.EN_ROUTE,
+                       com.sras.backend.entity.enums.RescueStatus.ARRIVED,
+                       com.sras.backend.entity.enums.RescueStatus.DIAGNOSED,
+                       com.sras.backend.entity.enums.RescueStatus.REPAIRING_ONSITE,
+                       com.sras.backend.entity.enums.RescueStatus.TOWING
+                   )
+                   OR (
+                       r.status IN (
+                           com.sras.backend.entity.enums.RescueStatus.COMPLETED,
+                           com.sras.backend.entity.enums.RescueStatus.AWAITING_PAYMENT
+                       )
+                       AND UPPER(COALESCE(r.quoteType, '')) <> 'TOW'
+                       AND (r.towingFee IS NULL OR r.towingFee <= 0)
+                   )
+              )
+            """)
+    boolean existsFieldBusyOrderForStaffs(@Param("staffs") Collection<GarageStaff> staffs);
+
+    /**
+     * Kiểm tra xe cứu hộ có đang bận cuốc cứu hộ ngoài hiện trường nào khác hay không.
+     */
+    @Query("""
+            SELECT (COUNT(r) > 0) FROM RescueRequest r
+            WHERE r.rescueVehicle = :vehicle
+              AND r.isDeleted = false
+              AND (:excludeRequestId IS NULL OR r.id <> :excludeRequestId)
+              AND (
+                   r.status IN (
+                       com.sras.backend.entity.enums.RescueStatus.ASSIGNED,
+                       com.sras.backend.entity.enums.RescueStatus.EN_ROUTE,
+                       com.sras.backend.entity.enums.RescueStatus.ARRIVED,
+                       com.sras.backend.entity.enums.RescueStatus.DIAGNOSED,
+                       com.sras.backend.entity.enums.RescueStatus.REPAIRING_ONSITE,
+                       com.sras.backend.entity.enums.RescueStatus.TOWING
+                   )
+                   OR (
+                       r.status IN (
+                           com.sras.backend.entity.enums.RescueStatus.COMPLETED,
+                           com.sras.backend.entity.enums.RescueStatus.AWAITING_PAYMENT
+                       )
+                       AND UPPER(COALESCE(r.quoteType, '')) <> 'TOW'
+                       AND (r.towingFee IS NULL OR r.towingFee <= 0)
+                   )
+              )
+            """)
+    boolean existsFieldBusyOrderForVehicle(
+            @Param("vehicle") RescueVehicle vehicle,
+            @Param("excludeRequestId") Long excludeRequestId);
+
+    /**
+     * Danh sách các đơn đã kéo về xưởng đang sửa hoặc chờ khách thanh toán tại xưởng (không khoá Home của thợ).
+     */
+    @Query("""
+            SELECT DISTINCT r FROM RescueRequest r
+            LEFT JOIN FETCH r.customer
+            LEFT JOIN FETCH r.customerVehicle
+            LEFT JOIN FETCH r.garage g
+            LEFT JOIN FETCH g.owner
+            LEFT JOIN FETCH r.staff s
+            LEFT JOIN FETCH s.user
+            LEFT JOIN FETCH r.rescueVehicle
+            WHERE r.staff IN :staffs
+              AND r.isDeleted = false
+              AND (
+                   r.status = com.sras.backend.entity.enums.RescueStatus.TOW_TO_GARAGE
+                   OR (
+                       r.status IN (
+                           com.sras.backend.entity.enums.RescueStatus.COMPLETED,
+                           com.sras.backend.entity.enums.RescueStatus.AWAITING_PAYMENT
+                       )
+                       AND (UPPER(COALESCE(r.quoteType, '')) = 'TOW' OR (r.towingFee IS NOT NULL AND r.towingFee > 0))
+                   )
+              )
+            ORDER BY r.createdAt DESC
+            """)
+    List<RescueRequest> findStaffWorkshopOrdersEager(@Param("staffs") Collection<GarageStaff> staffs);
+
     boolean existsByCode(String code);
 
     @Query("""
@@ -550,8 +669,11 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
             @Param("from") OffsetDateTime from,
             @Param("to") OffsetDateTime to);
 
+    /**
+     * Lấy danh sách tọa độ các điểm sự cố hiển thị bản đồ trực quan trên Trục 3.
+     */
     @Query(value = """
-            SELECT 
+            SELECT
                 r.id,
                 r.code,
                 r.pickup_lat,
@@ -564,7 +686,7 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
                 TO_CHAR(r.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI DD/MM/YYYY'),
                 r.rescuer_lat,
                 r.rescuer_lng,
-                CASE WHEN r.rescuer_location_at IS NOT NULL 
+                CASE WHEN r.rescuer_location_at IS NOT NULL
                      THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (NOW() - r.rescuer_location_at)) AS BIGINT))
                      ELSE NULL END AS rescuer_age_sec,
                 r.garage_id,
@@ -581,13 +703,34 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
             LEFT JOIN users u ON gs.user_id = u.id
             LEFT JOIN rescue_vehicles rv ON r.rescue_vehicle_id = rv.id
             WHERE r.is_deleted = false
-              AND r.pickup_lat IS NOT NULL 
+              AND r.pickup_lat IS NOT NULL
               AND r.pickup_lng IS NOT NULL
               AND r.created_at >= :from AND r.created_at <= :to
             ORDER BY r.created_at DESC
             LIMIT 150
             """, nativeQuery = true)
     List<Object[]> getIncidentMapPoints(
+            @Param("from") OffsetDateTime from,
+            @Param("to") OffsetDateTime to);
+
+    /**
+     * Lấy danh sách sự cố trong kỳ để chuẩn hóa tên tuyến đường và phân tích mật độ tuyến đường nóng.
+     */
+    @Query(value = """
+            SELECT 
+                r.id,
+                COALESCE(NULLIF(TRIM(r.pickup_address), ''), 'Khu vực chưa xác định') AS pickup_address,
+                COALESCE(r.vehicle_type, 'MOTORBIKE') AS vehicle_type,
+                COALESCE(r.issue_type, 'OTHER') AS issue_type,
+                r.garage_id,
+                r.pickup_lat,
+                r.pickup_lng
+            FROM rescue_requests r
+            WHERE r.is_deleted = false
+              AND r.created_at >= :from AND r.created_at <= :to
+            ORDER BY r.created_at DESC
+            """, nativeQuery = true)
+    List<Object[]> findIncidentRoutesRaw(
             @Param("from") OffsetDateTime from,
             @Param("to") OffsetDateTime to);
 

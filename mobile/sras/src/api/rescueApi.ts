@@ -282,12 +282,19 @@ export const rescueApi = {
     return (res?.data ?? res) as RescueRequestDto;
   },
 
-  // Nhân viên: đơn đang được gán cho mình (null nếu không có).
+  // Nhân viên: đơn cứu hộ hiện trường đang được gán cho mình (null nếu không có).
   staffActive: async (): Promise<RescueRequestDto | null> => {
     const res: any = await axiosClient.get('/rescue-requests/staff/active');
     if (!res) return null;
     const payload = res.data !== undefined ? res.data : res;
     return payload && payload.id ? (payload as RescueRequestDto) : null;
+  },
+
+  // Nhân viên: danh sách các đơn đã kéo về xưởng đang sửa / chờ thanh toán tại xưởng.
+  staffWorkshop: async (): Promise<RescueRequestDto[]> => {
+    const res: any = await axiosClient.get('/rescue-requests/staff/workshop');
+    const data = res?.data ?? res;
+    return Array.isArray(data) ? (data as RescueRequestDto[]) : [];
   },
 
   // Đẩy trạng thái tuần tự: EN_ROUTE / ARRIVED / COMPLETED.

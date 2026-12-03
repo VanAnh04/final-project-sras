@@ -215,6 +215,7 @@ public class PayOSServiceImpl implements PayOSService {
                 req.setDepositPaymentLink(checkoutUrl);
             } else {
                 req.setPaymentMethod(RequestPaymentMethod.BANK_TRANSFER);
+                req.setCashConfirmedByCustomer(false);
             }
             rescueRequestRepository.save(req);
 
@@ -341,7 +342,7 @@ public class PayOSServiceImpl implements PayOSService {
     private boolean lockForFulfillment(Payment payment) {
         paymentRepository.findWithLockById(payment.getId());
         entityManager.refresh(payment);
-        return payment.getStatus() != PaymentStatus.SUCCESS;
+        return payment.getStatus() == PaymentStatus.PENDING;
     }
 
     private Garage lockGarage(Garage garage) {
@@ -431,6 +432,14 @@ public class PayOSServiceImpl implements PayOSService {
         if (!lockForFulfillment(payment)) {
             return;
         }
+        // Chặn trường hợp đơn đã thanh toán xong (vd: đã chốt tiền mặt trước đó) -> không ghi đè & không cộng tiền trùng
+        if (req.getStatus() == RescueStatus.PAID || req.getStatus() == RescueStatus.RATED) {
+            log.warn("Đơn #{} đã ở trạng thái {} (paymentMethod={}), bỏ qua giao dịch PayOS orderCode={} để tránh thanh toán trùng",
+                    req.getId(), req.getStatus(), req.getPaymentMethod(), payment.getProviderOrderCode());
+            payment.setStatus(PaymentStatus.CANCELLED);
+            paymentRepository.save(payment);
+            return;
+        }
         OffsetDateTime now = OffsetDateTime.now();
 
         // 1. Cập nhật Payment
@@ -451,6 +460,7 @@ public class PayOSServiceImpl implements PayOSService {
         RescueStatus from = req.getStatus();
         req.setStatus(RescueStatus.PAID);
         req.setPaymentMethod(RequestPaymentMethod.BANK_TRANSFER);
+        req.setCashConfirmedByCustomer(false);
         req.setPaidAt(now);
         if (req.getCompletedAt() == null) {
             req.setCompletedAt(now);
@@ -464,12 +474,14 @@ public class PayOSServiceImpl implements PayOSService {
             }
         }
 
-        // 3. Giải phóng nhân viên và xe cứu hộ
-        if (req.getStaff() != null) {
+        // 3. Giải phóng nhân viên và xe cứu hộ AN TOÀN (chỉ nhả về FREE nếu không còn đơn hiện trường nào khác đang chạy)
+        if (req.getStaff() != null
+                && !rescueRequestRepository.existsFieldBusyOrderForStaff(req.getStaff(), req.getId())) {
             req.getStaff().setStatus(WorkStatus.FREE);
             garageStaffRepository.save(req.getStaff());
         }
-        if (req.getRescueVehicle() != null) {
+        if (req.getRescueVehicle() != null
+                && !rescueRequestRepository.existsFieldBusyOrderForVehicle(req.getRescueVehicle(), req.getId())) {
             req.getRescueVehicle().setStatus(WorkStatus.FREE);
             rescueVehicleRepository.save(req.getRescueVehicle());
         }

@@ -107,6 +107,16 @@ export function routeForNotification(role: string | undefined, data: PushData): 
           },
         } as unknown as Href;
       }
+      // 5. Cảnh báo / Đề xuất từ Admin hệ thống (nhập phụ tùng, vận hành, tài chính...)
+      if (type === 'SYSTEM_WARNING' || data.refType === 'GARAGE') {
+        return {
+          pathname: '/garage-owner',
+          params: {
+            openNotif: '1',
+            notifId: str(data.notificationId),
+          },
+        } as unknown as Href;
+      }
       if (!id) {
         if (type === 'NEW_ORDER' || type === 'ORDER_CANCELLED' || type === 'ORDER_ACCEPTED') return '/garage-owner/orders';
         if (type === 'PAYMENT_RECEIVED' || type === 'WALLET_TOPUP') return '/garage-owner/wallet';

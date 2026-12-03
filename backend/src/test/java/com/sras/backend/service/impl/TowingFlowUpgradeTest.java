@@ -74,6 +74,8 @@ class TowingFlowUpgradeTest {
     @Mock
     private LocationTrackRepository locationTrackRepository;
     @Mock
+    private PaymentRepository paymentRepository;
+    @Mock
     private RescueNotifier rescueNotifier;
     @Mock
     private InventoryService inventoryService;
@@ -520,5 +522,175 @@ class TowingFlowUpgradeTest {
         assertEquals("STAFF_REJECTED", item1.getApprovedBy());
         assertEquals(0L, request.getServiceFee());
         assertEquals(450_000L, request.getTotalAmount());
+    }
+
+    @Test
+    @DisplayName("Feature C14: Chuyển TOWING -> TOW_TO_GARAGE tự động giải phóng nhân viên & xe cứu hộ về FREE")
+    void testAdvanceToTowToGarage_ReleasesStaffAndVehicle() {
+        RescueVehicle vehicle = new RescueVehicle();
+        vehicle.setId(300L);
+        vehicle.setGarage(garage);
+        vehicle.setLicensePlate("51C-999.99");
+        vehicle.setStatus(WorkStatus.BUSY);
+
+        staff.setStatus(WorkStatus.BUSY);
+        request.setStatus(RescueStatus.TOWING);
+        request.setQuoteType("ONSITE");
+        request.setRescueVehicle(vehicle);
+
+        when(rescueRequestRepository.existsFieldBusyOrderForStaff(staff, 1001L)).thenReturn(false);
+        when(rescueRequestRepository.existsFieldBusyOrderForVehicle(vehicle, 1001L)).thenReturn(false);
+        when(garageStaffRepository.save(any(GarageStaff.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(rescueVehicleRepository.save(any(RescueVehicle.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        RescueRequestResponse res = service.advanceStatus(staffUser, 1001L, RescueStatus.TOW_TO_GARAGE);
+
+        assertNotNull(res);
+        assertEquals(RescueStatus.TOW_TO_GARAGE, request.getStatus());
+        assertEquals("TOW", request.getQuoteType());
+        assertEquals(WorkStatus.FREE, staff.getStatus());
+        assertEquals(WorkStatus.FREE, vehicle.getStatus());
+        verify(garageStaffRepository).save(staff);
+        verify(rescueVehicleRepository).save(vehicle);
+    }
+
+    @Test
+    @DisplayName("Feature C15: Không giải phóng nhầm khi đơn kéo về xưởng cũ thanh toán PAID đúng lúc thợ đang chạy đơn mới")
+    void testPayOldWorkshopOrder_DoesNotReleaseStaffBusyOnAnotherFieldJob() {
+        RescueVehicle vehicle = new RescueVehicle();
+        vehicle.setId(300L);
+        vehicle.setGarage(garage);
+        vehicle.setStatus(WorkStatus.BUSY);
+
+        staff.setStatus(WorkStatus.BUSY);
+        request.setStatus(RescueStatus.COMPLETED);
+        request.setQuoteType("TOW");
+        request.setPaymentMethod(RequestPaymentMethod.BANK_TRANSFER);
+        request.setRescueVehicle(vehicle);
+
+        // Nhân viên và xe cứu hộ đang bận ở đơn cứu hộ hiện trường khác (#2002)
+        when(rescueRequestRepository.existsFieldBusyOrderForStaff(staff, 1001L)).thenReturn(true);
+        when(rescueRequestRepository.existsFieldBusyOrderForVehicle(vehicle, 1001L)).thenReturn(true);
+
+        RescueRequestResponse res = service.payByTransfer(customer, 1001L);
+
+        assertNotNull(res);
+        assertEquals(RescueStatus.PAID, request.getStatus());
+        // Phải giữ nguyên BUSY vì đang chạy đơn khác!
+        assertEquals(WorkStatus.BUSY, staff.getStatus());
+        assertEquals(WorkStatus.BUSY, vehicle.getStatus());
+        verify(garageStaffRepository, never()).save(staff);
+        verify(rescueVehicleRepository, never()).save(vehicle);
+    }
+
+    @Test
+    @DisplayName("Feature C16: Luật RescueStaffLockRules tách bạch chuẩn xác đơn hiện trường vs đơn kéo về xưởng")
+    void testRescueStaffLockRules_FieldVsWorkshop() {
+        // 1. Đơn kéo về xưởng (TOW) ở trạng thái TOWING -> vẫn khoá BUSY
+        RescueRequest towing = new RescueRequest();
+        towing.setStatus(RescueStatus.TOWING);
+        towing.setQuoteType("TOW");
+        assertTrue(com.sras.backend.util.RescueStaffLockRules.isBlockingFieldResource(towing));
+        assertFalse(com.sras.backend.util.RescueStaffLockRules.isWorkshopManagedOrder(towing));
+
+        // 2. Đơn kéo về xưởng đã tới gara (TOW_TO_GARAGE) -> không khoá BUSY, nằm ở tab Tại xưởng
+        RescueRequest atWorkshop = new RescueRequest();
+        atWorkshop.setStatus(RescueStatus.TOW_TO_GARAGE);
+        atWorkshop.setQuoteType("TOW");
+        assertFalse(com.sras.backend.util.RescueStaffLockRules.isBlockingFieldResource(atWorkshop));
+        assertTrue(com.sras.backend.util.RescueStaffLockRules.isWorkshopManagedOrder(atWorkshop));
+
+        // 3. Đơn kéo về xưởng sửa xong chờ thanh toán (COMPLETED) -> KHÔNG khoá ngược lại nhân viên
+        RescueRequest workshopCompleted = new RescueRequest();
+        workshopCompleted.setStatus(RescueStatus.COMPLETED);
+        workshopCompleted.setQuoteType("TOW");
+        workshopCompleted.setTowingFee(300_000L);
+        assertFalse(com.sras.backend.util.RescueStaffLockRules.isBlockingFieldResource(workshopCompleted));
+        assertTrue(com.sras.backend.util.RescueStaffLockRules.isWorkshopManagedOrder(workshopCompleted));
+
+        // 4. Đơn sửa tại chỗ (ONSITE) vừa COMPLETED chờ thu tiền -> VẪN khoá BUSY tới khi PAID
+        RescueRequest onsiteCompleted = new RescueRequest();
+        onsiteCompleted.setStatus(RescueStatus.COMPLETED);
+        onsiteCompleted.setQuoteType("ONSITE");
+        onsiteCompleted.setTowingFee(0L);
+        assertTrue(com.sras.backend.util.RescueStaffLockRules.isBlockingFieldResource(onsiteCompleted));
+        assertFalse(com.sras.backend.util.RescueStaffLockRules.isWorkshopManagedOrder(onsiteCompleted));
+    }
+
+    @Test
+    @DisplayName("Feature C17: getStaffActive bỏ qua đơn TOW_TO_GARAGE, ưu tiên trả về đơn cứu hộ hiện trường mới")
+    void testGetStaffActive_IgnoresWorkshopOrders() {
+        RescueRequest workshopOrder = new RescueRequest();
+        workshopOrder.setId(1001L);
+        workshopOrder.setStatus(RescueStatus.TOW_TO_GARAGE);
+        workshopOrder.setQuoteType("TOW");
+        workshopOrder.setCustomer(customer);
+        workshopOrder.setGarage(garage);
+        workshopOrder.setStaff(staff);
+
+        RescueRequest newFieldOrder = new RescueRequest();
+        newFieldOrder.setId(2002L);
+        newFieldOrder.setStatus(RescueStatus.EN_ROUTE);
+        newFieldOrder.setQuoteType("ONSITE");
+        newFieldOrder.setCustomer(customer);
+        newFieldOrder.setGarage(garage);
+        newFieldOrder.setStaff(staff);
+
+        when(garageStaffRepository.findByUserAndIsDeletedFalseOrderByIdDesc(staffUser))
+                .thenReturn(java.util.List.of(staff));
+        when(rescueRequestRepository.findByStaffInAndIsDeletedFalseOrderByCreatedAtDesc(any()))
+                .thenReturn(java.util.List.of(workshopOrder, newFieldOrder));
+
+        RescueRequestResponse active = service.getStaffActive(staffUser);
+
+        assertNotNull(active);
+        assertEquals(2002L, active.getId());
+    }
+
+    @Test
+    @DisplayName("Feature C18: Đã mở QR (BANK_TRANSFER + Payment PENDING) -> đổi ý chốt tiền mặt sẽ huỷ QR cũ và chốt CASH")
+    void testConfirmCashPaid_CancelsPendingOrderQrPayments() {
+        request.setStatus(RescueStatus.COMPLETED);
+        request.setPaymentMethod(RequestPaymentMethod.BANK_TRANSFER);
+        request.setTotalAmount(485_000L);
+        garage.setCreditBalance(1_000_000L);
+
+        Payment pendingQrOrder = new Payment();
+        pendingQrOrder.setId(901L);
+        pendingQrOrder.setRequest(request);
+        pendingQrOrder.setPaymentType(PaymentType.RESCUE_ORDER);
+        pendingQrOrder.setStatus(PaymentStatus.PENDING);
+
+        Payment paidDeposit = new Payment();
+        paidDeposit.setId(902L);
+        paidDeposit.setRequest(request);
+        paidDeposit.setPaymentType(PaymentType.RESCUE_DEPOSIT);
+        paidDeposit.setStatus(PaymentStatus.SUCCESS);
+
+        SystemWallet sysWallet = new SystemWallet();
+        sysWallet.setBalance(0L);
+        when(systemWalletRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(sysWallet));
+        when(paymentRepository.findByRequestOrderByCreatedAtDesc(request))
+                .thenReturn(java.util.List.of(pendingQrOrder, paidDeposit));
+
+        RescueRequestResponse res = service.confirmCashPaid(staffUser, 1001L);
+
+        assertNotNull(res);
+        assertEquals(RescueStatus.PAID, request.getStatus());
+        assertEquals(RequestPaymentMethod.CASH, request.getPaymentMethod());
+        assertEquals(Boolean.TRUE, request.getCashConfirmedByCustomer());
+        // Mã QR cũ của đơn bị huỷ thành CANCELLED, còn tiền cọc SUCCESS giữ nguyên
+        assertEquals(PaymentStatus.CANCELLED, pendingQrOrder.getStatus());
+        assertEquals(PaymentStatus.SUCCESS, paidDeposit.getStatus());
+        verify(paymentRepository).save(pendingQrOrder);
+        verify(paymentRepository, never()).save(paidDeposit);
+    }
+
+    @Test
+    @DisplayName("Feature C19: Không cho confirmCashPaid lần 2 nếu đơn đã PAID hoặc RATED")
+    void testConfirmCashPaid_RejectsAlreadyPaidOrRated() {
+        request.setStatus(RescueStatus.RATED);
+        assertThrows(BadRequestException.class, () -> service.confirmCashPaid(staffUser, 1001L));
+        verify(paymentRepository, never()).save(any());
     }
 }

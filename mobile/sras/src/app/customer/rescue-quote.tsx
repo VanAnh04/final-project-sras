@@ -132,10 +132,11 @@ export default function RescueQuoteScreen() {
   const grandTotal = Math.max(0, grossGrandTotal - depositDeduction);
   const rejectPayable = Math.max(0, inspectionFee - depositDeduction);
 
-  // Lấy ảnh minh chứng hiện trường do thợ chụp gửi qua
-  const evidencePhoto = data?.photos && data.photos.length > 0
-    ? resolveFileUrl(data.photos[0])
-    : null;
+  // Lấy ảnh minh chứng hiện trường do thợ chụp gửi qua (không lấy nhầm ảnh khách gửi ban đầu)
+  const evidencePhoto =
+    data?.diagnosisPhotos && data.diagnosisPhotos.length > 0
+      ? resolveFileUrl(data.diagnosisPhotos[0])
+      : null;
 
   const staffName = data?.staff?.name || data?.garage?.name || 'Thợ cứu hộ SRAS';
   const staffPhone = data?.staff?.phone || data?.garage?.phone || '';

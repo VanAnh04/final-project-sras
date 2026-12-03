@@ -17,10 +17,11 @@ import {
   Linking,
   PanResponder,
   Animated,
+  BackHandler,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useLocalSearchParams, useIsFocused } from 'expo-router';
+import { useRouter, useLocalSearchParams, useIsFocused, usePathname } from 'expo-router';
 import {
   ChevronLeft,
   Pause,
@@ -43,7 +44,6 @@ import {
   FilePlus2,
   DollarSign,
   Truck,
-  Sparkles,
   AlertCircle,
   Clock,
   Calendar,
@@ -241,13 +241,31 @@ function SwipeableTaskRow({ task, onToggle, onNoteChange, onDelete }: SwipeableT
 
 export default function RepairProgressScreen() {
   const router = useRouter();
+  const pathname = usePathname();
   const isFocused = useIsFocused();
   const params = useLocalSearchParams<{
     id?: string;
     selectedServices?: string;
     photoUri?: string;
+    fromOwner?: string;
+    from?: string;
   }>();
   const requestId = params.id ? parseInt(params.id, 10) : NaN;
+  const isOwnerOrigin = params.fromOwner === '1' || pathname.startsWith('/garage-owner');
+  const orderDetailPath = isOwnerOrigin ? '/garage-owner/order-detail' : '/garage-staff/order-detail';
+  const fallbackHomePath = isOwnerOrigin ? '/garage-owner/orders' : '/garage-staff/home';
+
+  useEffect(() => {
+    if (!isFocused || !isOwnerOrigin || !Number.isFinite(requestId)) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      router.replace({
+        pathname: '/garage-owner/order-detail',
+        params: { id: String(requestId) },
+      } as any);
+      return true;
+    });
+    return () => sub.remove();
+  }, [isFocused, isOwnerOrigin, requestId, router]);
 
   const [job, setJob] = useState<RescueRequestDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -380,6 +398,7 @@ export default function RepairProgressScreen() {
     title: string;
     message: string;
     type?: 'confirm' | 'success' | 'warn' | 'error';
+    icon?: 'delete' | 'warn' | 'check';
     confirmText?: string;
     cancelText?: string;
     onConfirm?: () => void;
@@ -412,9 +431,16 @@ export default function RepairProgressScreen() {
           alive = false;
           if (interval) clearInterval(interval);
           setTimerRunning(false);
+          const isTowRes =
+            res.quoteType === 'TOW' ||
+            res.isTowing === true ||
+            (res.towingFee != null && res.towingFee > 0);
           router.replace({
-            pathname: '/garage-staff/order-detail',
-            params: { id: String(requestId) },
+            pathname: orderDetailPath as any,
+            params: {
+              id: String(requestId),
+              ...(!isOwnerOrigin && (isTowRes || params.from === 'workshop') ? { from: 'workshop' } : {}),
+            },
           });
           return;
         }
@@ -429,7 +455,7 @@ export default function RepairProgressScreen() {
           alive = false;
           if (interval) clearInterval(interval);
           setTimerRunning(false);
-          router.replace('/garage-staff/home');
+          router.replace(fallbackHomePath as any);
           return;
         }
 
@@ -559,6 +585,7 @@ export default function RepairProgressScreen() {
       title: 'Xóa hạng mục này?',
       message: `Bạn có chắc chắn muốn xóa "${task.title}" khỏi danh sách sửa chữa không? Tiền của mục này sẽ được khấu trừ lại khỏi hóa đơn.`,
       type: 'confirm',
+      icon: 'delete',
       confirmText: 'Xóa ngay',
       cancelText: 'Giữ lại',
       onConfirm: async () => {
@@ -839,6 +866,7 @@ export default function RepairProgressScreen() {
         title: 'Chưa tích hoàn tất',
         message: `Còn ${uncompleted.length} hạng mục chưa được đánh dấu hoàn thành. Bạn có chắc chắn muốn xác nhận xong toàn bộ để mời khách nhận xe?`,
         type: 'confirm',
+        icon: 'warn',
         cancelText: 'Kiểm tra lại',
         confirmText: 'Vẫn hoàn thành',
         onConfirm: () => {
@@ -856,6 +884,7 @@ export default function RepairProgressScreen() {
         ? 'Bạn có chắc chắn đã sửa chữa hoàn tất xe tại garage? Hệ thống sẽ cập nhật trạng thái đơn thành COMPLETED và thông báo mời khách hàng đến nhận xe và thanh toán.'
         : 'Bạn có chắc chắn đã hoàn thành sửa chữa phương tiện? Hệ thống sẽ gửi yêu cầu thanh toán đến khách hàng.',
       type: 'confirm',
+      icon: 'check',
       cancelText: 'Kiểm tra lại',
       confirmText: 'Xác nhận hoàn thành',
       onConfirm: () => {
@@ -1014,7 +1043,17 @@ export default function RepairProgressScreen() {
       if (Number.isFinite(requestId)) {
         await rescueApi.advance(requestId, 'COMPLETED');
       }
-      router.replace('/garage-staff/home');
+      if (isOwnerOrigin || isTow) {
+        router.replace({
+          pathname: orderDetailPath as any,
+          params: {
+            id: String(requestId),
+            ...(!isOwnerOrigin && isTow ? { from: 'workshop' } : {}),
+          },
+        });
+      } else {
+        router.replace('/garage-staff/home');
+      }
     } catch (e: any) {
       setConfirmModal({
         visible: true,
@@ -1031,7 +1070,7 @@ export default function RepairProgressScreen() {
         await rescueApi.confirmCash(requestId);
       }
       router.replace({
-        pathname: '/garage-staff/order-detail',
+        pathname: orderDetailPath as any,
         params: { id: String(requestId) },
       });
     } catch (e: any) {
@@ -1052,8 +1091,8 @@ export default function RepairProgressScreen() {
 
   const evidencePhoto =
     params.photoUri ||
-    (job?.photos && job.photos.length > 0
-      ? resolveFileUrl(job.photos[0])
+    (job?.diagnosisPhotos && job.diagnosisPhotos.length > 0
+      ? resolveFileUrl(job.diagnosisPhotos[0])
       : null);
 
   // Bóc tách chi tiết từng loại chi phí minh bạch
@@ -1084,7 +1123,24 @@ export default function RepairProgressScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => {
+            if (isOwnerOrigin && Number.isFinite(requestId)) {
+              router.replace({
+                pathname: '/garage-owner/order-detail',
+                params: { id: String(requestId) },
+              } as any);
+            } else if (params.from === 'workshop') {
+              router.replace({
+                pathname: '/garage-staff/tasks',
+                params: { tab: 'WORKSHOP' },
+              } as any);
+            } else {
+              router.back();
+            }
+          }}
+          style={styles.backBtn}
+        >
           <ChevronLeft size={24} color="#1E293B" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>
@@ -1449,7 +1505,7 @@ export default function RepairProgressScreen() {
             {/* Modal Header */}
             <View style={styles.modalHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <Sparkles size={20} color={BRAND_ORANGE} style={{ marginRight: 8 }} />
+                <FilePlus2 size={20} color={BRAND_ORANGE} style={{ marginRight: 8 }} />
                 <Text style={styles.modalTitle}>Thêm Hạng Mục Phát Sinh</Text>
               </View>
               <TouchableOpacity
@@ -1777,26 +1833,34 @@ export default function RepairProgressScreen() {
                 styles.confirmModalIconCircle,
                 {
                   backgroundColor:
-                    confirmModal.type === 'error'
+                    confirmModal.type === 'error' || confirmModal.icon === 'delete'
                       ? '#FEF2F2'
-                      : confirmModal.type === 'warn'
+                      : confirmModal.type === 'warn' || confirmModal.icon === 'warn'
                         ? '#FFFBEB'
-                        : '#FFF7ED',
+                        : confirmModal.icon === 'check' || confirmModal.type === 'success'
+                          ? '#F0FDF4'
+                          : '#FFF7ED',
                   borderColor:
-                    confirmModal.type === 'error'
-                      ? '#FCA5A5'
-                      : '#FED7AA',
+                    confirmModal.type === 'error' || confirmModal.icon === 'delete'
+                      ? '#FECACA'
+                      : confirmModal.type === 'warn' || confirmModal.icon === 'warn'
+                        ? '#FDE68A'
+                        : confirmModal.icon === 'check' || confirmModal.type === 'success'
+                          ? '#BBF7D0'
+                          : '#FED7AA',
                 },
               ]}
             >
-              {confirmModal.type === 'error' ? (
-                <AlertOctagon size={36} color="#DC2626" />
-              ) : confirmModal.type === 'warn' ? (
-                <AlertCircle size={36} color="#D97706" />
-              ) : confirmModal.type === 'confirm' ? (
-                <Sparkles size={36} color={BRAND_ORANGE} />
+              {confirmModal.icon === 'delete' ? (
+                <Trash2 size={32} color="#DC2626" />
+              ) : confirmModal.type === 'error' ? (
+                <AlertOctagon size={34} color="#DC2626" />
+              ) : confirmModal.type === 'warn' || confirmModal.icon === 'warn' ? (
+                <AlertCircle size={34} color="#D97706" />
+              ) : confirmModal.icon === 'check' || confirmModal.type === 'success' ? (
+                <CheckCircle2 size={34} color={GREEN} />
               ) : (
-                <CheckCircle2 size={36} color={BRAND_ORANGE} />
+                <CheckCircle2 size={34} color={BRAND_ORANGE} />
               )}
             </View>
 
@@ -1819,7 +1883,10 @@ export default function RepairProgressScreen() {
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={styles.confirmModalConfirmBtn}
+                  style={[
+                    styles.confirmModalConfirmBtn,
+                    confirmModal.icon === 'delete' && { backgroundColor: '#DC2626', shadowColor: '#DC2626' },
+                  ]}
                   onPress={() => {
                     if (confirmModal.onConfirm) confirmModal.onConfirm();
                   }}

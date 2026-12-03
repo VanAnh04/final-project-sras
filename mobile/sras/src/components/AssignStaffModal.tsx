@@ -353,22 +353,28 @@ export default function AssignStaffModal({ visible, request, onClose, onAssigned
               )}
 
               {/* Ảnh khách gửi kèm — để gara biết xe nào & đang bị gì */}
-              {!!request.photos?.length && (
-                <View style={styles.photoBlock}>
-                  <View style={styles.photoHead}>
-                    <Camera size={13} color="#94a3b8" strokeWidth={2.3} />
-                    <Text style={styles.photoHeadText}>Ảnh khách gửi</Text>
-                    <Text style={styles.photoCount}>{request.photos.length}</Text>
+              {(() => {
+                const custPhotos = Array.isArray(request.customerPhotos)
+                  ? request.customerPhotos
+                  : (request.photos || []).filter((p) => !(request.diagnosisPhotos || []).includes(p));
+                if (!custPhotos.length) return null;
+                return (
+                  <View style={styles.photoBlock}>
+                    <View style={styles.photoHead}>
+                      <Camera size={13} color="#94a3b8" strokeWidth={2.3} />
+                      <Text style={styles.photoHeadText}>Ảnh khách gửi</Text>
+                      <Text style={styles.photoCount}>{custPhotos.length}</Text>
+                    </View>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
+                      {custPhotos.map((uri, i) => (
+                        <TouchableOpacity key={`${uri}-${i}`} activeOpacity={0.85} onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}>
+                          <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
                   </View>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
-                    {request.photos.map((uri, i) => (
-                      <TouchableOpacity key={`${uri}-${i}`} activeOpacity={0.85} onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}>
-                        <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-              )}
+                );
+              })()}
 
               {feeText && (
                 <View style={styles.feeRow}>

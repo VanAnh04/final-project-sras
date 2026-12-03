@@ -32,10 +32,13 @@ import {
   Calendar,
   Home,
   CheckSquare,
+  QrCode,
 } from 'lucide-react-native';
 import { rescueApi, RescueRequestDto } from '../../api/rescueApi';
 import { resolveFileUrl } from '../../api/axiosClient';
 import { formatVnd, resolveRescueFee } from '../../utils/rescueFee';
+import PayOSQrModal from '../../components/PayOSQrModal';
+import ConfirmCashModal from '../../components/ConfirmCashModal';
 
 const BRAND = '#ea580c';
 const INK = '#0f172a';
@@ -71,8 +74,14 @@ export default function StaffOrderDetailScreen() {
   const [data, setData] = useState<RescueRequestDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewPhoto, setViewPhoto] = useState<string | null>(null);
+  const [qrModalVisible, setQrModalVisible] = useState(false);
+  const [cashModalVisible, setCashModalVisible] = useState(false);
 
   const handleBack = () => {
+    if (params.from === 'workshop') {
+      router.replace({ pathname: '/garage-staff/tasks', params: { tab: 'WORKSHOP' } } as any);
+      return;
+    }
     if (params.from === 'wallet') {
       router.replace('/garage-staff/wallet');
       return;
@@ -92,7 +101,7 @@ export default function StaffOrderDetailScreen() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/garage-staff/wallet');
+      router.replace('/garage-staff/tasks');
     }
   };
 
@@ -146,7 +155,17 @@ export default function StaffOrderDetailScreen() {
   };
 
   const isPaid = data?.status === 'PAID' || data?.status === 'RATED';
-  const isCash = data?.paymentMethod === 'CASH' || data?.cashConfirmedByCustomer;
+  const isBankTransfer = isPaid && data?.paymentMethod === 'BANK_TRANSFER';
+  const isCash = isPaid && !isBankTransfer;
+  const isTowOrder =
+    data?.quoteType === 'TOW' || data?.isTowing === true || (data?.towingFee ?? 0) > 0;
+  const cashMethodLabel = isTowOrder ? 'Tiền mặt tại gara' : 'Tiền mặt tại hiện trường';
+  const paymentMethodLabel = !isPaid
+    ? 'Chưa thanh toán'
+    : isBankTransfer
+    ? 'Chuyển khoản VietQR'
+    : cashMethodLabel;
+  const paymentMethodColor = !isPaid ? SUB : isBankTransfer ? BLUE : GREEN;
   const isDeclined =
     data?.quoteStatus === 'DECLINED' ||
     (!data?.repairFee && !data?.serviceFee && (data?.status === 'AWAITING_PAYMENT' || (isPaid && (data?.totalAmount ?? 0) <= (data?.inspectionFee ?? data?.rescueFee ?? 0))));
@@ -226,7 +245,7 @@ export default function StaffOrderDetailScreen() {
                 <View style={styles.bannerRow}>
                   <Text style={styles.bannerLabel}>Hình thức thanh toán:</Text>
                   <Text style={styles.bannerVal} numberOfLines={1} ellipsizeMode="tail">
-                    {isCash ? 'Tiền mặt tại hiện trường' : 'Chuyển khoản VietQR'}
+                    {paymentMethodLabel}
                   </Text>
                 </View>
                 <View style={styles.bannerRow}>
@@ -495,11 +514,11 @@ export default function StaffOrderDetailScreen() {
 
             <View style={styles.payMethodBox}>
               <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 0 }}>
-                <Banknote size={16} color={isCash ? GREEN : BLUE} style={{ marginRight: 6 }} />
+                <Banknote size={16} color={paymentMethodColor} style={{ marginRight: 6 }} />
                 <Text style={styles.payMethodLabel}>Phương thức thu:</Text>
               </View>
-              <Text style={[styles.payMethodVal, { color: isCash ? GREEN : BLUE }]} numberOfLines={1} ellipsizeMode="tail">
-                {isCash ? 'Tiền mặt tại hiện trường' : 'Chuyển khoản VietQR'}
+              <Text style={[styles.payMethodVal, { color: paymentMethodColor }]} numberOfLines={1} ellipsizeMode="tail">
+                {paymentMethodLabel}
               </Text>
             </View>
           </View>
@@ -540,34 +559,61 @@ export default function StaffOrderDetailScreen() {
             </View>
           </View>
 
-          {/* CARD: HÌNH ẢNH MINH CHỨNG (NẾU CÓ) */}
-          {((data.photos && data.photos.length > 0) ||
-            (data.customerPhotos && data.customerPhotos.length > 0) ||
-            (data.diagnosisPhotos && data.diagnosisPhotos.length > 0)) && (
-            <View style={styles.card}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
-                <Camera size={16} color={SUB} style={{ marginRight: 6 }} />
-                <Text style={styles.cardSectionTitle}>Hình ảnh chụp hiện trường</Text>
+          {/* CARD: HÌNH ẢNH SỰ CỐ KHÁCH GỬI & MINH CHỨNG NHÂN VIÊN (TÁCH BIỆT RÕ RÀNG) */}
+          {(() => {
+            const custPhotos = Array.isArray(data.customerPhotos)
+              ? data.customerPhotos
+              : (data.photos || []).filter((p) => !(data.diagnosisPhotos || []).includes(p));
+            const diagPhotos = Array.isArray(data.diagnosisPhotos) ? data.diagnosisPhotos : [];
+            if (custPhotos.length === 0 && diagPhotos.length === 0) return null;
+            return (
+              <View style={styles.card}>
+                {custPhotos.length > 0 && (
+                  <View style={{ marginBottom: diagPhotos.length > 0 ? 14 : 0 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Camera size={16} color={SUB} style={{ marginRight: 6 }} />
+                      <Text style={styles.cardSectionTitle}>
+                        Ảnh sự cố khách gửi ban đầu ({custPhotos.length})
+                      </Text>
+                    </View>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+                      {custPhotos.map((uri, idx) => (
+                        <TouchableOpacity
+                          key={`cust-${uri}-${idx}`}
+                          onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}
+                          activeOpacity={0.85}
+                        >
+                          <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {diagPhotos.length > 0 && (
+                  <View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Camera size={16} color={BRAND} style={{ marginRight: 6 }} />
+                      <Text style={styles.cardSectionTitle}>
+                        Ảnh minh chứng hiện trường ({diagPhotos.length})
+                      </Text>
+                    </View>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+                      {diagPhotos.map((uri, idx) => (
+                        <TouchableOpacity
+                          key={`diag-${uri}-${idx}`}
+                          onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}
+                          activeOpacity={0.85}
+                        >
+                          <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
               </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
-                {[
-                  ...(data.customerPhotos || []),
-                  ...(data.diagnosisPhotos || []),
-                  ...(data.photos || []),
-                ]
-                  .filter((v, i, a) => a.indexOf(v) === i)
-                  .map((uri, idx) => (
-                    <TouchableOpacity
-                      key={`${uri}-${idx}`}
-                      onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}
-                      activeOpacity={0.85}
-                    >
-                      <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
-                    </TouchableOpacity>
-                  ))}
-              </ScrollView>
-            </View>
-          )}
+            );
+          })()}
 
           {/* NÚT ĐIỀU HƯỚNG DƯỚI ĐÁY */}
           <View style={styles.bottomActions}>
@@ -602,21 +648,27 @@ export default function StaffOrderDetailScreen() {
               </TouchableOpacity>
             )}
 
-            {/* Nút chính: Thoát về đúng màn hình trước đó */}
-            <TouchableOpacity
-              style={styles.primaryBtn}
-              onPress={handleBack}
-              activeOpacity={0.9}
-            >
-              <ChevronLeft size={20} color="#ffffff" style={{ marginRight: 6 }} strokeWidth={2.4} />
-              <Text style={styles.primaryText}>
-                {params.from === 'wallet'
-                  ? 'Quay lại Lịch sử cứu hộ'
-                  : params.from === 'tasks'
-                  ? 'Quay lại Danh sách nhiệm vụ'
-                  : 'Quay lại trang trước'}
-              </Text>
-            </TouchableOpacity>
+            {(data.status === 'COMPLETED' || data.status === 'AWAITING_PAYMENT') && (
+              <>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, { backgroundColor: '#2563eb' }]}
+                  onPress={() => setQrModalVisible(true)}
+                  activeOpacity={0.9}
+                >
+                  <QrCode size={16} color="#ffffff" style={{ marginRight: 6 }} />
+                  <Text style={styles.primaryText}>Hiện mã QR cho khách thanh toán</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.primaryBtn, { backgroundColor: '#16a34a' }]}
+                  onPress={() => setCashModalVisible(true)}
+                  activeOpacity={0.9}
+                >
+                  <CheckCircle2 size={16} color="#ffffff" style={{ marginRight: 6 }} />
+                  <Text style={styles.primaryText}>Xác nhận đã thu tiền mặt</Text>
+                </TouchableOpacity>
+              </>
+            )}
 
             <TouchableOpacity
               style={styles.secondaryBtn}
@@ -639,6 +691,24 @@ export default function StaffOrderDetailScreen() {
           {!!viewPhoto && <Image source={{ uri: viewPhoto }} style={styles.lightboxImg} resizeMode="contain" />}
         </TouchableOpacity>
       </Modal>
+
+      <PayOSQrModal
+        visible={qrModalVisible}
+        requestId={data?.id ?? null}
+        orderCodeLabel={data?.code}
+        fallbackAmount={grandTotal}
+        onClose={() => setQrModalVisible(false)}
+        onPaid={(updated) => setData(updated)}
+      />
+
+      <ConfirmCashModal
+        visible={cashModalVisible}
+        requestId={data?.id ?? null}
+        orderCode={data?.code}
+        amount={grandTotal}
+        onClose={() => setCashModalVisible(false)}
+        onConfirmed={(updated) => setData(updated)}
+      />
     </View>
   );
 }
@@ -914,32 +984,32 @@ const styles = StyleSheet.create({
   },
 
   bottomActions: {
-    gap: 10,
+    gap: 8,
     marginTop: 4,
   },
   primaryBtn: {
     backgroundColor: BRAND,
-    borderRadius: 16,
-    height: 52,
+    borderRadius: 12,
+    height: 42,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.14,
+    shadowRadius: 6,
+    elevation: 2,
   },
-  primaryText: { fontSize: 15.5, fontWeight: '800', color: '#ffffff' },
+  primaryText: { fontSize: 13.5, fontWeight: '700', color: '#ffffff' },
   secondaryBtn: {
     backgroundColor: '#f1f5f9',
-    borderRadius: 16,
-    height: 48,
+    borderRadius: 12,
+    height: 40,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  secondaryText: { fontSize: 14.5, fontWeight: '700', color: INK },
+  secondaryText: { fontSize: 13, fontWeight: '700', color: INK },
 
   lightbox: {
     flex: 1,

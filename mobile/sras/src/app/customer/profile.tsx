@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -147,13 +147,19 @@ export default function CustomerProfileScreen() {
     });
   };
 
+  const fetchVersionRef = useRef(0);
+  const deletedVehicleIdsRef = useRef<Set<number>>(new Set());
+
   const fetchCustomerOverview = useCallback(async () => {
+    const reqVer = ++fetchVersionRef.current;
     try {
       const [walletRes, vehicleList, requestsRes]: any = await Promise.allSettled([
         axiosClient.get('/customer/me/wallet/overview'),
         customerVehicleApi.mine(),
         rescueApi.mine(),
       ]);
+
+      if (reqVer !== fetchVersionRef.current) return;
 
       if (walletRes.status === 'fulfilled' && walletRes.value?.data) {
         setWalletData({
@@ -163,7 +169,7 @@ export default function CustomerProfileScreen() {
       }
 
       if (vehicleList.status === 'fulfilled' && Array.isArray(vehicleList.value)) {
-        setVehicles(vehicleList.value);
+        setVehicles(vehicleList.value.filter((v: any) => !deletedVehicleIdsRef.current.has(v.id)));
       }
 
       if (requestsRes.status === 'fulfilled' && Array.isArray(requestsRes.value)) {
@@ -195,7 +201,10 @@ export default function CustomerProfileScreen() {
           style: 'destructive',
           onPress: async () => {
             try {
+              fetchVersionRef.current += 1;
               await customerVehicleApi.delete(vehicleId);
+              fetchVersionRef.current += 1;
+              deletedVehicleIdsRef.current.add(vehicleId);
               setVehicles((prev) => prev.filter((v) => v.id !== vehicleId));
             } catch (err: any) {
               console.error('[Delete Vehicle] error:', err);

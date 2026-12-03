@@ -34,15 +34,26 @@ public class PushEventListener {
     @Async
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onPushRequested(PushRequestedEvent event) {
-        if (!pushEnabled) return;
+        if (!pushEnabled) {
+            log.info("Bỏ qua Expo push cho user {} (notif={}) vì app.push.enabled=false", event.userId(), event.notificationId());
+            return;
+        }
         try {
             List<String> tokens = deviceTokenRepository.findByUserIdAndIsDeletedFalse(event.userId()).stream()
                     .map(DeviceToken::getFcmToken)
+                    .filter(t -> t != null && !t.isBlank())
+                    .distinct()
                     .toList();
-            if (tokens.isEmpty()) return;
+            if (tokens.isEmpty()) {
+                log.info("Không gửi Expo push cho user {} (notif={}): chưa có device token nào đang hoạt động",
+                        event.userId(), event.notificationId());
+                return;
+            }
 
             ExpoPushClient.Result result = expoPushClient.send(tokens, event.title(), event.body(), event.data(),
                     event.ttlSeconds());
+            log.info("Đã gửi Expo push cho user {} (notif={}): thành công {}/{} thiết bị (dead={})",
+                    event.userId(), event.notificationId(), result.okCount(), tokens.size(), result.deadTokens().size());
             result.deadTokens().forEach(deviceTokenService::deactivate);
             if (result.okCount() > 0 && event.notificationId() != null) {
                 notificationService.markSentViaPush(event.notificationId());
