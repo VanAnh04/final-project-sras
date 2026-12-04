@@ -199,8 +199,6 @@ export default function ChatInbox() {
           peerName: garageOwnerContact.name,
           peerPhone: garageOwnerContact.phone,
           peerAvatarUrl: garageOwnerContact.avatarUrl,
-          isOnline: garageOwnerContact.isOnline,
-          onlineStatusText: garageOwnerContact.onlineStatusText,
           lastContent: 'Bắt đầu trò chuyện với chủ gara',
           lastAt: undefined,
           lastFromMe: false,
@@ -224,8 +222,6 @@ export default function ChatInbox() {
         role: c.peerRole,
         roleLabel: ROLE_LABEL[c.peerRole],
         garageName: null,
-        isOnline: Boolean(c.isOnline),
-        onlineStatusText: c.onlineStatusText,
         rescueRequestId: c.rescueRequestId,
         rescueCode: c.rescueCode,
       }));
@@ -247,8 +243,6 @@ export default function ChatInbox() {
             role: 'CUSTOMER',
             roleLabel: 'Khách hàng',
             garageName: null,
-            isOnline: Boolean(c.isOnline),
-            onlineStatusText: c.onlineStatusText,
             rescueRequestId: c.rescueRequestId,
             rescueCode: c.rescueCode,
           });
@@ -267,8 +261,6 @@ export default function ChatInbox() {
         role: c.peerRole,
         roleLabel: ROLE_LABEL[c.peerRole],
         garageName: null,
-        isOnline: Boolean(c.isOnline),
-        onlineStatusText: c.onlineStatusText,
         rescueRequestId: c.rescueRequestId,
         rescueCode: c.rescueCode,
       }));
@@ -791,28 +783,6 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     letterSpacing: -0.5,
   },
-  badgeOnlineWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F0FDF4',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#DCFCE7',
-  },
-  onlinePulseDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#22C55E',
-    marginRight: 6,
-  },
-  badgeOnlineText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#15803D',
-  },
 
   // Thanh tìm kiếm
   searchBar: {
@@ -896,16 +866,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '900',
   },
-  onlineDotIndicator: {
-    position: 'absolute',
-    bottom: -1,
-    right: -1,
-    width: 15,
-    height: 15,
-    borderRadius: 7.5,
-    borderWidth: 2.5,
-    borderColor: '#FFFFFF',
-  },
   storyName: {
     fontSize: 12,
     fontWeight: '700',
@@ -965,16 +925,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 20,
     fontWeight: '800',
-  },
-  convoOnlineDot: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    borderWidth: 2.5,
-    borderColor: '#FFFFFF',
   },
   convoBody: {
     flex: 1,
@@ -1287,16 +1237,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
     color: '#FFFFFF',
-  },
-  staffOnlineDot: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 13,
-    height: 13,
-    borderRadius: 6.5,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
   },
   staffInfo: {
     flex: 1,

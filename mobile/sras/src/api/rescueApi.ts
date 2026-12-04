@@ -303,21 +303,9 @@ export const rescueApi = {
     return (res?.data ?? res) as RescueRequestDto;
   },
 
-  // Khách thanh toán chuyển khoản (mock trừ ngân hàng) → PAID.
-  payTransfer: async (id: number): Promise<RescueRequestDto> => {
-    const res: any = await axiosClient.post(`/rescue-requests/${id}/pay`);
-    return (res?.data ?? res) as RescueRequestDto;
-  },
-
   // Nhân viên/gara xác nhận đã nhận tiền mặt → PAID.
   confirmCash: async (id: number): Promise<RescueRequestDto> => {
     const res: any = await axiosClient.post(`/rescue-requests/${id}/confirm-cash`);
-    return (res?.data ?? res) as RescueRequestDto;
-  },
-
-  // Khách hàng xác nhận chọn thanh toán bằng tiền mặt trực tiếp cho thợ.
-  selectCash: async (id: number): Promise<RescueRequestDto> => {
-    const res: any = await axiosClient.post(`/rescue-requests/${id}/select-cash`);
     return (res?.data ?? res) as RescueRequestDto;
   },
 
