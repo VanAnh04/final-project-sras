@@ -125,6 +125,50 @@ export interface IncidentMapPoint {
   severityLabel: string;
 }
 
+export interface RouteHotspotStat {
+  routeName: string;
+  areaName: string;
+  incidentCount: number;
+  percentage: number;
+  carCount: number;
+  motorbikeCount: number;
+  topIssueName: string;
+  topIssueCount: number;
+  topPartName?: string | null;
+  topPartQuantity: number;
+}
+
+export interface PartUsageStat {
+  serviceId?: number | null;
+  partName: string;
+  unitLabel: string;
+  totalQuantityUsed: number;
+  usageOrdersCount: number;
+  totalRevenue: number;
+  usageSharePct: number;
+  totalAvailableAcrossGarages: number;
+  lowStockGarageCount: number;
+  outOfStockGarageCount: number;
+}
+
+export interface ServiceUsageStat {
+  serviceId?: number | null;
+  serviceName: string;
+  vehicleType: string;
+  usageCount: number;
+  totalRevenue: number;
+  usageSharePct: number;
+}
+
+export interface InventoryRiskSummary {
+  totalPartsUsedQty: number;
+  totalServicesUsedCount: number;
+  totalUniqueRoutes: number;
+  garagesAtRiskCount: number;
+  criticalSkuCount: number;
+  lowStockSkuCount: number;
+}
+
 export interface IncidentAnalyticsMetrics {
   totalIncidents: number;
   vehicleBreakdown: VehicleBreakdown;
@@ -135,7 +179,11 @@ export interface IncidentAnalyticsMetrics {
   hourlyDistribution: HourlyIncidentStat[];
   topIssueTypes: IssueTypeStat[];
   topHotspots: HotspotStat[];
-  mapPoints: IncidentMapPoint[];
+  mapPoints?: IncidentMapPoint[];
+  topRoutes: RouteHotspotStat[];
+  topUsedParts: PartUsageStat[];
+  topUsedServices: ServiceUsageStat[];
+  inventoryRiskSummary: InventoryRiskSummary;
 }
 
 // ==================== TRỤC 4: ĐỐI TÁC GARA & KỸ THUẬT VIÊN ====================
@@ -220,7 +268,7 @@ export interface AiActionRecommendation {
   id: string;
   title: string;
   priority: 'URGENT' | 'OPTIMIZATION' | 'STRATEGIC';
-  category: 'DISPATCH' | 'SLA_SPEED' | 'CANCELLATION' | 'COVERAGE';
+  category: string;
   problemStatement: string;
   proposedAction: string;
   expectedImpact: string;
@@ -260,6 +308,48 @@ export interface GarageFinancialAlert {
   notificationSent?: boolean;
 }
 
+export interface RestockPartSuggestion {
+  inventoryItemId: number;
+  serviceId?: number | null;
+  skuCode: string;
+  partName: string;
+  unitLabel: string;
+  serviceEnabled?: boolean;
+  inGarageInventory?: boolean;
+  onHandQty: number;
+  reservedQty: number;
+  availableQty: number;
+  minStockQty: number;
+  usedInPeriod: number;
+  platformDemandQty: number;
+  platformOrdersCount?: number;
+  estimatedDaysLeft?: number | null;
+  suggestedImportQty: number;
+  urgencyLevel: 'CRITICAL' | 'HIGH' | 'RESTOCK_ADVISED';
+  reason: string;
+}
+
+export interface GarageRestockAlert {
+  garageId: number;
+  garageName: string;
+  avatarUrl?: string | null;
+  phone?: string;
+  address?: string;
+  proximityRank?: number;
+  distanceToHotspotKm?: number | null;
+  nearestHotspotName?: string;
+  nearestHotspotIncidents?: number;
+  enabledHotPartsCount?: number;
+  disabledHotPartsCount?: number;
+  urgencyLevel: 'CRITICAL' | 'HIGH' | 'RESTOCK_ADVISED';
+  issueSummary: string;
+  relatedRouteContext?: string;
+  suggestedParts: RestockPartSuggestion[];
+  aiDraftNotificationTitle: string;
+  aiDraftNotificationBody: string;
+  notificationSent?: boolean;
+}
+
 export interface AiAnalyticsInsight {
   pillar: string;
   timeRange: string;
@@ -273,6 +363,7 @@ export interface AiAnalyticsInsight {
   recommendations: AiActionRecommendation[];
   garageActionAlerts?: GarageActionAlert[];
   garageFinancialAlerts?: GarageFinancialAlert[];
+  garageRestockAlerts?: GarageRestockAlert[];
 }
 
 

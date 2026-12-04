@@ -503,30 +503,71 @@ export const IncidentHeatmapMap = ({ mapPoints }: Props) => {
       });
     });
 
+    // Gom cụm các điểm chưa khớp trục đường theo bán kính gần thực tế (<= 5 km)
+    // Tuyệt đối không nối các điểm cách xa nhau giữa các tỉnh/thành (VD: Đà Nẵng <-> TP.HCM)
     if (unmatchedPoints.length >= 2) {
-      const sorted = [...unmatchedPoints].sort((a, b) => a.lat - b.lat || a.lng - b.lng);
-      const rawCoords: [number, number][] = sorted.map(p => [Number(p.lat), Number(p.lng)]);
-      const roadCoords = snappedCorridorPaths['cluster-unmatched'] || rawCoords;
-      const high = sorted.filter(p => p.severity === 'HIGH').length;
-      const medium = sorted.filter(p => p.severity === 'MEDIUM').length;
-      const low = sorted.filter(p => p.severity === 'LOW').length;
-      const severity: 'HIGH' | 'MEDIUM' | 'LOW' = high > 0 ? 'HIGH' : medium > 0 ? 'MEDIUM' : 'LOW';
+      const MAX_CLUSTER_LINK_KM = 5.0;
+      const visited = new Set<number>();
+      const localClusters: IncidentMapPoint[][] = [];
 
-      result.push({
-        id: 'cluster-unmatched',
-        name: 'Đoạn đường liên kết các điểm sự cố lân cận',
-        shortName: 'Đoạn đường sự cố cục bộ',
-        incidentCount: sorted.length,
-        highCount: high,
-        mediumCount: medium,
-        lowCount: low,
-        incidents: sorted,
-        mainIssues: ['Đa dạng sự cố cứu hộ'],
-        severity,
-        color: severity === 'HIGH' ? '#dc2626' : '#ea580c',
-        glowColor: severity === 'HIGH' ? '#ef4444' : '#f97316',
-        coordinates: roadCoords,
-        midpoint: roadCoords[Math.floor(roadCoords.length / 2)],
+      for (let i = 0; i < unmatchedPoints.length; i++) {
+        if (visited.has(i)) continue;
+        const cluster: IncidentMapPoint[] = [];
+        const queue: number[] = [i];
+        visited.add(i);
+
+        while (queue.length > 0) {
+          const currIdx = queue.shift()!;
+          const currPt = unmatchedPoints[currIdx];
+          cluster.push(currPt);
+
+          for (let j = 0; j < unmatchedPoints.length; j++) {
+            if (visited.has(j)) continue;
+            const otherPt = unmatchedPoints[j];
+            const distKm = calculateDistanceKm(
+              Number(currPt.lat),
+              Number(currPt.lng),
+              Number(otherPt.lat),
+              Number(otherPt.lng)
+            );
+            if (distKm <= MAX_CLUSTER_LINK_KM) {
+              visited.add(j);
+              queue.push(j);
+            }
+          }
+        }
+
+        if (cluster.length >= 2) {
+          localClusters.push(cluster);
+        }
+      }
+
+      localClusters.forEach((cluster, cIdx) => {
+        const sorted = [...cluster].sort((a, b) => a.lat - b.lat || a.lng - b.lng);
+        const rawCoords: [number, number][] = sorted.map(p => [Number(p.lat), Number(p.lng)]);
+        const clusterId = cIdx === 0 ? 'cluster-unmatched' : `cluster-unmatched-${cIdx + 1}`;
+        const roadCoords = snappedCorridorPaths[clusterId] || rawCoords;
+        const high = sorted.filter(p => p.severity === 'HIGH').length;
+        const medium = sorted.filter(p => p.severity === 'MEDIUM').length;
+        const low = sorted.filter(p => p.severity === 'LOW').length;
+        const severity: 'HIGH' | 'MEDIUM' | 'LOW' = high > 0 ? 'HIGH' : medium > 0 ? 'MEDIUM' : 'LOW';
+
+        result.push({
+          id: clusterId,
+          name: 'Đoạn đường liên kết các điểm sự cố lân cận',
+          shortName: 'Đoạn đường sự cố cục bộ',
+          incidentCount: sorted.length,
+          highCount: high,
+          mediumCount: medium,
+          lowCount: low,
+          incidents: sorted,
+          mainIssues: ['Đa dạng sự cố cứu hộ'],
+          severity,
+          color: severity === 'HIGH' ? '#dc2626' : '#ea580c',
+          glowColor: severity === 'HIGH' ? '#ef4444' : '#f97316',
+          coordinates: roadCoords,
+          midpoint: roadCoords[Math.floor(roadCoords.length / 2)],
+        });
       });
     }
 
@@ -694,7 +735,17 @@ export const IncidentHeatmapMap = ({ mapPoints }: Props) => {
       return;
     }
 
-    const bounds = L.latLngBounds(pts);
+    // Ưu tiên căn khung nhìn theo cụm điểm chính (trong bán kính 50km quanh trung vị),
+    // tránh 1 điểm test ngoại lai ở tỉnh xa (VD: TP.HCM) kéo zoom bản đồ ra toàn quốc
+    const sortedLats = pts.map(p => p[0]).sort((a, b) => a - b);
+    const sortedLngs = pts.map(p => p[1]).sort((a, b) => a - b);
+    const mid = Math.floor(pts.length / 2);
+    const medLat = sortedLats[mid];
+    const medLng = sortedLngs[mid];
+    const mainPts = pts.filter(p => calculateDistanceKm(p[0], p[1], medLat, medLng) <= 50);
+    const targetPts = mainPts.length >= 2 ? mainPts : pts;
+
+    const bounds = L.latLngBounds(targetPts);
     map.fitBounds(bounds, {
       paddingTopLeft: [270, 50],
       paddingBottomRight: [60, 50],
@@ -1140,56 +1191,6 @@ export const IncidentHeatmapMap = ({ mapPoints }: Props) => {
               ))}
             </div>
           </div>
-
-          {/* Danh sách các đoạn đường sự cố in đậm */}
-          {hotspotCorridors.length > 0 && showHotspotRoads && (
-            <div className="pt-2 border-t border-gray-100 space-y-1.5">
-              <div className="font-bold text-gray-800 flex items-center gap-1.5 text-[11px]">
-                <Route className="w-3.5 h-3.5 text-red-600" />
-                Đoạn đường hay xảy ra sự cố
-              </div>
-              <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
-                {hotspotCorridors.map(cor => (
-                  <button
-                    key={cor.id}
-                    onClick={() => {
-                      setSelectedCorridor(cor);
-                      setSelectedPoint(null);
-                      const L = (window as any).L;
-                      if (L && mapInstanceRef.current) {
-                        const bounds = L.latLngBounds(cor.coordinates);
-                        mapInstanceRef.current.fitBounds(bounds, {
-                          paddingTopLeft: [260, 80],
-                          paddingBottomRight: [340, 80],
-                          maxZoom: 15,
-                          animate: true,
-                        });
-                      }
-                    }}
-                    className="w-full text-left p-1.5 rounded-lg hover:bg-red-50 flex items-center justify-between transition-colors border border-transparent hover:border-red-200 group cursor-pointer"
-                  >
-                    <div className="truncate max-w-[160px]">
-                      <span
-                        className="font-bold text-gray-800 block truncate group-hover:text-red-700 text-[11px]"
-                        title={cor.name}
-                      >
-                        {cor.shortName}
-                      </span>
-                    </div>
-                    <span
-                      className={`text-[10px] font-black px-1.5 py-0.5 rounded-md border shrink-0 ${
-                        cor.severity === 'HIGH'
-                          ? 'bg-red-50 text-red-600 border-red-200'
-                          : 'bg-orange-50 text-orange-600 border-orange-200'
-                      }`}
-                    >
-                      {cor.incidentCount} vụ
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Legend Overlay góc trái dưới */}

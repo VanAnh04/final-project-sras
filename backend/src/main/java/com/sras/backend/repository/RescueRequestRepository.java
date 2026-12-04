@@ -669,8 +669,11 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
             @Param("from") OffsetDateTime from,
             @Param("to") OffsetDateTime to);
 
+    /**
+     * Lấy danh sách tọa độ các điểm sự cố hiển thị bản đồ trực quan trên Trục 3.
+     */
     @Query(value = """
-            SELECT 
+            SELECT
                 r.id,
                 r.code,
                 r.pickup_lat,
@@ -683,7 +686,7 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
                 TO_CHAR(r.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI DD/MM/YYYY'),
                 r.rescuer_lat,
                 r.rescuer_lng,
-                CASE WHEN r.rescuer_location_at IS NOT NULL 
+                CASE WHEN r.rescuer_location_at IS NOT NULL
                      THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (NOW() - r.rescuer_location_at)) AS BIGINT))
                      ELSE NULL END AS rescuer_age_sec,
                 r.garage_id,
@@ -700,13 +703,34 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
             LEFT JOIN users u ON gs.user_id = u.id
             LEFT JOIN rescue_vehicles rv ON r.rescue_vehicle_id = rv.id
             WHERE r.is_deleted = false
-              AND r.pickup_lat IS NOT NULL 
+              AND r.pickup_lat IS NOT NULL
               AND r.pickup_lng IS NOT NULL
               AND r.created_at >= :from AND r.created_at <= :to
             ORDER BY r.created_at DESC
             LIMIT 150
             """, nativeQuery = true)
     List<Object[]> getIncidentMapPoints(
+            @Param("from") OffsetDateTime from,
+            @Param("to") OffsetDateTime to);
+
+    /**
+     * Lấy danh sách sự cố trong kỳ để chuẩn hóa tên tuyến đường và phân tích mật độ tuyến đường nóng.
+     */
+    @Query(value = """
+            SELECT 
+                r.id,
+                COALESCE(NULLIF(TRIM(r.pickup_address), ''), 'Khu vực chưa xác định') AS pickup_address,
+                COALESCE(r.vehicle_type, 'MOTORBIKE') AS vehicle_type,
+                COALESCE(r.issue_type, 'OTHER') AS issue_type,
+                r.garage_id,
+                r.pickup_lat,
+                r.pickup_lng
+            FROM rescue_requests r
+            WHERE r.is_deleted = false
+              AND r.created_at >= :from AND r.created_at <= :to
+            ORDER BY r.created_at DESC
+            """, nativeQuery = true)
+    List<Object[]> findIncidentRoutesRaw(
             @Param("from") OffsetDateTime from,
             @Param("to") OffsetDateTime to);
 

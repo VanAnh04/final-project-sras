@@ -279,8 +279,13 @@ export default function CreateQuoteScreen() {
         const res = await rescueApi.getOne(requestId);
         if (alive) {
           setJob(res);
-          if (res?.photos && res.photos.length > 0) {
-            setPhotoUri(resolveFileUrl(res.photos[0]) ?? null);
+          // Chỉ lấy ảnh minh chứng do nhân viên đã chụp tại hiện trường (diagnosisPhotos),
+          // KHÔNG lấy ảnh sự cố khách gửi ban đầu / gửi AI phân tích (res.photos / res.customerPhotos).
+          const staffDiagPhotos = Array.isArray((res as any)?.diagnosisPhotos)
+            ? (res as any).diagnosisPhotos
+            : [];
+          if (staffDiagPhotos.length > 0) {
+            setPhotoUri(resolveFileUrl(staffDiagPhotos[0]) ?? null);
           } else {
             setPhotoUri(null);
           }

@@ -51,8 +51,8 @@ const CURRENT_STEP = 1;
 const TOTAL_STEPS = 3;
 const FAR_THRESHOLD_M = 200; // cảnh báo khi ghim lệch GPS thực quá mức này
 
-// Vị trí mặc định dự phòng (TP.HCM) nếu không đọc được GPS và không có param
-const DEFAULT = { lat: 10.776, lng: 106.7009 };
+// Vị trí mặc định dự phòng (Đà Nẵng) nếu không đọc được GPS và không có param
+const DEFAULT = { lat: 16.0678, lng: 108.2208 };
 
 type RecentLoc = { address: string; lat: number; lng: number };
 

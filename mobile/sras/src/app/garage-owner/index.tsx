@@ -134,14 +134,27 @@ export default function GarageOwnerHomeScreen() {
   const [showAlertsModal, setShowAlertsModal] = useState(false);
   const [selectedAlertNotif, setSelectedAlertNotif] = useState<NotificationDto | null>(null);
 
-  const homeParams = useLocalSearchParams<{ openNotif?: string }>();
+  const homeParams = useLocalSearchParams<{ openNotif?: string; notifId?: string }>();
 
   useEffect(() => {
     if (homeParams.openNotif === '1') {
-      setShowAlertsModal(true);
-      router.setParams({ openNotif: undefined });
+      const targetNotifId = homeParams.notifId ? Number(homeParams.notifId) : null;
+      (async () => {
+        try {
+          const list = await notificationApi.getRecent();
+          if (Array.isArray(list)) {
+            setNotifications(list);
+            if (targetNotifId) {
+              const matched = list.find((n) => Number(n.id) === targetNotifId) || null;
+              setSelectedAlertNotif(matched);
+            }
+          }
+        } catch {}
+        setShowAlertsModal(true);
+      })();
+      router.setParams({ openNotif: undefined, notifId: undefined });
     }
-  }, [homeParams.openNotif]);
+  }, [homeParams.openNotif, homeParams.notifId]);
 
   const mapHtml = useMemo(() => buildHomeMapHtml(DEFAULT.lat, DEFAULT.lng), []);
 
