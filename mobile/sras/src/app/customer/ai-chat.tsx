@@ -308,7 +308,8 @@ export default function AiChatScreen() {
 
         setMessages((prev) => [...prev, botMsg]);
       } catch (e: any) {
-        console.error('[AiChat] send error:', e);
+        // warn thay vì error: lỗi đã được báo trong khung chat, không bật màn hình đỏ của Expo khi dev
+        console.warn('[AiChat] send error:', e?.message || e);
         const errMsg: MessageItem = {
           id: String(Date.now() + 1),
           role: 'assistant',

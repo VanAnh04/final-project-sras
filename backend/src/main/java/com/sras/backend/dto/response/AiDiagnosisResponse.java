@@ -47,4 +47,16 @@ public class AiDiagnosisResponse {
 
     /** Số lần xe đã từng gặp sự cố tại đoạn đường/khu vực này */
     private Integer locationIncidentCount;
+
+    /** Loại xe AI nhận ra trong ảnh: CAR, MOTORBIKE, NOT_VEHICLE, UNCLEAR, NO_PHOTO */
+    private String imageVehicleType;
+
+    /** true nếu ảnh không khớp loại xe khách chọn hoặc không liên quan đến xe → không chẩn đoán */
+    private Boolean invalidImage;
+
+    /** Loại xe mà mô tả nói là xe bị hỏng của khách: CAR, MOTORBIKE, NOT_MENTIONED */
+    private String symptomVehicleType;
+
+    /** true nếu mô tả nói về loại xe khác loại khách chọn (vd: chọn ô tô nhưng ghi "xe máy bị thủng lốp") → không chẩn đoán */
+    private Boolean invalidDescription;
 }

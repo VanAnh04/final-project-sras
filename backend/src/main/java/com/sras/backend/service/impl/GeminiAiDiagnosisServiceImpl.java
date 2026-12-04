@@ -17,7 +17,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestTemplate;
 
@@ -58,7 +61,11 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
     private final RatingRepository ratingRepository;
     private final GarageStaffRepository garageStaffRepository;
     private final GeminiApiKeyProvider geminiApiKeyProvider;
+    private final AiChatGroundingBuilder chatGroundingBuilder;
+    private final PlatformTransactionManager transactionManager;
     private final RestTemplate restTemplate = createRestTemplate();
+    // Chat chờ lâu hơn: lúc Gemini đông, 8s hay bị "Read timed out" dù prompt đã gọn
+    private final RestTemplate chatRestTemplate = createRestTemplate((int) CHAT_READ_TIMEOUT_MS);
     private final List<JsonNode> faultKnowledgeBase = new ArrayList<>();
 
     @PostConstruct
@@ -154,10 +161,14 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
     }
 
     private static RestTemplate createRestTemplate() {
+        return createRestTemplate(8000);
+    }
+
+    private static RestTemplate createRestTemplate(int readTimeoutMs) {
         org.springframework.http.client.SimpleClientHttpRequestFactory factory =
                 new org.springframework.http.client.SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(5000);
-        factory.setReadTimeout(8000);
+        factory.setReadTimeout(readTimeoutMs);
         return new RestTemplate(factory);
     }
 
@@ -171,6 +182,37 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             "gemini-3-flash-preview",
             "gemini-3.1-flash-lite-preview"
     );
+
+    // Mã sự cố mà màn rescue-describe (mobile) nhận được khi khách bấm xác nhận đề xuất của Trợ lý AI
+    private static final Set<String> CHAT_ISSUE_TYPES = Set.of(
+            "OUT_OF_FUEL", "FLAT_TIRE", "DEAD_BATTERY", "ENGINE_FAILURE", "ACCIDENT", "OTHER");
+
+    // So khớp theo nguyên từ (tránh "yêu" khớp "yêu cầu", "hát" khớp "phát", "phim" khớp "phim cách nhiệt")
+    private static final java.util.regex.Pattern CHAT_OFF_TOPIC = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\p{N}])(lập trình|viết code|code python|code java|bài tập|làm thơ|bài thơ|hát|bài hát|nấu ăn|món ăn"
+                    + "|thời tiết|người yêu|tình yêu|tâm sự|chơi game|game|máy tính|laptop|xem phim|bộ phim)(?![\\p{L}\\p{N}])");
+    private static final java.util.regex.Pattern CHAT_CONFIRM = java.util.regex.Pattern.compile(
+            "^\\s*(ok|oke|okay|có|ừ|ừm|vâng|dạ|được|đồng ý|yes|đặt|chốt|gọi luôn|làm luôn)(?![\\p{L}\\p{N}])");
+    // Tin nhắn có nhắc tới xe / sự cố thì không coi là ngoài phạm vi
+    private static final java.util.regex.Pattern CHAT_VEHICLE_CONTEXT = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\p{N}])(xe|ô tô|oto|lốp|săm|gara|garage|cứu hộ|động cơ|ắc quy|acquy|xăng|dầu|nhớt|phanh|thợ"
+                    + "|sửa|hỏng|chết máy|nổ máy|khởi động)(?![\\p{L}\\p{N}])");
+
+    private static final Map<String, String> CHAT_ENUM_LABELS = Map.of(
+            "FLAT_TIRE", "thủng lốp",
+            "DEAD_BATTERY", "hết ắc quy",
+            "OUT_OF_FUEL", "hết xăng",
+            "ENGINE_FAILURE", "chết máy / hỏng động cơ",
+            "ACCIDENT", "tai nạn / va chạm",
+            "TOWING", "kéo xe",
+            "OTHER", "sự cố khác",
+            "MOTORBIKE", "xe máy",
+            "CAR", "ô tô");
+    private static final java.util.regex.Pattern CHAT_ENUM_CODE = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\p{N}_])(" + String.join("|", CHAT_ENUM_LABELS.keySet()) + ")(?![\\p{L}\\p{N}_])");
+    // Mã nội bộ khác (HD_..., DASH_LIGHT_...) kèm ngoặc / in đậm bao quanh
+    private static final java.util.regex.Pattern CHAT_LEFTOVER_CODE = java.util.regex.Pattern.compile(
+            "[ \\t]*\\(?\\*{0,2}(?<![\\p{L}\\p{N}_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\\p{L}\\p{N}_])\\*{0,2}\\)?");
 
     private static final List<String> AUDIO_MODELS = List.of(
             "gemini-3.5-flash-lite",
@@ -259,7 +301,9 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
     @Override
     public AiDiagnosisResponse diagnoseBreakdown(User customer, AiDiagnosisRequest request) {
         String symptom = request.getSymptomDescription() != null ? request.getSymptomDescription().trim() : "";
-        String vehicleType = StringUtils.hasText(request.getVehicleType()) ? request.getVehicleType().trim() : "MOTORBIKE";
+        // Loại xe khách chọn trên màn hình là nguồn sự thật; chuẩn hoá để so sánh "CAR" không phân biệt hoa/thường
+        String requestedVehicleType = StringUtils.hasText(request.getVehicleType()) ? request.getVehicleType().trim().toUpperCase() : null;
+        String vehicleType = requestedVehicleType != null ? requestedVehicleType : "MOTORBIKE";
         String vehicleModel = StringUtils.hasText(request.getVehicleModel()) ? request.getVehicleModel().trim() : (vehicleType.equals("CAR") ? "Ô tô phổ thông" : "Xe máy phổ thông");
 
         // Ngữ cảnh cá nhân hoá
@@ -272,13 +316,26 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             // 1. Cá nhân hoá theo xe của khách hàng
             CustomerVehicle vehicle = null;
             if (request.getCustomerVehicleId() != null) {
-                vehicle = customerVehicleRepository.findById(request.getCustomerVehicleId()).orElse(null);
+                vehicle = customerVehicleRepository.findById(request.getCustomerVehicleId())
+                        .filter(v -> v.getCustomer() != null && v.getCustomer().getId().equals(customer.getId()))
+                        .orElse(null);
             }
             if (vehicle == null) {
+                // Không có xe cụ thể: chỉ lấy xe đã lưu CÙNG loại khách đang chọn,
+                // tránh trường hợp chọn Ô tô nhưng xe mặc định là xe máy → AI chẩn đoán thành xe máy
                 List<CustomerVehicle> myVehicles = customerVehicleRepository.findByCustomerAndIsDeletedFalse(customer);
                 if (myVehicles != null && !myVehicles.isEmpty()) {
-                    vehicle = myVehicles.stream().filter(v -> Boolean.TRUE.equals(v.getIsDefault())).findFirst().orElse(myVehicles.get(0));
+                    List<CustomerVehicle> candidates = myVehicles.stream()
+                            .filter(v -> requestedVehicleType == null || v.getVehicleType().name().equals(requestedVehicleType))
+                            .toList();
+                    if (!candidates.isEmpty()) {
+                        vehicle = candidates.stream().filter(v -> Boolean.TRUE.equals(v.getIsDefault())).findFirst().orElse(candidates.get(0));
+                    }
                 }
+            }
+            if (vehicle != null && requestedVehicleType != null && !vehicle.getVehicleType().name().equals(requestedVehicleType)) {
+                // Xe được gửi lên không khớp loại khách chọn → bỏ qua, giữ loại xe khách chọn
+                vehicle = null;
             }
 
             if (vehicle != null) {
@@ -416,6 +473,23 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                            "Vui lòng chụp lại ảnh cận cảnh bộ phận xe nghi ngờ bị hỏng",
                            "Hoặc mô tả chi tiết biểu hiện của xe bằng giọng nói/tin nhắn"
                          ]
+                     + TRƯỜNG HỢP 3 (Có ảnh - BẮT BUỘC xác định loại xe trong ảnh, trả về trường "imageVehicleType"):
+                       * "CAR": ảnh là ô tô, hoặc bộ phận rõ ràng của ô tô (lốp/mâm ô tô, táp-lô ô tô, khoang máy ô tô, vô-lăng).
+                       * "MOTORBIKE": ảnh là xe máy / xe tay ga / xe điện 2 bánh, hoặc bộ phận rõ ràng của xe 2 bánh (lốp xe máy, đồng hồ xe máy, yên xe, sên dĩa).
+                       * "NOT_VEHICLE": ảnh không có xe cộ hay bộ phận xe (người, đồ ăn, phong cảnh, giấy tờ, ảnh đen/mờ không thấy gì).
+                       * "UNCLEAR": ảnh có bộ phận xe nhưng THẬT SỰ không thể phân biệt ô tô hay xe máy (ví dụ: cận cảnh bình ắc quy rời).
+                       * Nếu KHÔNG có ảnh: "imageVehicleType": "NO_PHOTO".
+                       * Nếu loại xe trong ảnh KHÁC "Loại phương tiện" tài xế đã chọn: KHÔNG chẩn đoán, chỉ cần trả đúng "imageVehicleType" (hệ thống sẽ tự báo ảnh không hợp lệ).
+                     + TRƯỜNG HỢP 4 (BẮT BUỘC xác định loại xe mà MÔ TẢ nói là XE BỊ HỎNG CỦA TÀI XẾ, trả về trường "symptomVehicleType"):
+                       * CHỈ đọc câu chữ mô tả một cách ĐỘC LẬP: KHÔNG dựa vào ảnh, KHÔNG dựa vào "Loại phương tiện" hay "Dòng xe chi tiết" đã chọn.
+                         Ví dụ: chọn ô tô + ảnh ô tô + mô tả "xe máy bị thủng lốp" → "symptomVehicleType": "MOTORBIKE" (mô tả sai, dù ảnh đúng).
+                       * "CAR": mô tả nói rõ xe bị hỏng của tài xế là ô tô / xe hơi / xe 4 bánh / bán tải, hoặc nêu tên dòng ô tô (Mazda 3, Vios, CR-V, VF8...).
+                       * "MOTORBIKE": mô tả nói rõ xe bị hỏng của tài xế là xe máy / xe tay ga / xe số / xe côn tay / mô tô / xe 2 bánh, hoặc nêu tên dòng xe máy (Wave, Vision, SH, Exciter, Air Blade...).
+                       * "NOT_MENTIONED": mô tả chỉ nói chung chung "xe", không nêu loại xe, hoặc không có mô tả.
+                       * CHỈ tính xe bị hỏng của tài xế. Xe của người khác được nhắc tới (ví dụ: "xe máy của tôi bị ô tô quẹt") KHÔNG tính → trường hợp này là "MOTORBIKE".
+                       * Nếu "symptomVehicleType" KHÁC "Loại phương tiện" tài xế đã chọn: KHÔNG chẩn đoán, chỉ cần trả đúng "symptomVehicleType" (hệ thống sẽ tự báo mô tả không hợp lệ).
+                     + Với ẢNH: CHỈ SO SÁNH LOẠI XE (ô tô hay xe máy). TUYỆT ĐỐI KHÔNG từ chối chẩn đoán vì hãng / dòng xe / màu xe trong ảnh khác "Dòng xe chi tiết" đã khai
+                       (ví dụ: khai Mazda 3 nhưng ảnh thấy logo Nissan trên mâm → vẫn là ô tô, vẫn chẩn đoán bình thường theo sự cố nhìn thấy).
                    - Nếu có hình ảnh hoặc mô tả liên quan đến sự cố xe: Hãy quan sát thật kỹ để chẩn đoán chính xác:
                      + Nếu thấy bánh xe / lốp xe (bị xẹp, cán đinh, rách, nứt, non hơi, cong méo vành) -> BẮT BUỘC chẩn đoán là sự cố thủng lốp / xẹp lốp (mã "FLAT_TIRE"), dịch vụ "Vá lốp / Thay lốp lưu động", KHÔNG ĐƯỢC đoán mơ hồ.
                      + Nếu thấy bảng đồng hồ táp-lô có đèn báo (check engine, bình ắc quy, áp suất dầu, nhiệt độ két nước) -> chỉ rõ lỗi của đèn báo đó.
@@ -469,7 +543,9 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                   "troubleshootingSteps": [
                     "Bước kiểm tra nhanh 1",
                     "Bước kiểm tra nhanh 2"
-                  ]
+                  ],
+                  "imageVehicleType": "CAR hoặc MOTORBIKE hoặc NOT_VEHICLE hoặc UNCLEAR hoặc NO_PHOTO",
+                  "symptomVehicleType": "CAR hoặc MOTORBIKE hoặc NOT_MENTIONED"
                 }
                 """;
 
@@ -496,8 +572,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         parts.add(Map.of("text", promptText.toString()));
 
         // Nạp ảnh nếu có (tối đa 2 ảnh đầu tiên để tối ưu tốc độ)
+        int count = 0;
         if (photoUrls != null && !photoUrls.isEmpty()) {
-            int count = 0;
             for (String photoUrl : photoUrls) {
                 if (count >= 2) break;
                 try {
@@ -561,7 +637,78 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         }
 
         jsonText = cleanJsonOutput(jsonText);
-        return objectMapper.readValue(jsonText, AiDiagnosisResponse.class);
+        AiDiagnosisResponse result = objectMapper.readValue(jsonText, AiDiagnosisResponse.class);
+        return enforceInputMatchesVehicle(result, vehicleType, count > 0, StringUtils.hasText(symptom));
+    }
+
+    /**
+     * Ảnh và mô tả phải khớp loại xe khách chọn thì mới chẩn đoán. Ví dụ chọn ô tô mà gửi ảnh xe máy,
+     * hoặc mô tả "xe máy bị thủng lốp" → trả "Ảnh/Mô tả không hợp lệ". Backend tự kiểm tra, không phó mặc cho AI.
+     */
+    private AiDiagnosisResponse enforceInputMatchesVehicle(AiDiagnosisResponse result, String vehicleType,
+                                                           boolean hasAttachedPhotos, boolean hasSymptom) {
+        String image = !hasAttachedPhotos ? "NO_PHOTO"
+                : result.getImageVehicleType() != null ? result.getImageVehicleType().trim().toUpperCase() : "UNCLEAR";
+        String described = !hasSymptom ? "NOT_MENTIONED"
+                : result.getSymptomVehicleType() != null ? result.getSymptomVehicleType().trim().toUpperCase() : "NOT_MENTIONED";
+        result.setImageVehicleType(image);
+        result.setSymptomVehicleType(described);
+
+        String selectedLabel = "CAR".equals(vehicleType) ? "ô tô" : "xe máy";
+        String issue;
+        String advice;
+        String retryStep;
+        boolean invalidImage = false;
+        boolean invalidDescription = false;
+
+        if ("NOT_VEHICLE".equals(image)) {
+            invalidImage = true;
+            issue = "Ảnh không hợp lệ: ảnh không liên quan đến xe";
+            advice = String.format("Ảnh bạn gửi không phải là %s. Vui lòng chụp đúng chiếc %s đang gặp sự cố (lốp, táp-lô, động cơ...) để AI chẩn đoán.",
+                    selectedLabel, selectedLabel);
+            retryStep = "Chụp lại ảnh đúng chiếc " + selectedLabel + " đang gặp sự cố";
+        } else if (isOtherVehicleType(image, vehicleType)) {
+            invalidImage = true;
+            String imageLabel = "CAR".equals(image) ? "ô tô" : "xe máy";
+            issue = String.format("Ảnh không hợp lệ: ảnh là %s, không khớp loại xe đã chọn (%s)", imageLabel, selectedLabel);
+            advice = String.format("Bạn đã chọn %s nhưng ảnh gửi lên là %s. Vui lòng chụp lại đúng chiếc %s đang gặp sự cố, hoặc đổi loại xe thành %s nếu bạn chọn nhầm.",
+                    selectedLabel, imageLabel, selectedLabel, imageLabel);
+            retryStep = "Chụp lại ảnh đúng chiếc " + selectedLabel + " đang gặp sự cố";
+        } else if (isOtherVehicleType(described, vehicleType)) {
+            invalidDescription = true;
+            String describedLabel = "CAR".equals(described) ? "ô tô" : "xe máy";
+            issue = String.format("Mô tả không hợp lệ: mô tả nói về %s, không khớp loại xe đã chọn (%s)", describedLabel, selectedLabel);
+            advice = String.format("Bạn đã chọn %s nhưng mô tả lại nói về %s. Vui lòng sửa mô tả đúng với chiếc %s đang gặp sự cố, hoặc đổi loại xe thành %s nếu bạn chọn nhầm.",
+                    selectedLabel, describedLabel, selectedLabel, describedLabel);
+            retryStep = "Sửa lại mô tả đúng với chiếc " + selectedLabel + " đang gặp sự cố";
+        } else {
+            result.setInvalidImage(false);
+            result.setInvalidDescription(false);
+            return result;
+        }
+
+        log.info("[Gemini AI] Đầu vào không khớp loại xe: khách chọn {}, ảnh={}, mô tả={}", vehicleType, image, described);
+        return AiDiagnosisResponse.builder()
+                .diagnosedIssue(issue)
+                .confidence("THAP")
+                .confidenceScore(10)
+                .severity("NHE")
+                .emergencyAdvice(advice)
+                .suggestedIssueType("OTHER")
+                .suggestedService(invalidImage ? "Chụp lại ảnh đúng xe" : "Sửa lại mô tả đúng xe")
+                .autoFilledNote(invalidImage ? "Cần thợ kiểm tra trực tiếp (ảnh gửi không hợp lệ)" : "Cần thợ kiểm tra trực tiếp (mô tả không khớp loại xe)")
+                .troubleshootingSteps(List.of(
+                        retryStep,
+                        "Kiểm tra lại loại xe đã chọn (Xe máy / Ô tô)"))
+                .imageVehicleType(image)
+                .symptomVehicleType(described)
+                .invalidImage(invalidImage)
+                .invalidDescription(invalidDescription)
+                .build();
+    }
+
+    private boolean isOtherVehicleType(String detected, String selected) {
+        return ("CAR".equals(detected) || "MOTORBIKE".equals(detected)) && !detected.equals(selected);
     }
 
     private String extractFileNameFromUrl(String url) {
@@ -943,7 +1090,19 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         return transcribed;
     }
 
+    // App chờ tối đa 60s (aiApi.chat) → dừng thử Gemini sau 44s để kịp trả lời bằng fallback
+    static final long CHAT_TIME_BUDGET_MS = 44_000L;
+    static final long CHAT_READ_TIMEOUT_MS = 15_000L;
+    // Một lần gọi Gemini tối đa ~20s (connect 5s + read 15s); còn ít hơn thì không thử nữa
+    static final long CHAT_MIN_ATTEMPT_MS = 5_000L + CHAT_READ_TIMEOUT_MS;
+    static final int CHAT_MAX_MODELS = 2;
+
+    /**
+     * Không giữ transaction/kết nối DB trong lúc chờ Gemini (có thể tới vài chục giây):
+     * dữ liệu DB lấy trong transaction ngắn của {@link AiChatGroundingBuilder}, fallback chạy transaction riêng.
+     */
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AiChatResponse chat(AiChatRequest request) {
         if (request == null || request.getMessages() == null || request.getMessages().isEmpty()) {
             return AiChatResponse.builder()
@@ -954,21 +1113,34 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
 
         if (!geminiApiKeyProvider.hasKeys()) {
             log.warn("[Gemini AI] GEMINI_API_KEY is not configured. Using rule-based fallback chat.");
-            return fallbackRuleBasedChat(request);
+            return fallbackChatInTransaction(request);
         }
 
-        Set<String> modelsToTry = new LinkedHashSet<>();
+        long deadline = System.currentTimeMillis() + CHAT_TIME_BUDGET_MS;
+        Set<String> candidates = new LinkedHashSet<>();
         if (StringUtils.hasText(geminiModel)) {
-            modelsToTry.add(geminiModel);
+            candidates.add(geminiModel);
         }
-        modelsToTry.addAll(CANDIDATE_MODELS);
+        candidates.addAll(CANDIDATE_MODELS);
+        List<String> modelsToTry = candidates.stream().limit(CHAT_MAX_MODELS).toList();
+
+        List<Map<String, Object>> chatParts;
+        try {
+            chatParts = buildChatParts(request);
+        } catch (Exception ex) {
+            log.error("[Gemini AI] Không dựng được prompt chat, dùng fallback: {}", ex.getMessage());
+            return fallbackChatInTransaction(request);
+        }
 
         try {
             return geminiApiKeyProvider.executeWithFailover(activeKey -> {
                 Exception lastEx = null;
                 for (String model : modelsToTry) {
+                    if (deadline - System.currentTimeMillis() < CHAT_MIN_ATTEMPT_MS) {
+                        throw new java.util.concurrent.TimeoutException("Hết thời gian chờ Gemini cho tin nhắn chat");
+                    }
                     try {
-                        return callGeminiChat(activeKey, model, request);
+                        return callGeminiChat(activeKey, model, chatParts);
                     } catch (Exception e) {
                         lastEx = e;
                         log.warn("[Gemini AI] Chat model {} với key {} failed ({}). Thử model tiếp theo...",
@@ -979,8 +1151,48 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             });
         } catch (Exception ex) {
             log.error("[Gemini AI] All chat candidate models & keys failed. Falling back to rule-based chat: {}", ex.getMessage());
-            return fallbackRuleBasedChat(request);
+            return fallbackChatInTransaction(request);
         }
+    }
+
+    /** Khoảng cách đường bộ như app: lấy từ /nearby nếu có, ngoài bán kính thì ước tính (chim bay × 1,3) */
+    private static double fbDistanceKm(Garage g, double lat, double lng,
+                                       Map<Long, com.sras.backend.dto.response.NearbyGarageResponse> near) {
+        com.sras.backend.dto.response.NearbyGarageResponse n = near.get(g.getId());
+        if (n != null && n.getDistanceKm() != null) return n.getDistanceKm();
+        double crow = 6371.0 * 2 * Math.asin(Math.sqrt(Math.pow(Math.sin(Math.toRadians(g.getLat() - lat) / 2), 2)
+                + Math.cos(Math.toRadians(lat)) * Math.cos(Math.toRadians(g.getLat()))
+                * Math.pow(Math.sin(Math.toRadians(g.getLng() - lng) / 2), 2)));
+        return Math.round(crow * 1.30 * 10.0) / 10.0;
+    }
+
+    private Map<Long, com.sras.backend.dto.response.NearbyGarageResponse> loadNearbyForFallback(Double lat, Double lng, String vType) {
+        try {
+            return chatGroundingBuilder.nearbyGarages(lat, lng, "CAR".equals(vType)
+                    ? com.sras.backend.entity.enums.VehicleType.CAR : com.sras.backend.entity.enums.VehicleType.MOTORBIKE);
+        } catch (Exception ex) {
+            log.warn("Cannot load nearby garages in fallback: {}", ex.getMessage());
+            return Map.of();
+        }
+    }
+
+    /** Chỉ gắn gara vào đề xuất khi gara đó đang nhận đơn được; ngược lại null → hệ thống tự điều phối */
+    private static Long fbAvailableGarageId(Garage g, Map<Long, com.sras.backend.dto.response.NearbyGarageResponse> near) {
+        com.sras.backend.dto.response.NearbyGarageResponse n = near.get(g.getId());
+        return n != null && Boolean.TRUE.equals(n.getAvailable()) ? g.getId() : null;
+    }
+
+    private AiChatResponse fallbackChatInTransaction(AiChatRequest request) {
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        tx.setReadOnly(true);
+        AiChatResponse resp = tx.execute(status -> fallbackRuleBasedChat(request));
+        // Chưa có GPS mà đã đề xuất cứu hộ → nhắc khách cho vị trí (giống bản Gemini)
+        if (resp != null && Boolean.TRUE.equals(resp.getIsRescueProposal())
+                && (request.getLat() == null || request.getLng() == null)
+                && resp.getReply() != null && !resp.getReply().contains("vị trí")) {
+            resp.setReply(resp.getReply() + "\n\n📍 Bạn vui lòng bật định vị hoặc cho tôi biết bạn đang ở đâu để gara tìm đến đúng chỗ nhé!");
+        }
+        return resp;
     }
 
     private double calculateDistanceKm(double lat1, double lng1, double lat2, double lng2) {
@@ -994,207 +1206,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         return Math.round(earthRadius * c * 10.0) / 10.0;
     }
 
-    private String buildDatabaseGroundingContext(Double userLat, Double userLng, String vehicleType) {
-        StringBuilder sb = new StringBuilder();
-        try {
-            List<Garage> allApproved = garageRepository.findByStatusAndIsDeletedFalse(GarageStatus.APPROVED);
-            if (allApproved == null || allApproved.isEmpty()) {
-                sb.append("Hiện tại chưa có gara nào được phê duyệt trong hệ thống.\n");
-                return sb.toString();
-            }
-
-            // 1. Thống kê tải công việc theo thời gian thực (số ca cứu hộ đang xử lý của từng Gara)
-            List<RescueStatus> activeStatuses = List.of(
-                    RescueStatus.ACCEPTED,
-                    RescueStatus.ASSIGNED,
-                    RescueStatus.EN_ROUTE,
-                    RescueStatus.ARRIVED,
-                    RescueStatus.DIAGNOSED,
-                    RescueStatus.REPAIRING_ONSITE,
-                    RescueStatus.TOWING,
-                    RescueStatus.TOW_TO_GARAGE
-            );
-            Map<Long, Long> activeOrdersByGarage = new HashMap<>();
-            try {
-                List<Object[]> rawCounts = rescueRequestRepository.countActiveRequestsGroupedByGarage(activeStatuses);
-                if (rawCounts != null) {
-                    for (Object[] row : rawCounts) {
-                        if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
-                            activeOrdersByGarage.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
-                        }
-                    }
-                }
-            } catch (Exception ex) {
-                log.warn("[Gemini AI] Lỗi lấy số đơn active theo gara: {}", ex.getMessage());
-            }
-
-            // 2. Lấy dữ liệu đánh giá thực tế từ bảng ratings qua ratingRepository
-            List<Long> allGarageIds = allApproved.stream().map(Garage::getId).toList();
-            Map<Long, RatingRepository.GarageRatingAgg> ratingAggMap = new HashMap<>();
-            try {
-                List<RatingRepository.GarageRatingAgg> aggList = ratingRepository.aggregateByGarages(allGarageIds);
-                if (aggList != null) {
-                    for (RatingRepository.GarageRatingAgg agg : aggList) {
-                        if (agg != null && agg.getGarageId() != null) {
-                            ratingAggMap.put(agg.getGarageId(), agg);
-                        }
-                    }
-                }
-            } catch (Exception ex) {
-                log.warn("[Gemini AI] Lỗi lấy aggregateByGarages: {}", ex.getMessage());
-            }
-
-            // BẢNG XẾP HẠNG GARA UY TÍN NHẤT (DỰA 100% TRÊN BẢNG RATINGS THỰC TẾ TRONG DATABASE)
-            List<Garage> ratedGarages = allApproved.stream()
-                    .filter(g -> {
-                        RatingRepository.GarageRatingAgg a = ratingAggMap.get(g.getId());
-                        return a != null && a.getCnt() != null && a.getCnt() > 0;
-                    })
-                    .sorted((g1, g2) -> {
-                        RatingRepository.GarageRatingAgg a1 = ratingAggMap.get(g1.getId());
-                        RatingRepository.GarageRatingAgg a2 = ratingAggMap.get(g2.getId());
-                        double r1 = (a1 != null && a1.getAvgStars() != null) ? a1.getAvgStars() : 0.0;
-                        double r2 = (a2 != null && a2.getAvgStars() != null) ? a2.getAvgStars() : 0.0;
-                        int cmp = Double.compare(r2, r1);
-                        if (cmp != 0) return cmp;
-                        long c1 = (a1 != null && a1.getCnt() != null) ? a1.getCnt() : 0L;
-                        long c2 = (a2 != null && a2.getCnt() != null) ? a2.getCnt() : 0L;
-                        return Long.compare(c2, c1);
-                    })
-                    .toList();
-
-            sb.append("=== BẢNG XẾP HẠNG GARA UY TÍN NHẤT (DỮ LIỆU ĐÁNH GIÁ THỰC TẾ TỪ KHÁCH HÀNG) ===\n");
-            if (ratedGarages.isEmpty()) {
-                sb.append("• Hiện tại tất cả các gara trong hệ thống đều là gara mới tham gia và CHƯA CÓ bất kỳ lượt đánh giá sao nào từ khách hàng trên hệ thống SRAS.\n");
-            } else {
-                // CHỈ LẤY ĐÚNG DUY NHẤT 1 GARA ĐỨNG ĐẦU BẢNG XẾP HẠNG
-                Garage top1 = ratedGarages.get(0);
-                RatingRepository.GarageRatingAgg a = ratingAggMap.get(top1.getId());
-                long count = a.getCnt();
-                double score = a.getAvgStars() != null ? Math.round(a.getAvgStars() * 10.0) / 10.0 : 5.0;
-                long orders = activeOrdersByGarage.getOrDefault(top1.getId(), 0L);
-                sb.append(String.format("• GARA CÓ ĐIỂM ĐÁNH GIÁ CAO NHẤT HIỆN TẠI (DUY NHẤT 1 GARA): \"%s\" [Mã hệ thống: %d - TUYỆT ĐỐI KHÔNG IN ID RA CÂU TRẢ LỜI] — ⭐ %.1f/5.0 sao (chính xác từ %d lượt đánh giá thực tế) — Trạng thái: %s — Tải việc: %s\n",
-                        top1.getName(), top1.getId(), score, count,
-                        Boolean.TRUE.equals(top1.getIsOnline()) ? "🟢 Đang trực Online" : "⚪ Ngoại tuyến",
-                        orders == 0 ? "Rất rảnh (0 đơn)" : (orders <= 2 ? orders + " đơn đang làm" : "Đang bận (" + orders + " đơn)")));
-            }
-            sb.append("\n");
-
-            // Sắp xếp gara theo khoảng cách gần nhất nếu có GPS khách
-            if (userLat != null && userLng != null) {
-                allApproved.sort((g1, g2) -> {
-                    Double d1 = (g1.getLat() != null && g1.getLng() != null)
-                            ? calculateDistanceKm(userLat, userLng, g1.getLat(), g1.getLng()) : 999999.0;
-                    Double d2 = (g2.getLat() != null && g2.getLng() != null)
-                            ? calculateDistanceKm(userLat, userLng, g2.getLat(), g2.getLng()) : 999999.0;
-                    return d1.compareTo(d2);
-                });
-            }
-
-            sb.append("DANH SÁCH CHI TIẾT CÁC GARA TRONG HỆ THỐNG SRAS (DATABASE LIVE):\n");
-            for (int i = 0; i < allApproved.size(); i++) {
-                Garage g = allApproved.get(i);
-                boolean isOnline = Boolean.TRUE.equals(g.getIsOnline());
-                long activeOrders = activeOrdersByGarage.getOrDefault(g.getId(), 0L);
-
-                String busyStatus;
-                if (activeOrders == 0) {
-                    busyStatus = "RẤT RẢNH (Hiện có 0 ca cứu hộ đang làm, thợ sẵn sàng xuất phát cứu hộ ngay tức thì)";
-                } else if (activeOrders <= 2) {
-                    busyStatus = String.format("BẬN VỪA PHẢI (Đang xử lý %d ca cứu hộ, thợ vẫn đáp ứng được đơn tiếp theo)", activeOrders);
-                } else {
-                    busyStatus = String.format("ĐANG RẤT BẬN / QUÁ TẢI (Đang có %d ca cứu hộ đang xử lý, khách có thể phải chờ lâu hơn)", activeOrders);
-                }
-
-                RatingRepository.GarageRatingAgg a = ratingAggMap.get(g.getId());
-                long rCount = (a != null && a.getCnt() != null) ? a.getCnt() : 0L;
-                String ratingDesc;
-                if (rCount > 0) {
-                    double rScore = (a != null && a.getAvgStars() != null) ? Math.round(a.getAvgStars() * 10.0) / 10.0 : 5.0;
-                    ratingDesc = String.format("⭐ %.1f / 5.0 sao (từ %d lượt đánh giá thực tế của khách hàng)", rScore, rCount);
-                } else {
-                    ratingDesc = "Chưa có lượt đánh giá nào từ khách hàng (đây là Gara mới tham gia hệ thống SRAS)";
-                }
-
-                sb.append(String.format("%d. Gara: \"%s\" [Mã hệ thống: %d - DÙNG CHO PROPOSED ORDER, TUYỆT ĐỐI KHÔNG IN ID RA CÂU TRẢ LỜI CHO KHÁCH]\n", i + 1, g.getName(), g.getId()));
-                sb.append(String.format("   - Trạng thái trực: %s\n", isOnline ? "ĐANG TRỰC ONLINE (SẴN SÀNG NHẬN ĐƠN NGAY)" : "NGOẠI TUYẾN / NGHỈ TRỰC"));
-                sb.append(String.format("   - Tình trạng bận/rảnh: %s\n", busyStatus));
-                sb.append(String.format("   - Đánh giá chất lượng thực tế: %s\n", ratingDesc));
-                sb.append(String.format("   - Địa chỉ: %s\n", g.getAddress() != null ? g.getAddress() : "Chưa cập nhật"));
-                String hotline = StringUtils.hasText(g.getPhone()) ? g.getPhone().trim() : (g.getOwner() != null && StringUtils.hasText(g.getOwner().getPhone()) ? g.getOwner().getPhone().trim() : "1900 6868");
-                sb.append(String.format("   - Hotline liên hệ: %s\n", hotline));
-                sb.append(String.format("   - Khả năng phục vụ: %s\n", g.getCapability() != null ? g.getCapability().name() : "Chung"));
-
-                // Lấy thông tin thợ trực
-                try {
-                    long busyStaff = garageStaffRepository.countByGarageAndIsDeletedFalseAndIsActiveTrueAndStatus(g, WorkStatus.BUSY);
-                    long availableStaff = garageStaffRepository.countByGarageAndIsDeletedFalseAndIsActiveTrueAndStatus(g, WorkStatus.FREE);
-                    long totalStaff = garageStaffRepository.countByGarageAndIsDeletedFalseAndIsActiveTrue(g);
-                    if (totalStaff > 0) {
-                        sb.append(String.format("   - Nhân sự kỹ thuật: %d thợ trực (Trong đó: %d thợ rảnh sẵn sàng đi ngay, %d thợ đang xử lý sự cố)\n",
-                                totalStaff, availableStaff, busyStaff));
-                    }
-                } catch (Exception ex) {
-                    // ignore
-                }
-
-                if (userLat != null && userLng != null && g.getLat() != null && g.getLng() != null) {
-                    double dist = calculateDistanceKm(userLat, userLng, g.getLat(), g.getLng());
-                    long travelFeeBike = Math.max(30000L, Math.round(15000.0 * dist / 1000.0) * 1000L);
-                    long travelFeeCar = Math.max(50000L, Math.round(25000.0 * dist / 1000.0) * 1000L);
-                    sb.append(String.format("   - Khoảng cách đến vị trí khách: %.1f km\n", dist));
-                    sb.append(String.format("   - Phí di chuyển dự kiến đến khách: Xe máy: %,d đ (15.000đ/km, cước sàn 30k) | Ô tô: %,d đ (25.000đ/km, cước sàn 50k)\n",
-                            travelFeeBike, travelFeeCar));
-                }
-
-                // Bảng giá riêng của gara
-                try {
-                    List<GarageServicePrice> prices = garageServicePriceRepository.findByGarage(g);
-                    if (prices != null && !prices.isEmpty()) {
-                        List<String> priceStrs = new ArrayList<>();
-                        for (GarageServicePrice p : prices) {
-                            if (Boolean.TRUE.equals(p.getIsActive()) && p.getService() != null) {
-                                priceStrs.add(String.format("%s: %,d đ", p.getService().getName(), p.getPrice()));
-                            }
-                        }
-                        if (!priceStrs.isEmpty()) {
-                            sb.append("   - Bảng giá dịch vụ niêm yết của gara: ").append(String.join(", ", priceStrs)).append("\n");
-                        }
-                    }
-                } catch (Exception ex) {
-                    // ignore
-                }
-            }
-
-            // Dịch vụ chuẩn hệ thống
-            try {
-                List<com.sras.backend.entity.Service> services = serviceRepository.findAll();
-                if (services != null && !services.isEmpty()) {
-                    sb.append("\nBẢNG GIÁ DỊCH VỤ TIÊU CHUẨN TOÀN HỆ THỐNG SRAS:\n");
-                    for (com.sras.backend.entity.Service s : services) {
-                        if (Boolean.TRUE.equals(s.getIsActive())) {
-                            sb.append(String.format("• %s: %,d đ - %,d đ / %s\n",
-                                    s.getName(),
-                                    s.getMinPrice() != null ? s.getMinPrice() : 0,
-                                    s.getMaxPrice() != null ? s.getMaxPrice() : 0,
-                                    s.getUnit() != null ? s.getUnit().name() : "Lần"));
-                        }
-                    }
-                }
-            } catch (Exception ex) {
-                // ignore
-            }
-
-        } catch (Exception e) {
-            log.error("[Gemini AI] Error building database grounding context", e);
-            sb.append("Không thể nạp dữ liệu gara trực tiếp từ database.\n");
-        }
-        return sb.toString();
-    }
-
-    private AiChatResponse callGeminiChat(String activeKey, String modelToUse, AiChatRequest request) throws Exception {
-        String endpoint = geminiApiKeyProvider.generateContentUrl(modelToUse, activeKey);
-
+    /** Prompt + ảnh cho Gemini, dựng một lần cho mỗi tin nhắn (dùng lại khi đổi model / key) */
+    private List<Map<String, Object>> buildChatParts(AiChatRequest request) {
         // 1. Nạp ảnh trước nếu có (từ photoUrls hoặc từ tin nhắn của khách)
         List<String> photosToAnalyze = new ArrayList<>();
         if (request.getPhotoUrls() != null) {
@@ -1251,22 +1264,24 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                     ? "Tọa độ GPS khách: " + request.getLat() + ", " + request.getLng()
                     : "Chưa rõ vị trí chính xác");
 
-        String vehicleContext = StringUtils.hasText(request.getVehicleType())
-                ? "Loại xe khách đang chọn: " + request.getVehicleType()
-                : "Chưa xác định rõ xe máy hay ô tô";
+        String vehicleContext = "CAR".equalsIgnoreCase(request.getVehicleType())
+                ? "Loại xe khách đang chọn: ô tô"
+                : ("MOTORBIKE".equalsIgnoreCase(request.getVehicleType())
+                    ? "Loại xe khách đang chọn: xe máy"
+                    : "Chưa xác định rõ xe máy hay ô tô");
 
-        String dbGrounding = buildDatabaseGroundingContext(request.getLat(), request.getLng(), request.getVehicleType());
-
-        // Lấy tin nhắn cuối cùng của khách để đối chiếu với kho tri thức kỹ thuật xe
+        // Tin nhắn cuối của khách (đối chiếu kho tri thức) + 3 tin gần nhất (chọn nhóm giá, dòng xe, gara được nhắc)
         String lastUserMsg = "";
-        if (request.getMessages() != null && !request.getMessages().isEmpty()) {
-            for (int i = request.getMessages().size() - 1; i >= 0; i--) {
-                if ("user".equalsIgnoreCase(request.getMessages().get(i).getRole())) {
-                    lastUserMsg = request.getMessages().get(i).getContent();
-                    break;
-                }
+        List<String> recentUserMsgs = new ArrayList<>();
+        for (int i = request.getMessages().size() - 1; i >= 0 && recentUserMsgs.size() < 3; i--) {
+            AiChatRequest.ChatMessage msg = request.getMessages().get(i);
+            if ("user".equalsIgnoreCase(msg.getRole()) && StringUtils.hasText(msg.getContent())) {
+                if (recentUserMsgs.isEmpty()) lastUserMsg = msg.getContent();
+                recentUserMsgs.add(msg.getContent());
             }
         }
+        String dbGrounding = chatGroundingBuilder.build(request.getLat(), request.getLng(), request.getVehicleType(),
+                String.join("\n", recentUserMsgs));
         String knowledgeGrounding = findRelevantKnowledgeContext(request.getVehicleType(), lastUserMsg);
         String fullGrounding = dbGrounding + (StringUtils.hasText(knowledgeGrounding) ? "\n" + knowledgeGrounding : "");
 
@@ -1316,18 +1331,25 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                      + Người dùng không quan tâm và KHÔNG ĐƯỢC thấy các mã ID kỹ thuật nội bộ này!
                      + Luôn gọi Gara bằng tên thương hiệu đầy đủ và tự nhiên (ví dụ: **Gara AutoCare Hội An**, **Gara Thành Nhân Đà Nẵng**).
                      + Mã ID chỉ được sử dụng ngầm duy nhất ở trường `garageId` trong JSON `proposedOrder` nếu có tạo đơn đề xuất.
+                   - QUY TẮC CẤM IN MÃ TIẾNG ANH (TUYỆT ĐỐI BẮT BUỘC):
+                     + Trong `reply`, `title`, `description` TUYỆT ĐỐI KHÔNG viết các mã kỹ thuật tiếng Anh như FLAT_TIRE, DEAD_BATTERY, OUT_OF_FUEL, ENGINE_FAILURE, ACCIDENT, OTHER, TOWING, MOTORBIKE, CAR.
+                     + Luôn gọi bằng tiếng Việt tự nhiên: "thủng lốp", "hết ắc quy", "hết xăng", "chết máy / hỏng động cơ", "tai nạn / va chạm", "kéo xe", "xe máy", "ô tô".
+                     + Các mã này CHỈ được dùng trong trường `issueType` và `vehicleType` của JSON `proposedOrder`.
                    - QUY TẮC ĐỊNH DẠNG VĂN BẢN (IN ĐẬM THÔNG TIN QUAN TRỌNG):
                      + Hãy chủ động sử dụng Markdown **in đậm** cho tất cả các thông tin cốt lõi trong câu trả lời để người dùng dễ đọc và nắm bắt nhanh:
                        * **Tên Gara** (ví dụ: **Gara Thành Nhân Đà Nẵng**)
                        * **Điểm đánh giá & số lượt đánh giá** (theo đúng số liệu thực tế trong dữ liệu)
                        * **Khoảng cách & thời gian ước tính** (ví dụ: **1.7 km**, **khoảng 10 phút**)
-                       * **Trạng thái hoạt động** (ví dụ: **Đang trực Online**, **Rất rảnh (0 đơn)**, **Đang xử lý 2 đơn**)
-                       * **Chi phí & giá tiền** (ví dụ: **50.000đ**, **15.000đ/km**)
+                       * **Khả năng nhận đơn** (ví dụ: **Sẵn sàng nhận đơn ngay**, **Tạm không nhận đơn**)
+                       * **Chi phí & giá tiền** (ví dụ: **20.000 đ**, **80.000 đ - 100.000 đ**)
                    - QUY TẮC VỀ DỮ LIỆU ĐÁNH GIÁ (TRUNG THỰC VÀ CHÍNH XÁC):
-                     + BẮT BUỘC trả lời chính xác theo số liệu trong 'Đánh giá chất lượng thực tế' được cung cấp ở trên.
+                     + BẮT BUỘC trả lời chính xác theo số liệu 'Đánh giá' được cung cấp ở trên.
                      + NẾU GARA CHƯA CÓ LƯỢT ĐÁNH GIÁ NÀO (Gara mới): Bắt buộc nói rõ là gara này **chưa có lượt đánh giá nào từ khách hàng (đây là Gara mới tham gia hệ thống SRAS)**. TUYỆT ĐỐI KHÔNG tự bịa số sao hay số lượng khách đánh giá!
                      + NẾU GARA ĐÃ CÓ ĐÁNH GIÁ: Nêu chính xác số điểm sao và số lượt đánh giá trong dữ liệu.
                       + TUYỆT ĐỐI KHÔNG trích dẫn nhận xét, lời bình của khách (TUYỆT ĐỐI KHÔNG viết các câu như "với nhận xét như...", "với nhận xét thực tế như...").
+                   - QUY TẮC VỀ GIÁ & KHOẢNG CÁCH (TUYỆT ĐỐI BẮT BUỘC):
+                     + Khoảng cách, thời gian thợ đến và phí cứu hộ/di chuyển ĐÃ ĐƯỢC HỆ THỐNG TÍNH SẴN trong dữ liệu trên → chép đúng số liệu, TUYỆT ĐỐI KHÔNG tự tính lại theo km hay tự đặt mức giá.
+                     + Giá sửa chữa chỉ lấy từ mục BẢNG GIÁ DỊCH VỤ LIÊN QUAN; không có trong dữ liệu thì nói giá do thợ báo sau khi kiểm tra.
                    - PHONG CÁCH TỔNG QUAN:
                      + Trả lời ngắn gọn, súc tích, đi thẳng vào trọng tâm, tự nhiên như chuyên gia kỹ thuật cứu hộ xe.
                      + KHÔNG trả lời lan man dài dòng, KHÔNG lặp lại thông tin thừa.
@@ -1335,39 +1357,38 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                      + Tập trung vào: Tên bệnh/sự cố xe, nguyên nhân cốt lõi, cách xử lý an toàn tại chỗ và hướng dẫn đặt cứu hộ nếu cần thợ.
                 4. CÁC CÂU HỎI VỀ GARA VÀ DỊCH VỤ:
                    - KHI KHÁCH HỎI "GARA NÀO ĐÁNH GIÁ CAO NHẤT?" / "GARA NÀO UY TÍN NHẤT?" / "GARA NÀO TỐT NHẤT?":
-                      + BẮT BUỘC CHỈ NÊU ĐÚNG DUY NHẤT 1 GARA CÓ ĐIỂM ĐÁNH GIÁ CAO NHẤT HIỆN TẠI TRONG "BẢNG XẾP HẠNG GARA UY TÍN NHẤT" (TUYỆT ĐỐI KHÔNG liệt kê gara thứ 2, thứ 3...).
-                      + Nêu rõ tên Gara số 1 đó, điểm số ⭐ sao thực tế và số lượt đánh giá (lấy chính xác từ mục BẢNG XẾP HẠNG, TUYỆT ĐỐI KHÔNG tự bịa số sao hay số lượng đánh giá).
+                      + BẮT BUỘC CHỈ NÊU ĐÚNG DUY NHẤT 1 GARA trong mục "GARA CÓ ĐIỂM ĐÁNH GIÁ CAO NHẤT TOÀN HỆ THỐNG" (TUYỆT ĐỐI KHÔNG liệt kê gara thứ 2, thứ 3...).
+                      + Nêu rõ tên gara đó, điểm số ⭐ sao và số lượt đánh giá (lấy chính xác từ dữ liệu, TUYỆT ĐỐI KHÔNG tự bịa).
                       + TUYỆT ĐỐI KHÔNG trích dẫn nhận xét, lời bình của khách hàng (KHÔNG viết "với nhận xét như...", "với nhận xét thực tế như...").
-                      + Nêu rõ tình trạng bận/rảnh hiện tại, trạng thái trực Online/Ngoại tuyến và khoảng cách/phí di chuyển đến chỗ khách (nếu có GPS).
+                      + Nếu gara đó không nằm trong danh sách gara quanh khách, nói rõ gara ở xa / đang ngoại tuyến và gợi ý gara phù hợp trong danh sách quanh khách.
                       + Nếu tất cả gara đều chưa có đánh giá nào, báo thật thà là các gara đều mới tham gia và chưa có đánh giá nào trên hệ thống.
                     - KHI KHÁCH HỎI "GARA NÀO BẬN?" / "GARA NÀO RẢNH?" / "GARA NÀO ĐẾN NHANH NHẤT?":
-                     + Tra cứu chỉ số "Tình trạng bận/rảnh" và "Nhân sự kỹ thuật" của các gara trong dữ liệu:
-                       * Nêu rõ Gara nào đang RẤT RẢNH (0 ca cứu hộ đang làm, thợ sẵn sàng xuất phát ngay -> đến nhanh nhất).
-                       * Nêu rõ Gara nào đang BẬN (đang có bao nhiêu ca cứu hộ đang làm, có thể phải chờ lâu hơn).
-                       * Khuyên khách nên chọn gara vừa gần, vừa đang rảnh để được cứu hộ nhanh nhất.
+                     + Tra cứu "Khả năng nhận đơn" và "Khoảng cách / thời gian thợ đến" của các gara trong dữ liệu:
+                       * Gara "SẴN SÀNG NHẬN ĐƠN NGAY" và gần nhất là gara đến nhanh nhất.
+                       * Gara "TẠM KHÔNG NHẬN ĐƠN" thì nói rõ hiện chưa nhận đơn được (không nói lý do nội bộ nào khác ngoài dữ liệu).
                    - KHI KHÁCH HỎI "NÊN CHỌN GARA NÀO?":
-                     + Phân tích đa tiêu chí: Gara đang ONLINE + Khoảng cách gần + Đang rảnh (0-1 đơn) + Đánh giá cao (> 4.5 sao) để đưa ra lời khuyên tối ưu nhất cho khách.
+                     + Ưu tiên: Sẵn sàng nhận đơn ngay + Khoảng cách gần + Đánh giá cao để đưa ra lời khuyên tối ưu nhất cho khách.
                    - KHI KHÁCH HỎI "GARA NÀO ĐANG ONLINE?" hoặc "AI ĐANG TRỰC?":
-                     + Tra cứu trong dữ liệu trên và CHỈ LIỆT KÊ các gara có trạng thái "ĐANG TRỰC ONLINE (SẴN SÀNG NHẬN ĐƠN NGAY)".
-                     + Báo rõ tên gara, địa chỉ, hotline, khoảng cách tới khách (nếu có GPS).
-                     + Nếu không có gara nào online, báo chân thật và hướng dẫn khách gọi tổng đài 1900 6868.
+                     + Các gara trong danh sách quanh khách đều đang trực online; liệt kê kèm khả năng nhận đơn, địa chỉ, hotline, khoảng cách.
+                     + Nếu không có gara nào, báo chân thật và hướng dẫn khách gọi tổng đài 1900 6868.
                    - KHI KHÁCH HỎI "GARA NÀO GẦN TÔI NHẤT?":
-                     + So sánh khoảng cách (km) và chỉ ra đúng gara có số km nhỏ nhất tới khách. Nêu rõ gara đó cách bao nhiêu km, đang Online hay Offline, địa chỉ và hotline.
+                     + Chỉ ra đúng gara có số km nhỏ nhất trong danh sách. Nêu rõ khoảng cách, khả năng nhận đơn, địa chỉ và hotline.
                    - KHI KHÁCH HỎI "DỊCH VỤ VÀ GIÁ CỦA GARA [TÊN]":
-                     + Tra cứu đúng bảng giá dịch vụ niêm yết của gara đó trong dữ liệu (hoặc giá chuẩn hệ thống).
-                   - KHI KHÁCH HỎI "NẾU TÔI ĐẶT GARA NÀY THÌ GIÁ DI CHUYỂN LÀ BAO NHIÊU?":
-                     + Trả lời chính xác khoảng cách km từ gara đó tới chỗ khách và mức phí di chuyển dự kiến theo loại xe (Xe máy: 15.000đ/km, cước sàn 30k; Ô tô: 25.000đ/km, cước sàn 50k) như đã được tính sẵn trong dữ liệu trên.
+                     + Tra cứu đúng giá niêm yết của gara đó trong mục BẢNG GIÁ DỊCH VỤ LIÊN QUAN (hoặc giá tiêu chuẩn hệ thống).
+                   - KHI KHÁCH HỎI "NẾU TÔI ĐẶT GARA NÀY THÌ PHÍ DI CHUYỂN LÀ BAO NHIÊU?":
+                     + Trả lời đúng khoảng cách và "Phí cứu hộ/di chuyển dự kiến" theo loại xe đã tính sẵn của gara đó.
                    - KHI KHÁCH CẦN GỌI CỨU HỘ HOẶC ĐỒNG Ý ĐẶT GARA:
-                     + Đặt `isRescueProposal = true` và điền đầy đủ `proposedOrder`:
-                       `garageId`: ID của gara (nếu khách chỉ định hoặc gara gần nhất),
-                       `garageName`: Tên gara,
+                     + LUÔN đặt `isRescueProposal = true` — KỂ CẢ KHI không có gara nào "SẴN SÀNG NHẬN ĐƠN NGAY" hoặc chưa có GPS. Khi đó để `garageId = null` và nói với khách: bấm xác nhận để gửi yêu cầu, hệ thống sẽ tự tìm gara phù hợp gần nhất. TUYỆT ĐỐI KHÔNG từ chối tạo đề xuất hay chỉ bảo khách tự gọi hotline.
+                     + Điền đầy đủ `proposedOrder`:
+                       `garageId`: Mã hệ thống của gara — CHỈ chọn gara có khả năng nhận đơn "SẴN SÀNG NHẬN ĐƠN NGAY" trong danh sách quanh khách (ưu tiên gara khách chỉ định, rồi gara gần nhất). Nếu không có gara nào sẵn sàng hoặc chưa có GPS: `garageId = null`, `garageName = null` (hệ thống sẽ tự điều phối) và nói rõ điều này với khách,
+                       `garageName`: Tên gara (hoặc null),
                        `vehicleType`: "MOTORBIKE" hoặc "CAR",
-                       `issueType`: "DEAD_BATTERY" | "FLAT_TIRE" | "OUT_OF_FUEL" | "ENGINE_FAILURE" | "TOWING" | "OTHER",
+                       `issueType`: "DEAD_BATTERY" | "FLAT_TIRE" | "OUT_OF_FUEL" | "ENGINE_FAILURE" | "ACCIDENT" | "OTHER",
                        `title`: Tên ngắn gọn đề xuất (VD: Vá lốp lưu động - Gara Auto ABC),
                        `description`: Tóm tắt sự cố và gara phục vụ,
-                       `estimatedPrice`: Mức giá dịch vụ,
-                       `estimatedTravelFee`: Mức phí di chuyển đến khách,
-                       `distanceKm`: Khoảng cách km,
+                       `estimatedPrice`: Mức giá dịch vụ (lấy từ bảng giá; không có thì "Thợ báo giá sau khi kiểm tra"),
+                       `estimatedTravelFee`: Phí cứu hộ/di chuyển đã tính sẵn của gara đó theo loại xe,
+                       `distanceKm`: Khoảng cách km đã tính sẵn,
                        `address`: Địa chỉ khách hoặc vị trí GPS.
                      + Nếu khách chỉ đang hỏi thông tin chung, đặt `isRescueProposal = false`.
 
@@ -1387,7 +1408,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                     "garageName": "Tên gara nếu có",
                     "vehicleType": "MOTORBIKE" hoặc "CAR",
                     "vehicleModel": "Dòng xe (nếu có)",
-                    "issueType": "DEAD_BATTERY" | "FLAT_TIRE" | "OUT_OF_FUEL" | "ENGINE_FAILURE" | "TOWING" | "OTHER",
+                    "issueType": "DEAD_BATTERY" | "FLAT_TIRE" | "OUT_OF_FUEL" | "ENGINE_FAILURE" | "ACCIDENT" | "OTHER",
                     "title": "Tên đề xuất",
                     "description": "Mô tả ngắn",
                     "estimatedPrice": "Giá dịch vụ dự kiến",
@@ -1414,7 +1435,11 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         // Đính kèm các ảnh đa phương thức trước để model phân tích
         chatParts.addAll(imageParts);
         chatParts.add(Map.of("text", prompt));
+        return chatParts;
+    }
 
+    private AiChatResponse callGeminiChat(String activeKey, String modelToUse, List<Map<String, Object>> chatParts) throws Exception {
+        String endpoint = geminiApiKeyProvider.generateContentUrl(modelToUse, activeKey);
         Map<String, Object> requestBody = Map.of(
                 "contents", List.of(Map.of("parts", chatParts)),
                 "generationConfig", Map.of(
@@ -1427,12 +1452,15 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         headers.setContentType(MediaType.APPLICATION_JSON);
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(requestBody, headers);
 
-        ResponseEntity<String> response = restTemplate.postForEntity(endpoint, entity, String.class);
+        long startedAt = System.currentTimeMillis();
+        ResponseEntity<String> response = chatRestTemplate.postForEntity(endpoint, entity, String.class);
         if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
             throw new RuntimeException("Gemini returned non-200 status: " + response.getStatusCode());
         }
 
         JsonNode root = objectMapper.readTree(response.getBody());
+        log.info("[Gemini AI Chat] model={} {}ms promptTokens={} outputTokens={}", modelToUse, System.currentTimeMillis() - startedAt,
+                root.path("usageMetadata").path("promptTokenCount").asInt(), root.path("usageMetadata").path("candidatesTokenCount").asInt());
         JsonNode partsNode = root.path("candidates").path(0).path("content").path("parts");
         String jsonText = "";
         if (partsNode.isArray()) {
@@ -1448,11 +1476,39 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
 
         jsonText = cleanJsonOutput(jsonText);
         AiChatResponse chatResp = objectMapper.readValue(jsonText, AiChatResponse.class);
-        if (chatResp != null && !Boolean.TRUE.equals(chatResp.getIsRescueProposal())) {
+        if (chatResp == null || !StringUtils.hasText(chatResp.getReply())) {
+            // Gemini trả rỗng / bị chặn → coi như lỗi để thử model khác hoặc dùng fallback, không gửi câu trống cho khách
+            throw new IllegalStateException("Gemini chat trả về câu trả lời rỗng (model " + modelToUse + ")");
+        }
+        if (!Boolean.TRUE.equals(chatResp.getIsRescueProposal())) {
             chatResp.setIsRescueProposal(false);
             chatResp.setProposedOrder(null);
         }
+        if (chatResp != null && chatResp.getProposedOrder() != null
+                && !CHAT_ISSUE_TYPES.contains(chatResp.getProposedOrder().getIssueType())) {
+            log.warn("[Gemini AI Chat] issueType ngoài danh sách hợp lệ: {} → OTHER", chatResp.getProposedOrder().getIssueType());
+            chatResp.getProposedOrder().setIssueType("OTHER");
+        }
+        if (chatResp != null) {
+            chatResp.setReply(stripInternalCodes(chatResp.getReply()));
+            if (chatResp.getProposedOrder() != null) {
+                chatResp.getProposedOrder().setTitle(stripInternalCodes(chatResp.getProposedOrder().getTitle()));
+                chatResp.getProposedOrder().setDescription(stripInternalCodes(chatResp.getProposedOrder().getDescription()));
+            }
+        }
         return chatResp;
+    }
+
+    /** Thay mã enum tiếng Anh (FLAT_TIRE, MOTORBIKE...) lỡ lọt vào lời đáp bằng tiếng Việt; bỏ các mã nội bộ dạng XX_YY còn sót. */
+    static String stripInternalCodes(String text) {
+        if (!StringUtils.hasText(text)) return text;
+        java.util.regex.Matcher m = CHAT_ENUM_CODE.matcher(text);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(CHAT_ENUM_LABELS.get(m.group(1))));
+        }
+        m.appendTail(sb);
+        return CHAT_LEFTOVER_CODE.matcher(sb.toString()).replaceAll("").replaceAll("[ \\t]{2,}", " ");
     }
 
     private String cleanJsonOutput(String raw) {
@@ -1478,19 +1534,27 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             }
         }
 
-        String lower = lastUserMsg.toLowerCase();
+        // NFC: bàn phím iOS có thể gửi tiếng Việt dạng dấu tách rời (NFD) → regex/contains không khớp
+        String lower = java.text.Normalizer.normalize(lastUserMsg == null ? "" : lastUserMsg, java.text.Normalizer.Form.NFC)
+                .toLowerCase();
 
         // Kiểm tra câu hỏi ngoài luồng (out-of-scope)
-        if (lower.contains("code") || lower.contains("lập trình") || lower.contains("bài tập") ||
-                lower.contains("thơ") || lower.contains("hát") || lower.contains("nấu ăn") ||
-                lower.contains("thời tiết") || lower.contains("yêu") || lower.contains("buồn") ||
-                lower.contains("chơi") || lower.contains("game") || lower.contains("máy tính") ||
-                lower.contains("laptop") || lower.contains("phim")) {
+        if (CHAT_OFF_TOPIC.matcher(lower).find() && !CHAT_VEHICLE_CONTEXT.matcher(lower).find()) {
             return AiChatResponse.builder()
                     .reply("Tôi là Trợ lý cứu hộ chuyên nghiệp của SRAS. Nội dung này nằm ngoài phạm vi hỗ trợ của tôi. Nếu xe của bạn đang gặp trục trặc kỹ thuật hoặc cần tìm gara hỗ trợ, hãy mô tả để tôi hỗ trợ ngay nhé!")
                     .isRescueProposal(false)
                     .proposedOrder(null)
                     .build();
+        }
+        // Khách chỉ xác nhận ngắn ("ok đặt đi", "đồng ý") → lấy sự cố từ các tin nhắn trước, bỏ qua nhánh hỏi thông tin
+        boolean confirming = CHAT_CONFIRM.matcher(lower).find() && lower.split("\\s+").length <= 8;
+        String issueText = lower;
+        if (confirming) {
+            StringBuilder ctx = new StringBuilder();
+            for (AiChatRequest.ChatMessage m : request.getMessages()) {
+                if ("user".equalsIgnoreCase(m.getRole()) && m.getContent() != null) ctx.append(m.getContent()).append('\n');
+            }
+            issueText = java.text.Normalizer.normalize(ctx.toString(), java.text.Normalizer.Form.NFC).toLowerCase() + " đặt cứu hộ";
         }
         Double userLat = request.getLat();
         Double userLng = request.getLng();
@@ -1516,7 +1580,10 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 return d1.compareTo(d2);
             });
         }
+        // Gara quanh khách đúng như app (khoảng cách đường bộ, phí cấu hình, khả năng nhận đơn)
+        final Map<Long, com.sras.backend.dto.response.NearbyGarageResponse> near = loadNearbyForFallback(userLat, userLng, vType);
 
+        if (!confirming) {
         // 1. CÂU HỎI VỀ GARA ĐANG ONLINE
         if (lower.contains("online") || lower.contains("đang trực") || lower.contains("ai trực") || lower.contains("mở cửa")) {
             List<Garage> onlineGarages = approvedGarages.stream().filter(g -> Boolean.TRUE.equals(g.getIsOnline())).toList();
@@ -1534,10 +1601,10 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 sb.append(String.format("   • Địa chỉ: %s\n", g.getAddress() != null ? g.getAddress() : "Chưa cập nhật"));
                 sb.append(String.format("   • Hotline: %s\n", StringUtils.hasText(g.getPhone()) ? g.getPhone() : (g.getOwner() != null && StringUtils.hasText(g.getOwner().getPhone()) ? g.getOwner().getPhone().trim() : "Chưa cập nhật")));
                 if (userLat != null && userLng != null && g.getLat() != null && g.getLng() != null) {
-                    double dist = calculateDistanceKm(userLat, userLng, g.getLat(), g.getLng());
+                    double dist = fbDistanceKm(g, userLat, userLng, near);
                     long travelFee = vType.equals("CAR")
-                            ? Math.max(50000L, Math.round(25000.0 * dist / 1000.0) * 1000L)
-                            : Math.max(30000L, Math.round(15000.0 * dist / 1000.0) * 1000L);
+                            ? chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.CAR, dist)
+                            : chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.MOTORBIKE, dist);
                     sb.append(String.format("   • Cách bạn: %.1f km (Phí di chuyển ước tính: %,d đ)\n", dist, travelFee));
                 }
             }
@@ -1545,24 +1612,24 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
 
             Garage nearestOnline = onlineGarages.get(0);
             Double distNearest = (userLat != null && userLng != null && nearestOnline.getLat() != null && nearestOnline.getLng() != null)
-                    ? calculateDistanceKm(userLat, userLng, nearestOnline.getLat(), nearestOnline.getLng()) : null;
+                    ? fbDistanceKm(nearestOnline, userLat, userLng, near) : null;
             long fee = (distNearest != null)
-                    ? (vType.equals("CAR") ? Math.max(50000L, Math.round(25000.0 * distNearest / 1000.0) * 1000L)
-                                          : Math.max(30000L, Math.round(15000.0 * distNearest / 1000.0) * 1000L))
-                    : 30000L;
+                    ? (vType.equals("CAR") ? chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.CAR, distNearest)
+                                          : chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.MOTORBIKE, distNearest))
+                    : -1L; // chưa có GPS → không báo phí
 
             return AiChatResponse.builder()
                     .reply(sb.toString())
                     .isRescueProposal(true)
                     .proposedOrder(AiChatResponse.ProposedRescueOrder.builder()
-                            .garageId(nearestOnline.getId())
-                            .garageName(nearestOnline.getName())
+                            .garageId(fbAvailableGarageId(nearestOnline, near))
+                            .garageName(fbAvailableGarageId(nearestOnline, near) != null ? nearestOnline.getName() : null)
                             .vehicleType(vType)
                             .issueType("OTHER")
                             .title("Điều phối từ " + nearestOnline.getName())
                             .description("Yêu cầu cứu hộ gara gần nhất đang online")
                             .estimatedPrice("Báo giá theo hạng mục")
-                            .estimatedTravelFee(String.format("%,d đ", fee))
+                            .estimatedTravelFee(fee >= 0 ? String.format("%,d đ", fee) : "Tính theo khoảng cách thực tế")
                             .distanceKm(distNearest)
                             .address(StringUtils.hasText(request.getUserLocation()) ? request.getUserLocation() : "Vị trí GPS hiện tại")
                             .lat(userLat)
@@ -1582,12 +1649,12 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
 
             Garage nearest = approvedGarages.get(0);
             Double dist = (userLat != null && userLng != null && nearest.getLat() != null && nearest.getLng() != null)
-                    ? calculateDistanceKm(userLat, userLng, nearest.getLat(), nearest.getLng()) : null;
+                    ? fbDistanceKm(nearest, userLat, userLng, near) : null;
             boolean isOnline = Boolean.TRUE.equals(nearest.getIsOnline());
             long travelFee = (dist != null)
-                    ? (vType.equals("CAR") ? Math.max(50000L, Math.round(25000.0 * dist / 1000.0) * 1000L)
-                                          : Math.max(30000L, Math.round(15000.0 * dist / 1000.0) * 1000L))
-                    : 30000L;
+                    ? (vType.equals("CAR") ? chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.CAR, dist)
+                                          : chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.MOTORBIKE, dist))
+                    : -1L; // chưa có GPS → không báo phí
 
             String rep = String.format("Gara gần bạn nhất theo dữ liệu hệ thống là:\n\n" +
                     "🏠 **%s** (%s)\n" +
@@ -1610,14 +1677,14 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                     .reply(rep)
                     .isRescueProposal(true)
                     .proposedOrder(AiChatResponse.ProposedRescueOrder.builder()
-                            .garageId(nearest.getId())
-                            .garageName(nearest.getName())
+                            .garageId(fbAvailableGarageId(nearest, near))
+                            .garageName(fbAvailableGarageId(nearest, near) != null ? nearest.getName() : null)
                             .vehicleType(vType)
                             .issueType("OTHER")
                             .title("Cứu hộ từ " + nearest.getName())
                             .description(String.format("Gara gần nhất (%s)", dist != null ? String.format("%.1f km", dist) : "khu vực"))
                             .estimatedPrice("Theo dịch vụ yêu cầu")
-                            .estimatedTravelFee(String.format("%,d đ", travelFee))
+                            .estimatedTravelFee(travelFee >= 0 ? String.format("%,d đ", travelFee) : "Tính theo khoảng cách thực tế")
                             .distanceKm(dist)
                             .address(StringUtils.hasText(request.getUserLocation()) ? request.getUserLocation() : "Vị trí GPS hiện tại")
                             .lat(userLat)
@@ -1672,12 +1739,12 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             RatingRepository.GarageRatingAgg topAgg = fallbackRatingMap.get(topGarage.getId());
             long topCount = (topAgg != null && topAgg.getCnt() != null) ? topAgg.getCnt() : 0L;
             Double dist = (userLat != null && userLng != null && topGarage.getLat() != null && topGarage.getLng() != null)
-                    ? calculateDistanceKm(userLat, userLng, topGarage.getLat(), topGarage.getLng()) : null;
+                    ? fbDistanceKm(topGarage, userLat, userLng, near) : null;
             boolean isOnline = Boolean.TRUE.equals(topGarage.getIsOnline());
             long travelFee = (dist != null)
-                    ? (vType.equals("CAR") ? Math.max(50000L, Math.round(25000.0 * dist / 1000.0) * 1000L)
-                                          : Math.max(30000L, Math.round(15000.0 * dist / 1000.0) * 1000L))
-                    : 30000L;
+                    ? (vType.equals("CAR") ? chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.CAR, dist)
+                                          : chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.MOTORBIKE, dist))
+                    : -1L; // chưa có GPS → không báo phí
 
             StringBuilder repBuilder = new StringBuilder();
             repBuilder.append("🏆 **Gara dẫn đầu bảng xếp hạng uy tín hiện tại:**\n\n");
@@ -1703,14 +1770,14 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                     .reply(repBuilder.toString())
                     .isRescueProposal(true)
                     .proposedOrder(AiChatResponse.ProposedRescueOrder.builder()
-                            .garageId(topGarage.getId())
-                            .garageName(topGarage.getName())
+                            .garageId(fbAvailableGarageId(topGarage, near))
+                            .garageName(fbAvailableGarageId(topGarage, near) != null ? topGarage.getName() : null)
                             .vehicleType(vType)
                             .issueType("OTHER")
                             .title("Cứu hộ từ " + topGarage.getName() + " (Uy tín cao nhất)")
                             .description(String.format("Đánh giá %.1f sao", topGarage.getAvgRating() != null ? topGarage.getAvgRating().doubleValue() : 5.0))
                             .estimatedPrice("Theo dịch vụ yêu cầu")
-                            .estimatedTravelFee(String.format("%,d đ", travelFee))
+                            .estimatedTravelFee(travelFee >= 0 ? String.format("%,d đ", travelFee) : "Tính theo khoảng cách thực tế")
                             .distanceKm(dist)
                             .address(StringUtils.hasText(request.getUserLocation()) ? request.getUserLocation() : "Vị trí GPS hiện tại")
                             .lat(userLat)
@@ -1722,93 +1789,52 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         // 2.2 CÂU HỎI VỀ GARA BẬN / RẢNH / ĐẾN NHANH NHẤT
         if (lower.contains("bận") || lower.contains("rảnh") || lower.contains("đông") ||
                 lower.contains("quá tải") || lower.contains("đến nhanh") || lower.contains("chờ lâu")) {
-            if (approvedGarages.isEmpty()) {
+            if (userLat == null || userLng == null) {
                 return AiChatResponse.builder()
-                        .reply("Hệ thống chưa có dữ liệu gara. Vui lòng gọi Hotline 1900 6868.")
+                        .reply("Để biết gara nào đang rảnh và đến nhanh nhất, bạn vui lòng bật định vị hoặc cho tôi biết bạn đang ở khu vực nào nhé!")
+                        .isRescueProposal(false)
+                        .build();
+            }
+            // Khả năng nhận đơn thật của gara quanh khách (thợ rảnh, xe cứu hộ rảnh, đủ điều kiện nhận đơn) — giống app
+            List<com.sras.backend.dto.response.NearbyGarageResponse> around = near.values().stream()
+                    .sorted(Comparator.comparing(n -> n.getDistanceKm() != null ? n.getDistanceKm() : Double.MAX_VALUE))
+                    .limit(5)
+                    .toList();
+            if (around.isEmpty()) {
+                return AiChatResponse.builder()
+                        .reply("Hiện không có gara nào đang trực online trong bán kính 20 km quanh bạn. Bạn có thể gọi Tổng đài SRAS 1900 6868 để được điều phối hỗ trợ nhé!")
                         .isRescueProposal(false)
                         .build();
             }
 
-            List<RescueStatus> activeStatuses = List.of(
-                    RescueStatus.ACCEPTED, RescueStatus.ASSIGNED, RescueStatus.EN_ROUTE,
-                    RescueStatus.ARRIVED, RescueStatus.DIAGNOSED, RescueStatus.REPAIRING_ONSITE,
-                    RescueStatus.TOWING, RescueStatus.TOW_TO_GARAGE
-            );
-            Map<Long, Long> activeCounts = new HashMap<>();
-            try {
-                List<Object[]> rawCounts = rescueRequestRepository.countActiveRequestsGroupedByGarage(activeStatuses);
-                if (rawCounts != null) {
-                    for (Object[] row : rawCounts) {
-                        if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
-                            activeCounts.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
-                        }
-                    }
-                }
-            } catch (Exception ex) {
-                // ignore
+            StringBuilder repBuilder = new StringBuilder("📊 **Khả năng nhận đơn của các gara quanh bạn:**\n\n");
+            for (com.sras.backend.dto.response.NearbyGarageResponse n : around) {
+                repBuilder.append(String.format("%s **%s** — %s, cách %.1f km (thợ đến khoảng %d phút)\n",
+                        Boolean.TRUE.equals(n.getAvailable()) ? "🟢" : "🟡", n.getName(),
+                        Boolean.TRUE.equals(n.getAvailable()) ? "Sẵn sàng nhận đơn ngay" : "Tạm không nhận đơn",
+                        n.getDistanceKm() != null ? n.getDistanceKm() : 0.0,
+                        n.getEstimatedEtaMin() != null ? n.getEstimatedEtaMin() : 0));
             }
-
-            StringBuilder repBuilder = new StringBuilder();
-            repBuilder.append("📊 **Tình hình tải công việc thực tế của các gara hiện tại:**\n\n");
-
-            List<Garage> freeGarages = new ArrayList<>();
-            List<Garage> busyGarages = new ArrayList<>();
-
-            for (Garage g : approvedGarages) {
-                long orders = activeCounts.getOrDefault(g.getId(), 0L);
-                if (orders == 0) {
-                    freeGarages.add(g);
-                } else {
-                    busyGarages.add(g);
-                }
-            }
-
-            if (!freeGarages.isEmpty()) {
-                repBuilder.append("🟢 **Gara đang RẢNH (Sẵn sàng cử thợ đi ngay tức thì):**\n");
-                for (Garage g : freeGarages) {
-                    boolean isOnline = Boolean.TRUE.equals(g.getIsOnline());
-                    Double dist = (userLat != null && userLng != null && g.getLat() != null && g.getLng() != null)
-                            ? calculateDistanceKm(userLat, userLng, g.getLat(), g.getLng()) : null;
-                    repBuilder.append(String.format("• **%s** — %s%s (0 ca đang chờ)\n",
-                            g.getName(),
-                            isOnline ? "Đang Online" : "Ngoại tuyến",
-                            dist != null ? String.format(", cách %.1f km", dist) : ""));
-                }
-                repBuilder.append("\n");
-            }
-
-            if (!busyGarages.isEmpty()) {
-                repBuilder.append("🟡 **Gara đang có đơn xử lý (Có thể phải chờ):**\n");
-                for (Garage g : busyGarages) {
-                    long orders = activeCounts.getOrDefault(g.getId(), 0L);
-                    repBuilder.append(String.format("• **%s** — Đang xử lý **%d ca cứu hộ**\n", g.getName(), orders));
-                }
-                repBuilder.append("\n");
-            }
-
-            Garage bestChoice = !freeGarages.isEmpty() ? freeGarages.get(0) : approvedGarages.get(0);
-            Double dist = (userLat != null && userLng != null && bestChoice.getLat() != null && bestChoice.getLng() != null)
-                    ? calculateDistanceKm(userLat, userLng, bestChoice.getLat(), bestChoice.getLng()) : null;
-            long travelFee = (dist != null)
-                    ? (vType.equals("CAR") ? Math.max(50000L, Math.round(25000.0 * dist / 1000.0) * 1000L)
-                                          : Math.max(30000L, Math.round(15000.0 * dist / 1000.0) * 1000L))
-                    : 30000L;
-
-            repBuilder.append(String.format("👉 Khuyến nghị: Bạn nên đặt **%s** để thợ có thể xuất phát đến hỗ trợ bạn nhanh nhất!", bestChoice.getName()));
+            com.sras.backend.dto.response.NearbyGarageResponse best = around.stream()
+                    .filter(n -> Boolean.TRUE.equals(n.getAvailable())).findFirst().orElse(null);
+            repBuilder.append(best != null
+                    ? String.format("\n👉 Khuyến nghị: **%s** đang sẵn sàng và gần bạn nhất, thợ có thể xuất phát ngay!", best.getName())
+                    : "\n👉 Hiện chưa có gara nào quanh bạn nhận đơn ngay. Bạn vẫn có thể gửi yêu cầu, hệ thống sẽ tự tìm gara phù hợp khi có thợ rảnh.");
 
             return AiChatResponse.builder()
                     .reply(repBuilder.toString())
                     .isRescueProposal(true)
                     .proposedOrder(AiChatResponse.ProposedRescueOrder.builder()
-                            .garageId(bestChoice.getId())
-                            .garageName(bestChoice.getName())
+                            .garageId(best != null ? best.getId() : null)
+                            .garageName(best != null ? best.getName() : null)
                             .vehicleType(vType)
                             .issueType("OTHER")
-                            .title("Cứu hộ nhanh từ " + bestChoice.getName())
-                            .description("Gara đang rảnh, thợ sẵn sàng xuất phát ngay")
+                            .title(best != null ? "Cứu hộ nhanh từ " + best.getName() : "Gửi yêu cầu cứu hộ — hệ thống tự điều phối")
+                            .description(best != null ? "Gara đang sẵn sàng nhận đơn, gần bạn nhất" : "Hệ thống sẽ tìm gara phù hợp gần bạn")
                             .estimatedPrice("Theo dịch vụ yêu cầu")
-                            .estimatedTravelFee(String.format("%,d đ", travelFee))
-                            .distanceKm(dist)
+                            .estimatedTravelFee(best != null && best.getEstimatedRescueFee() != null
+                                    ? String.format("%,d đ", best.getEstimatedRescueFee()) : "Tính theo khoảng cách thực tế")
+                            .distanceKm(best != null ? best.getDistanceKm() : null)
                             .address(StringUtils.hasText(request.getUserLocation()) ? request.getUserLocation() : "Vị trí GPS hiện tại")
                             .lat(userLat)
                             .lng(userLng)
@@ -1833,14 +1859,14 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             }
 
             if (targetGarage != null && userLat != null && userLng != null && targetGarage.getLat() != null && targetGarage.getLng() != null) {
-                double dist = calculateDistanceKm(userLat, userLng, targetGarage.getLat(), targetGarage.getLng());
-                long feeBike = Math.max(30000L, Math.round(15000.0 * dist / 1000.0) * 1000L);
-                long feeCar = Math.max(50000L, Math.round(25000.0 * dist / 1000.0) * 1000L);
+                double dist = fbDistanceKm(targetGarage, userLat, userLng, near);
+                long feeBike = chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.MOTORBIKE, dist);
+                long feeCar = chatGroundingBuilder.rescueFee(com.sras.backend.entity.enums.VehicleType.CAR, dist);
 
                 String rep = String.format("Theo dữ liệu định vị, khoảng cách từ **%s** đến vị trí của bạn là **%.1f km**.\n\n" +
-                        "Phí di chuyển cứu hộ được tính theo biểu cước chuẩn:\n" +
-                        "• Xe máy: **%,d đ** (15.000đ/km, cước tối thiểu 30.000đ)\n" +
-                        "• Ô tô: **%,d đ** (25.000đ/km, cước tối thiểu 50.000đ)\n\n" +
+                        "Phí cứu hộ/di chuyển dự kiến theo bảng giá hệ thống:\n" +
+                        "• Xe máy: **%,d đ**\n" +
+                        "• Ô tô: **%,d đ**\n\n" +
                         "Gara này hiện %s. Bạn có muốn tạo đơn gọi thợ đến ngay không?",
                         targetGarage.getName(),
                         dist,
@@ -1853,8 +1879,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                         .reply(rep)
                         .isRescueProposal(true)
                         .proposedOrder(AiChatResponse.ProposedRescueOrder.builder()
-                                .garageId(targetGarage.getId())
-                                .garageName(targetGarage.getName())
+                                .garageId(fbAvailableGarageId(targetGarage, near))
+                                .garageName(fbAvailableGarageId(targetGarage, near) != null ? targetGarage.getName() : null)
                                 .vehicleType(vType)
                                 .issueType("OTHER")
                                 .title("Cứu hộ từ " + targetGarage.getName())
@@ -1870,11 +1896,13 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             }
         }
 
-        // 4. SỰ CỐ CỤ THỂ (Lốp, bình, xăng, kéo xe)
-        boolean wantsRescue = lower.contains("cứu") || lower.contains("gọi") || lower.contains("đến") ||
-                lower.contains("kéo") || lower.contains("giúp") || lower.contains("đặt") || lower.contains("hộ");
+        } // hết nhánh hỏi thông tin
 
-        if (lower.contains("lốp") || lower.contains("xì") || lower.contains("đinh") || lower.contains("thủng") || lower.contains("xẹp")) {
+        // 4. SỰ CỐ CỤ THỂ (Lốp, bình, xăng, kéo xe)
+        boolean wantsRescue = issueText.contains("cứu") || issueText.contains("gọi") || issueText.contains("đến") ||
+                issueText.contains("kéo") || issueText.contains("giúp") || issueText.contains("đặt") || issueText.contains("hộ");
+
+        if (issueText.contains("lốp") || issueText.contains("xì") || issueText.contains("đinh") || issueText.contains("thủng") || issueText.contains("xẹp")) {
             return AiChatResponse.builder()
                     .reply("Tôi nhận thấy xe bạn có thể đang bị cán đinh hoặc thủng lốp. Bạn hãy giảm tốc độ từ từ và dắt xe gọn vào lề an toàn, tránh tiếp tục đi để không làm biến dạng vành xe. " +
                             (wantsRescue ? "Tôi đã chuẩn bị sẵn phiếu yêu cầu vá lốp lưu động ngay bên dưới, bạn hãy bấm 'Xác nhận tạo đơn' để gara gần nhất tiếp nhận ngay nhé!" : "Nếu cần thợ đến vá lốp tận nơi, bạn có thể bấm xác nhận bên dưới."))
@@ -1890,7 +1918,9 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                             .lng(request.getLng())
                             .build())
                     .build();
-        } else if (lower.contains("bình") || lower.contains("ắc quy") || lower.contains("acquy") || lower.contains("đề") || lower.contains("tạch")) {
+        } else if (issueText.contains("ắc quy") || issueText.contains("acquy") || issueText.contains("bình điện") || issueText.contains("hết bình")
+                || issueText.contains("kích bình") || issueText.contains("bình yếu") || issueText.contains("bấm đề") || issueText.contains("củ đề")
+                || issueText.contains("đề không") || issueText.contains("không đề") || issueText.contains("tạch")) {
             return AiChatResponse.builder()
                     .reply("Triệu chứng bấm đề tạch tạch hoặc im lặng thường do ắc quy đã kiệt điện hoặc hỏng củ đề. Bạn không nên bấm giữ nút đề liên tục tránh gây cháy mô-tơ đề. " +
                             "Hệ thống SRAS có đội kích bình và mang ắc quy mới thay tận chỗ.")
@@ -1906,7 +1936,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                             .lng(request.getLng())
                             .build())
                     .build();
-        } else if (lower.contains("xăng") || lower.contains("dầu") || lower.contains("cạn")) {
+        } else if (issueText.contains("xăng") || issueText.contains("dầu") || issueText.contains("cạn")) {
             return AiChatResponse.builder()
                     .reply("Xe bạn dường như đã cạn nhiên liệu trên đường. Đội cứu hộ SRAS có thể giao xăng RON 95 hoặc dầu Diesel khẩn cấp tận xe của bạn.")
                     .isRescueProposal(true)
@@ -1921,13 +1951,13 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                             .lng(request.getLng())
                             .build())
                     .build();
-        } else if (lower.contains("kéo") || lower.contains("cẩu") || lower.contains("tai nạn") || lower.contains("hỏng nặng")) {
+        } else if (issueText.contains("kéo") || issueText.contains("cẩu") || issueText.contains("tai nạn") || issueText.contains("hỏng nặng")) {
             return AiChatResponse.builder()
                     .reply("Đối với các sự cố hư hỏng nặng hoặc va chạm, SRAS có xe cẩu kéo sàn trượt chuyên dụng để chở xe an toàn về gara uy tín hoặc địa chỉ của bạn.")
                     .isRescueProposal(true)
                     .proposedOrder(AiChatResponse.ProposedRescueOrder.builder()
                             .vehicleType(vType)
-                            .issueType("TOWING")
+                            .issueType(issueText.contains("tai nạn") ? "ACCIDENT" : "OTHER")
                             .title(vType.equals("CAR") ? "Xe kéo sàn trượt ô tô" : "Kéo xe máy về gara")
                             .description("Cứu hộ kéo xe gặp sự cố về trạm")
                             .estimatedPrice(vType.equals("CAR") ? "450.000đ - 800.000đ" : "150.000đ - 250.000đ")
