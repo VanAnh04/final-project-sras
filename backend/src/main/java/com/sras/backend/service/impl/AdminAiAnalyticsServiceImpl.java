@@ -50,15 +50,15 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
     private final ObjectMapper objectMapper;
     private final GeminiApiKeyProvider geminiApiKeyProvider;
 
-    @Value("${gemini.model:gemini-flash-lite-latest}")
+    @Value("${gemini.model:gemini-3.5-flash-lite}")
     private String geminiModel;
 
     private static final List<String> CANDIDATE_MODELS = List.of(
+            "gemini-3.5-flash-lite",
             "gemini-flash-lite-latest",
             "gemini-3.1-flash-lite",
             "gemini-3-flash-preview",
-            "gemini-3.1-flash-lite-preview",
-            "gemini-2.5-flash-lite"
+            "gemini-3.1-flash-lite-preview"
     );
 
     // In-memory cache với TTL 15 phút (900.000 ms)
@@ -147,7 +147,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
 
         Exception lastEx = null;
         for (String model : modelsToTry) {
-            String endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey;
+            String endpoint = geminiApiKeyProvider.generateContentUrl(model, apiKey);
             try {
                 HttpRequest request = HttpRequest.newBuilder()
                         .uri(URI.create(endpoint))

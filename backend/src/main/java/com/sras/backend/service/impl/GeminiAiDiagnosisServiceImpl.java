@@ -161,21 +161,19 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         return new RestTemplate(factory);
     }
 
-    @Value("${gemini.model:gemini-flash-lite-latest}")
+    @Value("${gemini.model:gemini-3.5-flash-lite}")
     private String geminiModel;
 
-    private static final String GEMINI_API_URL_TEMPLATE =
-            "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s";
-
     private static final List<String> CANDIDATE_MODELS = List.of(
+            "gemini-3.5-flash-lite",
             "gemini-flash-lite-latest",
             "gemini-3.1-flash-lite",
             "gemini-3-flash-preview",
-            "gemini-3.1-flash-lite-preview",
-            "gemini-2.5-flash-lite"
+            "gemini-3.1-flash-lite-preview"
     );
 
     private static final List<String> AUDIO_MODELS = List.of(
+            "gemini-3.5-flash-lite",
             "gemini-flash-lite-latest",
             "gemini-3.1-flash-lite",
             "gemini-3-flash-preview",
@@ -381,7 +379,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
     }
 
     private AiDiagnosisResponse callGeminiApi(String activeKey, String modelToUse, String vehicleType, String vehicleModel, String symptom, List<String> photoUrls, String personalizationContext, EngineEnergyType energyType) throws Exception {
-        String endpoint = String.format(GEMINI_API_URL_TEMPLATE, modelToUse, activeKey);
+        String endpoint = geminiApiKeyProvider.generateContentUrl(modelToUse, activeKey);
 
         // System prompt chuyên gia xe máy / ô tô Việt Nam kết hợp Ràng buộc Tính nhất quán phương tiện
         String systemInstruction = """
@@ -880,7 +878,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
     }
 
     private String callGeminiAudioTranscription(String activeKey, String modelToUse, byte[] audioBytes, String mimeType) throws Exception {
-        String endpoint = String.format(GEMINI_API_URL_TEMPLATE, modelToUse, activeKey);
+        String endpoint = geminiApiKeyProvider.generateContentUrl(modelToUse, activeKey);
 
         String prompt = """
                 Bạn là bộ chuyển đổi giọng nói thành văn bản (Speech-to-Text) tiếng Việt cho hệ thống cứu hộ giao thông SRAS.
@@ -1195,7 +1193,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
     }
 
     private AiChatResponse callGeminiChat(String activeKey, String modelToUse, AiChatRequest request) throws Exception {
-        String endpoint = String.format(GEMINI_API_URL_TEMPLATE, modelToUse, activeKey);
+        String endpoint = geminiApiKeyProvider.generateContentUrl(modelToUse, activeKey);
 
         // 1. Nạp ảnh trước nếu có (từ photoUrls hoặc từ tin nhắn của khách)
         List<String> photosToAnalyze = new ArrayList<>();
