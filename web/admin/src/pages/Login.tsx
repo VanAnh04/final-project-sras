@@ -110,7 +110,7 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen w-full flex bg-[#f8f9fb] font-sans">
+    <div className="h-screen w-full flex overflow-hidden bg-[#f8f9fb] font-sans">
       {/* Left side - Background Image (3/5) */}
       <div className="hidden lg:flex lg:w-3/5 relative overflow-hidden bg-black">
         {/* Background Image with warm overlay */}
@@ -173,19 +173,19 @@ export default function Login() {
       </div>
 
       {/* Right side - Login Form (2/5) */}
-      <div className="w-full lg:w-2/5 flex flex-col items-center justify-center p-6 sm:p-12 relative">
-        <div className="w-full max-w-[560px] bg-white rounded-3xl shadow-[0_16px_50px_rgba(0,0,0,0.07)] border border-gray-100 p-8 sm:p-12 pb-10">
-          <div className="text-center mb-8">
-            <h2 className="text-3xl sm:text-4xl font-extrabold text-gray-900 mb-3 tracking-tight">Chào mừng trở lại</h2>
+      <div className="w-full lg:w-2/5 h-full flex flex-col items-center justify-center overflow-hidden p-6 relative">
+        <div className="w-full max-w-[560px] bg-white rounded-3xl shadow-[0_16px_50px_rgba(0,0,0,0.07)] border border-gray-100 p-8">
+          <div className="text-center mb-6">
+            <h2 className="text-3xl sm:text-4xl font-extrabold text-gray-900 mb-2 tracking-tight">Chào mừng trở lại</h2>
             <p className="text-base sm:text-lg text-gray-500">Đăng nhập vào bảng điều khiển Quản trị viên</p>
           </div>
 
-          <div className="mb-8">
+          <div className="mb-6">
             <button
               type="button"
               onClick={signInWithGoogle}
               disabled={isLoading || isGoogleLoading}
-              className="w-full flex items-center justify-center gap-3 border border-gray-200 bg-white rounded-2xl py-3.5 sm:py-4 hover:bg-gray-50 hover:border-gray-300 disabled:opacity-60 disabled:cursor-not-allowed transition-all text-base font-semibold text-gray-700 shadow-sm active:scale-[0.99]"
+              className="w-full flex items-center justify-center gap-3 border border-gray-200 bg-white rounded-2xl py-3 hover:bg-gray-50 hover:border-gray-300 disabled:opacity-60 disabled:cursor-not-allowed transition-all text-base font-semibold text-gray-700 shadow-sm active:scale-[0.99]"
             >
               {isGoogleLoading ? (
                 <>
@@ -201,7 +201,7 @@ export default function Login() {
             </button>
           </div>
 
-          <div className="relative mb-8">
+          <div className="relative mb-6">
             <div className="absolute inset-0 flex items-center">
               <div className="w-full border-t border-gray-200"></div>
             </div>
@@ -216,7 +216,7 @@ export default function Login() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
             <div>
               <label className="block text-sm sm:text-base font-semibold text-gray-700 mb-2">Số điện thoại hoặc Email</label>
               <div className="relative">
@@ -226,7 +226,7 @@ export default function Login() {
                 <input
                   type="text"
                   placeholder="Nhập email hoặc SĐT"
-                  className="w-full pl-13 sm:pl-14 pr-4 py-3.5 sm:py-4 bg-[#f9fafc] border border-gray-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all text-base sm:text-lg placeholder:text-gray-400 text-gray-900"
+                  className="w-full pl-13 sm:pl-14 pr-4 py-3 bg-[#f9fafc] border border-gray-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all text-base sm:text-lg placeholder:text-gray-400 text-gray-900"
                   {...register('identifier', { required: 'Vui lòng nhập số điện thoại hoặc email' })}
                 />
               </div>
@@ -245,7 +245,7 @@ export default function Login() {
                 <input
                   type={showPassword ? "text" : "password"}
                   placeholder="••••••••"
-                  className="w-full pl-13 sm:pl-14 pr-13 py-3.5 sm:py-4 bg-[#f9fafc] border border-gray-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all text-base sm:text-lg placeholder:text-gray-400 text-gray-900"
+                  className="w-full pl-13 sm:pl-14 pr-13 py-3 bg-[#f9fafc] border border-gray-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all text-base sm:text-lg placeholder:text-gray-400 text-gray-900"
                   {...register('password', { required: 'Vui lòng nhập mật khẩu' })}
                 />
                 <button
@@ -259,7 +259,7 @@ export default function Login() {
               {errors.password && <p className="text-red-500 text-sm mt-1.5 font-medium">{errors.password.message as string}</p>}
             </div>
 
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex items-center justify-between">
               <label htmlFor="remember" className="flex items-center gap-3 cursor-pointer select-none py-1">
                 <input
                   id="remember"
@@ -277,7 +277,7 @@ export default function Login() {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full bg-white text-orange-600 border-2 border-orange-600 font-bold py-4 px-6 rounded-2xl hover:bg-orange-50 transition-colors flex justify-center items-center gap-2.5 mt-5 text-lg disabled:opacity-70 disabled:cursor-not-allowed shadow-sm active:scale-[0.99]"
+              className="w-full bg-white text-orange-600 border-2 border-orange-600 font-bold py-3 px-6 rounded-2xl hover:bg-orange-50 transition-colors flex justify-center items-center gap-2.5 mt-2 text-lg disabled:opacity-70 disabled:cursor-not-allowed shadow-sm active:scale-[0.99]"
             >
               {isLoading ? (
                 <div className="w-6 h-6 border-2 border-orange-600/30 border-t-orange-600 rounded-full animate-spin" />
@@ -289,7 +289,7 @@ export default function Login() {
               )}
             </button>
           </form>
-          <div className="mt-8 flex justify-center gap-8 text-xs sm:text-sm font-medium text-gray-400">
+          <div className="mt-5 flex justify-center gap-8 text-xs sm:text-sm font-medium text-gray-400">
             <a href="#" className="hover:text-gray-600 transition-colors">Chính sách bảo mật</a>
             <a href="#" className="hover:text-gray-600 transition-colors">Điều khoản sử dụng</a>
             <a href="#" className="hover:text-gray-600 transition-colors">Trợ giúp</a>
