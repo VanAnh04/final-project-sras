@@ -486,14 +486,18 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
             @Param("to") OffsetDateTime to);
 
     @Query(value = """
-            SELECT 
-                COALESCE(r.cancelled_by, 'UNKNOWN') AS cancelled_by,
+            SELECT
+                CASE
+                    WHEN r.status = 'DECLINED' OR (r.status = 'CANCELLED' AND r.cancelled_by = 'GARAGE') THEN 'GARAGE'
+                    WHEN r.status = 'CANCELLED' AND r.cancelled_by = 'CUSTOMER' THEN 'CUSTOMER'
+                    ELSE 'SYSTEM'
+                END AS cancelled_by,
                 COUNT(r.id) AS count
             FROM rescue_requests r
             WHERE r.is_deleted = false
-              AND r.status = 'CANCELLED'
+              AND r.status IN ('CANCELLED', 'DECLINED', 'NO_GARAGE_FOUND')
               AND r.created_at >= :from AND r.created_at <= :to
-            GROUP BY r.cancelled_by
+            GROUP BY 1
             """, nativeQuery = true)
     List<Object[]> getCancellationByRole(
             @Param("from") OffsetDateTime from,
@@ -501,11 +505,15 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
 
     @Query(value = """
             SELECT 
-                COALESCE(NULLIF(TRIM(r.cancel_reason), ''), 'Không nêu lý do') AS reason,
+                CASE
+                    WHEN r.status = 'DECLINED' THEN 'Gara không phản hồi / từ chối'
+                    WHEN r.status = 'NO_GARAGE_FOUND' THEN 'Không tìm được gara phù hợp'
+                    ELSE COALESCE(NULLIF(TRIM(r.cancel_reason), ''), 'Không nêu lý do')
+                END AS reason,
                 COUNT(r.id) AS count
             FROM rescue_requests r
             WHERE r.is_deleted = false
-              AND r.status = 'CANCELLED'
+              AND r.status IN ('CANCELLED', 'DECLINED', 'NO_GARAGE_FOUND')
               AND r.created_at >= :from AND r.created_at <= :to
             GROUP BY 1
             ORDER BY count DESC

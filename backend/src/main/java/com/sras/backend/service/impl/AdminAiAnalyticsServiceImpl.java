@@ -52,6 +52,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -88,6 +89,102 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
 
     private record CacheItem(AiAnalyticsInsightResponse data, long timestamp) {}
 
+    // Giữ báo cáo ngắn gọn: tối đa 3 mục mỗi nhóm, mỗi ý 1 câu
+    static final int MAX_INSIGHT_ITEMS = 3;
+    private static final String CONCISE_RULES = """
+
+            QUY TẮC NGẮN GỌN (BẮT BUỘC, ưu tiên cao hơn mọi mô tả ở trên):
+            - "executiveSummary": tối đa 2 câu, dưới 45 từ, chỉ nêu kết luận chính kèm 1-2 con số quan trọng nhất.
+            - "highlights" và "bottlenecks": mỗi loại TỐI ĐA 3 mục, chỉ chọn ý quan trọng nhất.
+              + "title" dưới 8 từ; "description" đúng 1 câu, dưới 20 từ; "metric" chỉ là con số/nhãn ngắn dưới 6 từ.
+            - "recommendations": TỐI ĐA 3 mục. "title" dưới 10 từ; "problemStatement", "proposedAction", "expectedImpact" mỗi trường đúng 1 câu, dưới 20 từ.
+            - Không lặp lại cùng một con số ở nhiều chỗ, không dùng từ đệm, câu mở đầu hay lời khen sáo rỗng.
+            """;
+
+    static final double DEFAULT_EXCELLENT_THRESHOLD = 80.0;
+    static final double INCIDENT_EXCELLENT_THRESHOLD = 85.0;
+
+    // ==================== ĐIỂM SỨC KHỎE (server tự tính, khớp modal "Xem chi tiết") ====================
+
+    /** Trục 1: Tỷ lệ hoàn thành × 0.7 + điểm tốc độ tiếp cận (≤ 20 phút: 30, còn lại: 15). */
+    static double computeOperationsHealthScore(RescueOperationsMetricsResponse ops) {
+        double arrivalMin = ops.getAvgArrivalMinutes();
+        double speedScore = arrivalMin > 0 && arrivalMin <= 20 ? 30.0 : 15.0;
+        return Math.min(100.0, Math.max(0.0, ops.getSuccessRate() * 0.7 + speedScore));
+    }
+
+    /** Trục 2: điểm GMV + điểm hoa hồng + điểm quy mô đơn (không phạt điểm vì khách trả tiền mặt). */
+    static double computeFinancialHealthScore(FinancialAnalyticsResponse fin) {
+        long gmv = fin.getTotalGmv();
+        double commRate = fin.getEffectiveCommissionRate();
+        long orders = fin.getCompletedOrderCount();
+        double gmvScore = gmv > 10_000_000L ? 40.0 : (gmv > 0 ? 30.0 : 15.0);
+        double commScore = commRate >= 10.0 ? 40.0 : (commRate > 0 ? 30.0 : 15.0);
+        double volumeScore = orders >= 10 ? 20.0 : (orders > 0 ? 15.0 : 5.0);
+        return Math.min(100.0, gmvScore + commScore + volumeScore);
+    }
+
+    /** Trục 3: 100 − (SKU hết hàng × 6 + SKU sắp hết × 2.5 + gara khẩn cấp × 4), tối thiểu 20. */
+    static double computeIncidentHealthScore(IncidentAnalyticsResponse inc,
+                                             List<AiAnalyticsInsightResponse.GarageRestockAlert> restockAlerts) {
+        IncidentAnalyticsResponse.InventoryRiskSummary risk = inc.getInventoryRiskSummary();
+        int critSkus = risk != null ? risk.getCriticalSkuCount() : 0;
+        int lowSkus = risk != null ? risk.getLowStockSkuCount() : 0;
+        long critGarages = restockAlerts == null ? 0
+                : restockAlerts.stream().filter(a -> "CRITICAL".equals(a.getUrgencyLevel())).count();
+        double penalty = (critSkus * 6.0) + (lowSkus * 2.5) + (critGarages * 4.0);
+        return Math.max(20.0, Math.min(100.0, 100.0 - penalty));
+    }
+
+    /** Trục 4: nền 80, ± theo tỷ lệ hoàn thành và đánh giá (bỏ qua nếu chưa có dữ liệu), − 6/gara rủi ro. */
+    static double computePartnerHealthScore(PartnerAnalyticsResponse partner) {
+        double score = 80.0;
+        Double fulfillmentRate = partner.getNetworkFulfillmentRate();
+        if (fulfillmentRate != null) {
+            if (fulfillmentRate >= 80.0) {
+                score += 10.0;
+            } else if (fulfillmentRate < 60.0) {
+                score -= 15.0;
+            }
+        }
+        Double avgRating = partner.getAvgNetworkRating();
+        if (avgRating != null) {
+            if (avgRating >= 4.5) {
+                score += 5.0;
+            } else if (avgRating < 4.0) {
+                score -= 10.0;
+            }
+        }
+        int riskCount = partner.getRiskWatchlist() != null ? partner.getRiskWatchlist().size() : 0;
+        score -= riskCount * 6.0;
+        return Math.min(100.0, Math.max(20.0, score));
+    }
+
+    static String healthStatusOf(double score, double excellentThreshold) {
+        if (score >= excellentThreshold) return "EXCELLENT";
+        if (score >= 65) return "STABLE";
+        if (score >= 45) return "WARNING";
+        return "CRITICAL";
+    }
+
+    /** Giới hạn số mục hiển thị (phòng khi Gemini trả nhiều hơn yêu cầu); không cắt ngang câu chữ. */
+    static void limitInsightItems(AiAnalyticsInsightResponse response) {
+        response.setHighlights(firstItems(response.getHighlights()));
+        response.setBottlenecks(firstItems(response.getBottlenecks()));
+        response.setRecommendations(firstItems(response.getRecommendations()));
+    }
+
+    private static <T> List<T> firstItems(List<T> items) {
+        if (items == null || items.size() <= MAX_INSIGHT_ITEMS) return items;
+        return new ArrayList<>(items.subList(0, MAX_INSIGHT_ITEMS));
+    }
+
+    /** Ghi đè điểm & mức sức khỏe bằng công thức của server (Gemini chỉ viết phần nhận định). */
+    static void applyHealth(AiAnalyticsInsightResponse response, double score, double excellentThreshold) {
+        response.setHealthScore(Math.round(score * 10.0) / 10.0);
+        response.setOverallHealthStatus(healthStatusOf(score, excellentThreshold));
+    }
+
     @Override
     public AiAnalyticsInsightResponse getOperationsAiInsights(String range, String from, String to, boolean forceRefresh) {
         String cacheKey = "OPERATIONS:" + (range != null ? range : "7_DAYS") + ":" + (from != null ? from : "") + ":" + (to != null ? to : "");
@@ -122,6 +219,10 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             response = buildFallbackOperationsInsights(opsData, range);
         }
         sanitizeAiInsight(response);
+        limitInsightItems(response);
+        if (opsData.getTotalRequests() > 0) {
+            applyHealth(response, computeOperationsHealthScore(opsData), DEFAULT_EXCELLENT_THRESHOLD);
+        }
 
         // 4. Luôn tính toán danh sách cảnh báo gara có vấn đề vận hành (hủy đơn cao, tiếp cận trễ)
         List<AiAnalyticsInsightResponse.GarageActionAlert> garageAlerts = buildGarageActionAlerts(partnerData);
@@ -230,7 +331,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             Hãy đóng vai trò chuyên gia, phân tích dữ liệu trên và đưa ra đánh giá cùng đề xuất hành động chiến lược thực tế.
             BẮT BUỘC TRẢ VỀ ĐÚNG ĐỊNH DẠNG JSON với cấu trúc sau:
             {
-              "executiveSummary": "Đoạn văn ngắn gọn 2-3 câu tóm tắt cốt lõi tình trạng vận hành, hiệu suất điều phối và tỷ lệ hoàn thành.",
+              "executiveSummary": "Tối đa 2 câu tóm tắt cốt lõi tình trạng vận hành, hiệu suất điều phối và tỷ lệ hoàn thành.",
               "overallHealthStatus": "EXCELLENT" (nếu tỷ lệ >85%% và tiếp cận nhanh) hoặc "STABLE" (70-85%%) hoặc "WARNING" (50-70%%) hoặc "CRITICAL" (<50%%),
               "healthScore": điểm số từ 0.0 đến 100.0,
               "highlights": [
@@ -263,7 +364,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             - Phân tích đúng dựa trên số liệu thực tế được cung cấp, không suy diễn ảo.
             - Các đề xuất phải sát thực tế nghiệp vụ cứu hộ xe máy, ô tô.
             - Trả về JSON thuần túy, không có markdown bọc ngoài hay chú thích thừa.
-            """.formatted(range, dataJson);
+            """.formatted(range, dataJson) + CONCISE_RULES;
 
         String aiText = callGeminiContent(activeKey, prompt);
         log.info("Gemini AI phân tích Trục 1 thành công (length={})", aiText.length());
@@ -309,8 +410,8 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
                     .build();
         }
 
-        double healthScore = Math.min(100.0, Math.max(0.0, (successRate * 0.7) + (arrivalMin > 0 && arrivalMin <= 20 ? 30.0 : 15.0)));
-        String healthStatus = healthScore >= 80 ? "EXCELLENT" : healthScore >= 65 ? "STABLE" : healthScore >= 45 ? "WARNING" : "CRITICAL";
+        double healthScore = computeOperationsHealthScore(ops);
+        String healthStatus = healthStatusOf(healthScore, DEFAULT_EXCELLENT_THRESHOLD);
 
         String summary = String.format(
                 "Trong kỳ phân tích (%s), hệ thống ghi nhận %d yêu cầu cứu hộ với tỷ lệ hoàn thành đạt %.1f%% (%d ca thành công, %d ca hủy). " +
@@ -447,6 +548,8 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             response = buildFallbackFinancialInsights(finData, range);
         }
         sanitizeFinancialInsights(response);
+        limitInsightItems(response);
+        applyHealth(response, computeFinancialHealthScore(finData), DEFAULT_EXCELLENT_THRESHOLD);
 
         // 4. Luôn tính toán danh sách cảnh báo gara có vấn đề ví (nợ tiền sàn, số dư không đủ nhận đơn)
         List<AiAnalyticsInsightResponse.GarageFinancialAlert> financialAlerts = buildGarageFinancialAlerts();
@@ -478,7 +581,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             Hãy đóng vai trò chuyên gia CFO, phân tích chuyên sâu dữ liệu trên và đưa ra đánh giá cùng đề xuất hành động tối ưu dòng tiền và tăng trưởng doanh thu.
             BẮT BUỘC TRẢ VỀ ĐÚNG ĐỊNH DẠNG JSON với cấu trúc sau:
             {
-              "executiveSummary": "Đoạn văn ngắn gọn 2-3 câu tóm tắt cốt lõi tình hình tổng doanh số, doanh thu hoa hồng sàn SRAS thực thu, giá trị đơn trung bình và cơ cấu thanh toán đối soát qua ví.",
+              "executiveSummary": "Tối đa 2 câu tóm tắt cốt lõi tình hình tổng doanh số, doanh thu hoa hồng sàn SRAS thực thu, giá trị đơn trung bình và cơ cấu thanh toán đối soát qua ví.",
               "overallHealthStatus": "EXCELLENT" (nếu doanh số và hoa hồng sàn tăng trưởng tốt, đối soát ổn định) hoặc "STABLE" hoặc "WARNING" hoặc "CRITICAL",
               "healthScore": điểm số từ 0.0 đến 100.0,
               "highlights": [
@@ -512,7 +615,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             - TUYỆT ĐỐI KHÔNG phân tích, không phán xét và KHÔNG đưa ra bất kỳ cảnh báo rủi ro nào về việc khách thanh toán tiền mặt (như "Rủi ro đọng dòng tiền tiền mặt", "chậm nộp hoa hồng cấn trừ", v.v.). Hệ thống SRAS đã có cơ chế tự động cấn trừ hoa hồng sàn qua Ví Tín Dụng và Ví Tiền Mặt của Gara đối tác. Tiền mặt là hoàn toàn bình thường, hợp lệ và an toàn.
             - Chỉ phân tích các khía cạnh doanh thu thực tế: tổng doanh số GMV, hoa hồng thực thu, dịch vụ kéo xe chưa phát sinh, tỷ lệ phí phụ tùng.
             - Trả về JSON thuần túy, không có markdown bọc ngoài hay chú thích thừa.
-            """.formatted(range, dataJson);
+            """.formatted(range, dataJson) + CONCISE_RULES;
 
         String aiText = callGeminiContent(activeKey, prompt);
         log.info("Gemini AI phân tích Trục 2 (Tài chính) thành công (length={})", aiText.length());
@@ -596,13 +699,8 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
         double commRate = fin.getEffectiveCommissionRate();
         double cashlessRate = fin.getPaymentBreakdown() != null ? fin.getPaymentBreakdown().getCashlessRate() : 0.0;
 
-        // Điểm sức khỏe tài chính dựa trên doanh số GMV, doanh thu hoa hồng sàn thực thu và quy mô đơn hoàn tất
-        // (Không phạt điểm chỉ vì khách trả tiền mặt vì tiền mặt đã được sàn cấn trừ tự động qua ví)
-        double gmvScore = gmv > 10_000_000L ? 40.0 : (gmv > 0 ? 30.0 : 15.0);
-        double commScore = commRate >= 10.0 ? 40.0 : (commRate > 0 ? 30.0 : 15.0);
-        double volumeScore = fin.getCompletedOrderCount() >= 10 ? 20.0 : (fin.getCompletedOrderCount() > 0 ? 15.0 : 5.0);
-        double healthScore = Math.min(100.0, gmvScore + commScore + volumeScore);
-        String healthStatus = healthScore >= 80 ? "EXCELLENT" : healthScore >= 65 ? "STABLE" : healthScore >= 45 ? "WARNING" : "CRITICAL";
+        double healthScore = computeFinancialHealthScore(fin);
+        String healthStatus = healthStatusOf(healthScore, DEFAULT_EXCELLENT_THRESHOLD);
 
         String summary = String.format(
                 "Trong kỳ (%s), tổng doanh số giao dịch đạt %s đ từ %d đơn cứu hộ hoàn thành (trung bình %s đ/đơn). " +
@@ -709,6 +807,8 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
         if (response == null) {
             response = buildFallbackIncidentInsights(incData, restockAlerts, range);
         }
+        limitInsightItems(response);
+        applyHealth(response, computeIncidentHealthScore(incData, restockAlerts), INCIDENT_EXCELLENT_THRESHOLD);
 
         response.setGarageRestockAlerts(restockAlerts);
         response.setPillar("INCIDENTS");
@@ -772,7 +872,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             Mục tiêu cốt lõi: Gợi ý rõ ràng cho Ban Quản Trị và các Gara **loại phụ tùng nào nên được nhập thêm nhiều để tránh thiếu/hết hàng**.
             BẮT BUỘC TRẢ VỀ ĐÚNG ĐỊNH DẠNG JSON thuần túy với cấu trúc sau:
             {
-              "executiveSummary": "Đoạn văn ngắn gọn 2-3 câu tóm tắt: tuyến đường nóng nhất, nhóm dịch vụ & phụ tùng tiêu thụ mạnh nhất, và cảnh báo nguy cơ thiếu hụt phụ tùng cần ưu tiên nhập kho ngay.",
+              "executiveSummary": "Tối đa 2 câu tóm tắt: tuyến đường nóng nhất, nhóm dịch vụ & phụ tùng tiêu thụ mạnh nhất, và cảnh báo nguy cơ thiếu hụt phụ tùng cần ưu tiên nhập kho ngay.",
               "overallHealthStatus": "EXCELLENT" (tồn kho dồi dào, không có gara cạn hàng hot) hoặc "STABLE" hoặc "WARNING" (có một số gara sắp hết phụ tùng hot) hoặc "CRITICAL" (nhiều mã phụ tùng bán chạy đã hết hàng),
               "healthScore": điểm sẵn sàng vật tư & đáp ứng tuyến đường từ 0.0 đến 100.0,
               "highlights": [
@@ -803,9 +903,9 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             }
             Lưu ý:
             - Chỉ dựa trên số liệu thực tế được cung cấp, KHÔNG bịa tên tuyến đường hay tên phụ tùng không có trong dữ liệu.
-            - Đưa ra 2-3 highlights, 2-3 bottlenecks và 3-4 recommendations thực chiến, tập trung mạnh vào gợi ý nhập phụ tùng tránh hết hàng.
+            - Đưa ra tối đa 3 highlights, 3 bottlenecks và 3 recommendations thực chiến, tập trung mạnh vào gợi ý nhập phụ tùng tránh hết hàng.
             - Trả về JSON thuần túy, không có markdown bọc ngoài (không dùng ```json) hay lời giải thích thêm.
-            """.formatted(range, dataJson);
+            """.formatted(range, dataJson) + CONCISE_RULES;
 
         String aiText = callGeminiContent(activeKey, prompt);
         log.info("Gemini AI phân tích Trục 3 (Tuyến đường, Dịch vụ & Gợi ý nhập Phụ tùng) thành công (length={})", aiText.length());
@@ -1173,10 +1273,8 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
         int critSkus = risk != null ? risk.getCriticalSkuCount() : 0;
         int lowSkus = risk != null ? risk.getLowStockSkuCount() : 0;
 
-        // Công thức tính Điểm Sẵn Sàng Nguồn Hàng & Vật Tư (0 - 100)
-        double penalty = (critSkus * 6.0) + (lowSkus * 2.5) + (critGarages * 4.0);
-        double healthScore = Math.max(20.0, Math.min(100.0, Math.round((100.0 - penalty) * 10.0) / 10.0));
-        String healthStatus = healthScore >= 85 ? "EXCELLENT" : healthScore >= 65 ? "STABLE" : healthScore >= 45 ? "WARNING" : "CRITICAL";
+        double healthScore = computeIncidentHealthScore(inc, restockAlerts);
+        String healthStatus = healthStatusOf(healthScore, INCIDENT_EXCELLENT_THRESHOLD);
 
         String topRouteText = topRoute != null
                 ? String.format("%s (%d ca, chiếm %.1f%%)", topRoute.getRouteName(), topRoute.getIncidentCount(), topRoute.getPercentage())
@@ -1312,6 +1410,8 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             response = buildFallbackPartnerInsights(partnerData, range);
         }
         sanitizeAiInsight(response);
+        limitInsightItems(response);
+        applyHealth(response, computePartnerHealthScore(partnerData), DEFAULT_EXCELLENT_THRESHOLD);
 
         response.setPillar("PARTNERS");
         response.setTimeRange(range != null ? range : "7_DAYS");
@@ -1340,12 +1440,12 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             2. Phân tích bảng xếp hạng gara, nhận diện gara dẫn đầu về doanh số/đơn và phát hiện các gara bị quá tải hoặc hiệu suất giảm sút.
             3. Đánh giá đội ngũ Kỹ thuật viên, mức độ hoàn thành và sự tận tụy trong phục vụ.
             4. Phân tích danh sách cảnh báo rủi ro: gara có tỷ lệ hủy cao, đánh giá thấp, hoặc có khiếu nại chưa xử lý để đề xuất chế tài/hỗ trợ kịp thời.
-            5. Đưa ra 3-4 khuyến nghị hành động chiến lược mang tính thực thi cao cho Quản trị viên nền tảng.
-            - TUYỆT ĐỐI viết 100% tiếng Việt thuần túy; KHÔNG dùng các từ/tên trường tiếng Anh như "Network Fulfillment Rate", "Fulfillment Rate", "GMV", "Leaderboard", "SLA", "Watchlist" trong tiêu đề, mô tả hay chỉ số metric.
+            5. Đưa ra tối đa 3 khuyến nghị hành động chiến lược mang tính thực thi cao cho Quản trị viên nền tảng.
+            - TUYỆT ĐỐI viết 100%% tiếng Việt thuần túy; KHÔNG dùng các từ/tên trường tiếng Anh như "Network Fulfillment Rate", "Fulfillment Rate", "GMV", "Leaderboard", "SLA", "Watchlist" trong tiêu đề, mô tả hay chỉ số metric.
 
             BẮT BUỘC TRẢ VỀ DUY NHẤT MỘT ĐỐI TƯỢNG JSON theo đúng cấu trúc schema sau (không dùng markdown backticks ```json ... ```):
             {
-              "executiveSummary": "Đoạn văn súc tích (3-4 câu) tổng kết năng lực mạng lưới đối tác, tỷ lệ hoàn thành, đánh giá sao, và cảnh báo trọng yếu cần chú ý.",
+              "executiveSummary": "Tối đa 2 câu tổng kết năng lực mạng lưới đối tác, tỷ lệ hoàn thành, đánh giá sao, và cảnh báo trọng yếu cần chú ý.",
               "overallHealthStatus": "EXCELLENT" hoặc "STABLE" hoặc "WARNING" hoặc "CRITICAL",
               "healthScore": 85.0 (thang điểm 100),
               "highlights": [
@@ -1378,7 +1478,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             - Phân tích đúng dựa trên số liệu thực tế được cung cấp.
             - Các đề xuất phải sát thực tế nghiệp vụ quản lý đối tác gara và thợ cứu hộ.
             - Trả về JSON thuần túy, không có markdown bọc ngoài hay chú thích thừa.
-            """.formatted(range, dataJson);
+            """.formatted(range, dataJson) + CONCISE_RULES;
 
         String aiText = callGeminiContent(activeKey, prompt);
         log.info("Gemini AI phân tích Trục 4 (Đối tác & Kỹ thuật viên) thành công (length={})", aiText.length());
@@ -1393,8 +1493,8 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
         long totalGarages = partner.getTotalGarages();
         long onlineGarages = partner.getOnlineGarages();
         long totalTechs = partner.getTotalTechnicians();
-        double fulfillmentRate = partner.getNetworkFulfillmentRate();
-        double avgRating = partner.getAvgNetworkRating();
+        Double fulfillmentRate = partner.getNetworkFulfillmentRate();
+        Double avgRating = partner.getAvgNetworkRating();
         int riskCount = partner.getRiskWatchlist() != null ? partner.getRiskWatchlist().size() : 0;
 
         // Top Gara
@@ -1408,33 +1508,23 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             topGarageGmv = top.getTotalGmv();
         }
 
-        // Tính toán Health Score
-        double healthScore = 80.0;
-        if (fulfillmentRate >= 80.0) {
-            healthScore += 10.0;
-        } else if (fulfillmentRate < 60.0) {
-            healthScore -= 15.0;
-        }
-
-        if (avgRating >= 4.5) {
-            healthScore += 5.0;
-        } else if (avgRating < 4.0 && avgRating > 0.0) {
-            healthScore -= 10.0;
-        }
-
-        healthScore -= (riskCount * 6.0);
-        healthScore = Math.min(100.0, Math.max(20.0, healthScore));
-
-        String healthStatus = healthScore >= 80 ? "EXCELLENT" : healthScore >= 65 ? "STABLE" : healthScore >= 45 ? "WARNING" : "CRITICAL";
+        double healthScore = computePartnerHealthScore(partner);
+        String healthStatus = healthStatusOf(healthScore, DEFAULT_EXCELLENT_THRESHOLD);
 
         NumberFormat currencyFormat = NumberFormat.getCurrencyInstance(new Locale("vi", "VN"));
         String gmvFormatted = currencyFormat.format(topGarageGmv);
 
+        String fulfillmentText = fulfillmentRate != null
+                ? String.format("Tỷ lệ hoàn thành đơn mạng lưới đạt %.1f%%", fulfillmentRate)
+                : "Chưa phát sinh ca giao cho đối tác trong kỳ";
+        String ratingText = avgRating != null
+                ? String.format("điểm đánh giá uy tín trung bình %.1f★", avgRating)
+                : "chưa có đánh giá từ khách hàng";
         String summary = String.format(
                 "Trong kỳ (%s), mạng lưới ghi nhận %d gara đối tác (%d đang trực tuyến) cùng %d kỹ thuật viên. " +
-                "Tỷ lệ hoàn thành đơn mạng lưới đạt %.1f%% với điểm đánh giá uy tín trung bình %.1f★. " +
+                "%s, %s. " +
                 "Đối tác xuất sắc nhất là '%s' (%d ca hoàn thành, Doanh số %s). Hệ thống phát hiện %d gara cần lưu ý rủi ro.",
-                range, totalGarages, onlineGarages, totalTechs, fulfillmentRate, avgRating, topGarageName, topGarageCompleted, gmvFormatted, riskCount
+                range, totalGarages, onlineGarages, totalTechs, fulfillmentText, ratingText, topGarageName, topGarageCompleted, gmvFormatted, riskCount
         );
 
         List<AiAnalyticsInsightResponse.InsightItem> highlights = new ArrayList<>();
@@ -1571,7 +1661,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
                     issueSummary = String.format("Khách hàng hủy: %d ca (%.1f%%)", cancelledByCustomer, customerCancelRate);
                     draftTitle = String.format("[Cảnh báo vận hành] Tỷ lệ khách hủy đơn cao tại Gara %s", stat.getGarageName());
                     draftBody = String.format("Hệ thống ghi nhận có %d ca cứu hộ điều phối đến gara %s bị khách hàng hủy (chiếm %.1f%%). Nguyên nhân thường do thợ liên hệ chậm hoặc khách phải chờ lâu. Đề nghị Gara chủ động gọi điện cho khách ngay khi nhận lệnh và xuất phát khẩn trương.",
-                            stat.getGarageName(), cancelledByCustomer, customerCancelRate);
+                            cancelledByCustomer, stat.getGarageName(), customerCancelRate);
                 } else {
                     issueType = "LATE_ARRIVAL";
                     issueSummary = String.format("Thời gian tiếp cận %d phút (chuẩn ≤ 20 phút)", arrivalMinutes);
@@ -1704,21 +1794,21 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             if (item == null || item.data() == null) continue;
             if (item.data().getGarageActionAlerts() != null) {
                 for (AiAnalyticsInsightResponse.GarageActionAlert alert : item.data().getGarageActionAlerts()) {
-                    if (alert.getGarageId() == garageId) {
+                    if (Objects.equals(alert.getGarageId(), garageId)) {
                         alert.setNotificationSent(true);
                     }
                 }
             }
             if (item.data().getGarageFinancialAlerts() != null) {
                 for (AiAnalyticsInsightResponse.GarageFinancialAlert alert : item.data().getGarageFinancialAlerts()) {
-                    if (alert.getGarageId().equals(garageId)) {
+                    if (Objects.equals(alert.getGarageId(), garageId)) {
                         alert.setNotificationSent(true);
                     }
                 }
             }
             if (item.data().getGarageRestockAlerts() != null) {
                 for (AiAnalyticsInsightResponse.GarageRestockAlert alert : item.data().getGarageRestockAlerts()) {
-                    if (alert.getGarageId() != null && alert.getGarageId().equals(garageId)) {
+                    if (Objects.equals(alert.getGarageId(), garageId)) {
                         alert.setNotificationSent(true);
                     }
                 }

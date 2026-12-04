@@ -248,8 +248,8 @@ export interface PartnerAnalyticsMetrics {
   onlineGarages: number;
   totalTechnicians: number;
   activeTechnicians: number;
-  networkFulfillmentRate: number;
-  avgNetworkRating: number;
+  networkFulfillmentRate: number | null; // null khi kỳ chưa có ca giao đối tác
+  avgNetworkRating: number | null;       // null khi kỳ chưa có đánh giá
   topGarages: GaragePerformanceStat[];
   topTechnicians: TechnicianPerformanceStat[];
   capabilityBreakdown: CapabilityDistribution[];

@@ -30,9 +30,11 @@ interface Props {
   insight: AiAnalyticsInsight | null;
   loading: boolean;
   onRefresh: () => void;
+  /** Lần phân tích gần nhất lỗi -> nút hiện "Phân Tích Lại" */
+  failed?: boolean;
 }
 
-export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh }) => {
+export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh, failed = false }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const [activeFilter, setActiveFilter] = useState<'ALL' | 'DEBT' | 'ZERO_BALANCE' | 'LOW_BALANCE'>('ALL');
   const [showFormulaModal, setShowFormulaModal] = useState<boolean>(false);
@@ -113,7 +115,7 @@ export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onR
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-sm shadow-orange-200 transition-all cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Phân Tích Dữ Liệu</span>
+            <span>{failed ? 'Phân Tích Lại' : 'Phân Tích Dữ Liệu'}</span>
           </button>
         </div>
 
@@ -123,7 +125,7 @@ export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onR
             <DollarSign className="w-8 h-8 text-orange-500" />
           </div>
           <h4 className="font-bold text-gray-900 text-base mb-1.5">
-            Chưa có báo cáo phân tích tài chính cho chu kỳ này
+            {failed ? 'Phân tích cho chu kỳ này chưa hoàn tất' : 'Chưa có báo cáo phân tích tài chính cho chu kỳ này'}
           </h4>
           <p className="text-xs text-gray-500 max-w-md mx-auto mb-5 leading-relaxed">
             Nhấn nút phân tích để hệ thống tổng hợp GMV, hoa hồng thực thu, đối soát ví và đưa ra khuyến nghị tài chính.
@@ -133,7 +135,7 @@ export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onR
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-md shadow-orange-200 transition-all cursor-pointer hover:scale-105 active:scale-95"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Bắt Đầu Phân Tích Dữ Liệu</span>
+            <span>{failed ? 'Phân Tích Lại' : 'Bắt Đầu Phân Tích Dữ Liệu'}</span>
           </button>
         </div>
       </div>
@@ -631,7 +633,7 @@ export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onR
                 Quy tắc tính:
               </span>
               <div className="font-mono text-xs md:text-sm font-black text-orange-950 bg-white px-3 py-2.5 rounded-lg border border-orange-200 shadow-2xs">
-                Điểm Sức Khỏe = (Tỷ lệ không tiền mặt × 0.4) + Điểm hoa hồng + Điểm doanh số
+                Điểm Sức Khỏe = Điểm doanh số GMV + Điểm hoa hồng + Điểm số đơn hoàn thành
               </div>
             </div>
 
@@ -642,12 +644,12 @@ export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onR
                 <div className="flex items-center justify-between font-bold text-gray-900">
                   <span className="flex items-center gap-1.5">
                     <span className="w-5 h-5 rounded-md bg-orange-500 text-white text-[10px] flex items-center justify-center font-black">1</span>
-                    Tỷ Lệ Thanh Toán Không Tiền Mặt
+                    Doanh Số Giao Dịch (GMV)
                   </span>
                   <span className="text-orange-600 font-extrabold">Tối đa 40 điểm</span>
                 </div>
                 <p className="text-[11px] text-gray-600 leading-relaxed">
-                  Lấy <strong>Tỷ lệ PayOS QR (%) × 0.4</strong>. Đo lường tỷ trọng giao dịch số hóa, hạn chế tối đa rủi ro nợ xấu tiền mặt từ phía tài xế hoặc gara đối tác.
+                  GMV &gt; 10 triệu đ: <strong>40 điểm</strong> · có phát sinh: <strong>30 điểm</strong> · chưa phát sinh: <strong>15 điểm</strong>. Không trừ điểm khi khách trả tiền mặt vì hoa hồng đã được cấn trừ tự động qua ví gara.
                 </p>
               </div>
 
@@ -661,7 +663,7 @@ export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onR
                   <span className="text-amber-600 font-extrabold">Tối đa 40 điểm</span>
                 </div>
                 <p className="text-[11px] text-gray-600 leading-relaxed">
-                  Đánh giá tỷ lệ hoa hồng thực thu trên mỗi đơn cứu hộ (chuẩn sàn cam kết ≥ 10% giá trị dịch vụ hoàn tất).
+                  Tỷ lệ hoa hồng thực thu ≥ 10%: <strong>40 điểm</strong> · có thu nhưng &lt; 10%: <strong>30 điểm</strong> · chưa thu: <strong>15 điểm</strong>.
                 </p>
               </div>
 
@@ -670,12 +672,12 @@ export const AiFinancialInsightsCard: React.FC<Props> = ({ insight, loading, onR
                 <div className="flex items-center justify-between font-bold text-gray-900">
                   <span className="flex items-center gap-1.5">
                     <span className="w-5 h-5 rounded-md bg-orange-600 text-white text-[10px] flex items-center justify-center font-black">3</span>
-                    Tăng Trưởng Doanh Số Dịch Vụ
+                    Số Đơn Hoàn Thành
                   </span>
                   <span className="text-orange-700 font-extrabold">Tối đa 20 điểm</span>
                 </div>
                 <p className="text-[11px] text-gray-600 leading-relaxed">
-                  Đóng góp từ phát sinh doanh số thực tế toàn hệ thống trong chu kỳ phân tích.
+                  Từ 10 đơn hoàn thành trở lên: <strong>20 điểm</strong> · 1–9 đơn: <strong>15 điểm</strong> · chưa có đơn: <strong>5 điểm</strong>.
                 </p>
               </div>
 

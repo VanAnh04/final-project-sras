@@ -24,8 +24,8 @@ public class PartnerAnalyticsResponse {
     private long onlineGarages;
     private long totalTechnicians;
     private long activeTechnicians;
-    private double networkFulfillmentRate; // % đơn hoàn thành / tổng đơn giao đối tác
-    private double avgNetworkRating;       // Điểm đánh giá sao trung bình toàn mạng lưới
+    private Double networkFulfillmentRate; // % đơn hoàn thành / tổng đơn giao đối tác (null nếu kỳ chưa có ca)
+    private Double avgNetworkRating;       // Điểm đánh giá sao trung bình toàn mạng lưới (null nếu chưa có đánh giá)
 
     // 2. Bảng xếp hạng Hiệu suất Đối tác Gara (Leaderboard)
     private List<GaragePerformanceStat> topGarages;
