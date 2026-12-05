@@ -73,6 +73,7 @@ const AI_BORDER = '#fed7aa';
 
 const CURRENT_STEP = 2;
 const TOTAL_STEPS = 3;
+const MAX_RECORDING_SECONDS = 60;
 const NOTE_MAX = 200;
 const MAX_PHOTOS = 3;
 
@@ -131,6 +132,7 @@ export default function RescueDescribeScreen() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AiDiagnosisResponse | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isTranscribingVoice, setIsTranscribingVoice] = useState(false);
   const [aiAppliedModal, setAiAppliedModal] = useState<{ visible: boolean; label: string }>({ visible: false, label: '' });
 
@@ -170,6 +172,9 @@ export default function RescueDescribeScreen() {
 
   const recorderRef = useRef<any>(null);
   const recordingStartTimeRef = useRef<number>(0);
+  const recordingTimerRef = useRef<any>(null);
+  const isRecordingVoiceRef = useRef(false);
+  const stopVoiceRecordingRef = useRef<(autoStopped?: boolean) => Promise<void>>(async () => {});
   const isGoingNextStepRef = useRef(false);
   const lastResetKeyRef = useRef<string | null>(null);
   const [confirmModal, setConfirmModal] = useState<{
@@ -200,9 +205,31 @@ export default function RescueDescribeScreen() {
     setNote('');
     setAiSymptom('');
     setAiResult(null);
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    isRecordingVoiceRef.current = false;
+    setRecordingSeconds(0);
     setIsRecordingVoice(false);
     setIsTranscribingVoice(false);
     setAiAppliedModal({ visible: false, label: '' });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      isRecordingVoiceRef.current = false;
+      if (recorderRef.current) {
+        try {
+          recorderRef.current.stop?.();
+        } catch {}
+        recorderRef.current = null;
+      }
+    };
   }, []);
 
   // Khi có resetKey mới từ luồng đặt cứu hộ -> tự động dọn sạch form hoặc điền dữ liệu từ AI
@@ -244,62 +271,84 @@ export default function RescueDescribeScreen() {
     router.back();
   };
 
-  const toggleVoiceRecording = async () => {
-    if (isTranscribingVoice) return;
-    if (isRecordingVoice) {
-      try {
-        const duration = Date.now() - (recordingStartTimeRef.current || 0);
-        setIsTranscribingVoice(true);
-        setIsRecordingVoice(false);
-        const rec = recorderRef.current;
-        if (rec) {
-          await rec.stop();
-          const uri = rec.uri;
-          recorderRef.current = null;
+  const stopVoiceRecording = async (autoStopped = false) => {
+    if (!isRecordingVoiceRef.current) return;
+    isRecordingVoiceRef.current = false;
 
-          // Khôi phục audio mode sau khi ghi âm
-          try {
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
-            const expoAudio = require('expo-audio');
-            const setAudioModeFn = expoAudio?.setAudioModeAsync || expoAudio?.AudioModule?.setAudioModeAsync;
-            if (setAudioModeFn) {
-              await setAudioModeFn({ allowsRecording: false });
-            }
-          } catch (modeErr) {}
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
 
-          // Nếu bấm quá nhanh (< 1.2 giây), không gửi lên server để tránh gửi file rỗng / tiếng ồn
-          if (duration < 1200) {
-            setIsTranscribingVoice(false);
-            Alert.alert(
-              'Chưa nghe rõ giọng nói',
-              'Thời gian ghi âm quá ngắn. Bạn vui lòng bấm mic, nói rõ tình trạng xe rồi bấm dừng nhé.'
-            );
-            return;
+    if (autoStopped) {
+      Alert.alert(
+        'Đã đạt giới hạn 60 giây',
+        'Hệ thống đã tự động dừng ghi âm và đang nhận diện đoạn thoại vừa thu.'
+      );
+    }
+
+    try {
+      const duration = Date.now() - (recordingStartTimeRef.current || 0);
+      setIsTranscribingVoice(true);
+      setIsRecordingVoice(false);
+      setRecordingSeconds(0);
+      const rec = recorderRef.current;
+      if (rec) {
+        await rec.stop();
+        const uri = rec.uri;
+        recorderRef.current = null;
+
+        // Khôi phục audio mode sau khi ghi âm
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const expoAudio = require('expo-audio');
+          const setAudioModeFn = expoAudio?.setAudioModeAsync || expoAudio?.AudioModule?.setAudioModeAsync;
+          if (setAudioModeFn) {
+            await setAudioModeFn({ allowsRecording: false });
           }
+        } catch (modeErr) {}
 
-          if (uri) {
-            const text = await aiApi.transcribeVoice(uri);
-            if (text && text.trim()) {
-              // Ghi âm lần mới sẽ thay thế nội dung cũ để tránh cộng dồn câu nói nhầm trước đó vào prompt AI
-              setAiSymptom(text.trim());
-              setAiResult(null);
-            } else {
-              Alert.alert(
-                'Không nhận diện được',
-                'Chưa nghe rõ giọng nói của bạn. Vui lòng nói to, rõ ràng hơn và thử lại nhé.'
-              );
-            }
+        // Nếu bấm quá nhanh (< 1.2 giây), không gửi lên server để tránh gửi file rỗng / tiếng ồn
+        if (duration < 1200) {
+          setIsTranscribingVoice(false);
+          Alert.alert(
+            'Chưa nghe rõ giọng nói',
+            'Thời gian ghi âm quá ngắn. Bạn vui lòng bấm mic, nói rõ tình trạng xe rồi bấm dừng nhé.'
+          );
+          return;
+        }
+
+        if (uri) {
+          const text = await aiApi.transcribeVoice(uri);
+          if (text && text.trim()) {
+            // Ghi âm lần mới sẽ thay thế nội dung cũ để tránh cộng dồn câu nói nhầm trước đó vào prompt AI
+            setAiSymptom(text.trim());
+            setAiResult(null);
+          } else {
+            Alert.alert(
+              'Không nhận diện được',
+              'Chưa nghe rõ giọng nói của bạn. Vui lòng nói to, rõ ràng hơn và thử lại nhé.'
+            );
           }
         }
-      } catch (e: any) {
-        console.error('Lỗi nhận diện giọng nói:', e);
-        Alert.alert(
-          'Lỗi nhận diện giọng nói',
-          e?.response?.data?.message || e?.message || 'Không thể chuyển giọng nói thành văn bản. Vui lòng thử lại.'
-        );
-      } finally {
-        setIsTranscribingVoice(false);
       }
+    } catch (e: any) {
+      console.error('Lỗi nhận diện giọng nói:', e);
+      Alert.alert(
+        'Lỗi nhận diện giọng nói',
+        e?.response?.data?.message || e?.message || 'Không thể chuyển giọng nói thành văn bản. Vui lòng thử lại.'
+      );
+    } finally {
+      setIsTranscribingVoice(false);
+      setRecordingSeconds(0);
+    }
+  };
+  stopVoiceRecordingRef.current = stopVoiceRecording;
+
+  const toggleVoiceRecording = async () => {
+    if (isTranscribingVoice) return;
+    if (isRecordingVoiceRef.current) {
+      await stopVoiceRecording(false);
     } else {
       checkConsentAndProceed(async () => {
         try {
@@ -354,7 +403,28 @@ export default function RescueDescribeScreen() {
           rec.record();
           recorderRef.current = rec;
           recordingStartTimeRef.current = Date.now();
+          isRecordingVoiceRef.current = true;
+          setRecordingSeconds(0);
           setIsRecordingVoice(true);
+
+          // Tự động dừng và nhận diện khi chạm giới hạn 60 giây
+          if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = setInterval(() => {
+            setRecordingSeconds((prev) => {
+              const next = prev + 1;
+              if (next >= MAX_RECORDING_SECONDS) {
+                if (recordingTimerRef.current) {
+                  clearInterval(recordingTimerRef.current);
+                  recordingTimerRef.current = null;
+                }
+                setTimeout(() => {
+                  stopVoiceRecordingRef.current(true);
+                }, 0);
+                return MAX_RECORDING_SECONDS;
+              }
+              return next;
+            });
+          }, 1000);
         } catch (e: any) {
           console.error('Lỗi khởi động ghi âm:', e);
           Alert.alert('Không thể ghi âm', e?.message || 'Vui lòng kiểm tra quyền micro trên thiết bị hoặc thử lại.');
@@ -968,7 +1038,7 @@ export default function RescueDescribeScreen() {
                       <View style={styles.aiPulseDot} />
                       <MicOff size={14} color="#ffffff" strokeWidth={2.4} />
                       <Text style={[styles.aiToolBtnText, styles.aiToolBtnTextActive]} numberOfLines={1}>
-                        Đang ghi âm
+                        Đang ghi ({recordingSeconds}s/{MAX_RECORDING_SECONDS}s)
                       </Text>
                     </>
                   ) : (
