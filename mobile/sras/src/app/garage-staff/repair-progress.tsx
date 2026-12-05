@@ -1260,7 +1260,11 @@ export default function RepairProgressScreen() {
             <View style={styles.feeTotalRow}>
               <View>
                 <Text style={styles.feeTotalLabel}>TỔNG TIỀN HIỆN TẠI</Text>
-                <Text style={styles.feeTotalSub}>Đã cộng dồn tất cả các khoản chi phí phát sinh</Text>
+                <Text style={styles.feeTotalSub}>
+                  {isTow
+                    ? 'Đã cộng dồn tất cả các khoản chi phí phát sinh'
+                    : 'Bao gồm phí di chuyển và các hạng mục sửa tại chỗ'}
+                </Text>
               </View>
               <Text style={styles.feeTotalVal}>{formatVnd(calculatedGrandTotal)}</Text>
             </View>
@@ -1418,19 +1422,23 @@ export default function RepairProgressScreen() {
             </View>
           </View>
 
-          {/* Nút THÊM HẠNG MỤC PHÁT SINH (Yêu cầu quan trọng của người dùng) */}
-          <TouchableOpacity
-            style={styles.addExtraBtn}
-            onPress={openAddItemModal}
-            activeOpacity={0.88}
-          >
-            <Plus size={16} color="#FFFFFF" strokeWidth={3} />
-            <Text style={styles.addExtraBtnText}>+ Thêm hạng mục phát sinh tại garage</Text>
-          </TouchableOpacity>
+          {/* Nút THÊM HẠNG MỤC PHÁT SINH — chỉ khi xe đã kéo về garage (sửa tại chỗ thì làm đúng báo giá khách đã duyệt) */}
+          {isTow && (
+            <TouchableOpacity
+              style={styles.addExtraBtn}
+              onPress={openAddItemModal}
+              activeOpacity={0.88}
+            >
+              <Plus size={16} color="#FFFFFF" strokeWidth={3} />
+              <Text style={styles.addExtraBtnText}>+ Thêm hạng mục phát sinh tại garage</Text>
+            </TouchableOpacity>
+          )}
 
           {tasks.length === 0 ? (
             <Text style={{ fontSize: 13, color: SUB, paddingVertical: 12, textAlign: 'center' }}>
-              Chưa có hạng mục sửa chữa nào. Nhấn nút bên trên để thêm hạng mục.
+              {isTow
+                ? 'Chưa có hạng mục sửa chữa nào. Nhấn nút bên trên để thêm hạng mục.'
+                : 'Chưa có hạng mục sửa chữa nào trong báo giá khách đã duyệt.'}
             </Text>
           ) : (
             <>
@@ -1463,20 +1471,8 @@ export default function RepairProgressScreen() {
         </View>
       </ScrollView>
 
-      {/* Bottom Bar: Báo cáo vấn đề & Hoàn thành */}
+      {/* Bottom Bar: Hoàn thành */}
       <View style={styles.bottomBar}>
-        <TouchableOpacity
-          style={styles.reportBtn}
-          onPress={() =>
-            Alert.alert(
-              'Báo cáo sự cố',
-              'Gửi cảnh báo phát sinh vấn đề kỹ thuật tới quản lý Gara hoặc bộ phận hỗ trợ.'
-            )
-          }
-        >
-          <Text style={styles.reportBtnText}>Báo cáo Vấn đề</Text>
-        </TouchableOpacity>
-
         <TouchableOpacity style={styles.finishBtn} onPress={handleFinishRepair}>
           <CheckCircle2 size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
           <Text style={styles.finishBtnText}>Hoàn thành sửa chữa</Text>
@@ -2809,17 +2805,6 @@ const styles = StyleSheet.create({
     borderTopColor: '#E2E8F0',
     gap: 10,
   },
-  reportBtn: {
-    flex: 1,
-    height: 48,
-    borderRadius: 12,
-    backgroundColor: '#FFF7ED',
-    borderWidth: 1.5,
-    borderColor: '#FED7AA',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  reportBtnText: { fontSize: 13, fontWeight: '800', color: BRAND_ORANGE },
   finishBtn: {
     flex: 1.5,
     height: 48,

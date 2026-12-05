@@ -101,10 +101,11 @@ export default function RescueQuoteScreen() {
 
   // Phí di chuyển / kiểm tra tối thiểu bắt buộc của thợ
   const inspectionFee = data?.inspectionFee ?? data?.rescueFee ?? (data?.minPayableAmount ?? 50000);
-  const towingFee = data?.towingFee ?? 0;
+  const rawTowingFee = data?.towingFee ?? 0;
 
   // Đề xuất kéo về garage
-  const isTow = data?.quoteType === 'TOW' || data?.isTowing === true || (towingFee > 0 && !!data?.towingReason);
+  const isTow = data?.quoteType === 'TOW' || data?.isTowing === true || (rawTowingFee > 0 && !!data?.towingReason);
+  const towingFee = isTow ? rawTowingFee : 0;
 
   // Danh sách các dịch vụ/phụ tùng thợ đề xuất sau khi kiểm tra
   const repairItems = data?.repairItems && data.repairItems.length > 0
@@ -165,8 +166,6 @@ export default function RescueQuoteScreen() {
     let resolvedPeerPhone = staffPhone;
     let resolvedPeerRole = data?.staff ? 'Thợ cứu hộ SRAS' : 'Đối tác Gara SRAS';
     let resolvedAvatar = '';
-    let isOnline = true;
-    let onlineText = 'Đang hoạt động';
 
     try {
       const convos = await chatApi.getConversations();
@@ -177,8 +176,6 @@ export default function RescueQuoteScreen() {
         resolvedPeerPhone = existing.peerPhone || resolvedPeerPhone;
         resolvedPeerRole = existing.peerRole === 'STAFF' ? 'Thợ cứu hộ SRAS' : 'Đối tác Gara SRAS';
         resolvedAvatar = existing.peerAvatarUrl || '';
-        isOnline = Boolean(existing.isOnline);
-        onlineText = existing.onlineStatusText || (isOnline ? 'Đang hoạt động' : 'Ngoại tuyến');
       }
     } catch (err) {
       console.warn('Lỗi kiểm tra hội thoại đã có:', err);
@@ -193,8 +190,6 @@ export default function RescueQuoteScreen() {
         peerPhone: resolvedPeerPhone || '',
         peerRole: resolvedPeerRole,
         peerAvatar: resolvedAvatar,
-        peerIsOnline: String(isOnline),
-        onlineStatusText: onlineText,
       },
     } as any);
   };
@@ -622,7 +617,7 @@ export default function RescueQuoteScreen() {
             <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
               <Wrench size={15} color={BRAND} />
               <Text style={[styles.feeItemTitle, { marginLeft: 6 }]}>
-                {towingFee > 0 ? '3.' : '2.'} Dịch vụ sửa chữa (Dự kiến):
+                {towingFee > 0 ? '3.' : '2.'} {isTow ? 'Dịch vụ sửa chữa (Dự kiến):' : 'Dịch vụ sửa chữa tại chỗ:'}
               </Text>
             </View>
 
@@ -651,10 +646,12 @@ export default function RescueQuoteScreen() {
               })
             )}
 
-            {/* Ô Tổng chi phí sửa chữa dự kiến căn chuẩn đẹp mắt */}
+            {/* Ô Tổng chi phí sửa chữa căn chuẩn đẹp mắt */}
             <View style={styles.repairSubtotalBox}>
               <View style={{ flex: 1, paddingRight: 8 }}>
-                <Text style={styles.repairSubtotalLabel}>Tổng chi phí sửa chữa (Dự kiến):</Text>
+                <Text style={styles.repairSubtotalLabel}>
+                  {isTow ? 'Tổng chi phí sửa chữa (Dự kiến):' : 'Tổng chi phí sửa chữa:'}
+                </Text>
                 <Text style={styles.repairSubtotalSub}>
                   {repairItems.length > 0
                     ? `Bao gồm ${repairItems.length} hạng mục phụ tùng & công thợ`
@@ -669,7 +666,9 @@ export default function RescueQuoteScreen() {
             {repairTotal > 0 && (
               <View style={{ backgroundColor: '#FFF7ED', padding: 8, borderRadius: 8, marginTop: 8, marginBottom: 8 }}>
                 <Text style={{ fontSize: 11, color: '#C2410C', fontStyle: 'italic', lineHeight: 16 }}>
-                  * Chi phí sửa chữa mang tính chất DỰ KIẾN vì khi về garage có thể phát sinh thêm hư hỏng để thông báo bổ sung cho bạn.
+                  {isTow
+                    ? '* Chi phí sửa chữa mang tính chất DỰ KIẾN vì khi về garage có thể phát sinh thêm hư hỏng để thông báo bổ sung cho bạn.'
+                    : '* Báo giá sửa chữa trực tiếp tại hiện trường theo các hạng mục đã liệt kê.'}
                 </Text>
               </View>
             )}
@@ -702,14 +701,20 @@ export default function RescueQuoteScreen() {
               </View>
             )}
 
-            {/* Khung Tổng chi phí dự kiến căn chuẩn, không bị lệch khỏi ô */}
+            {/* Khung Tổng chi phí căn chuẩn, không bị lệch khỏi ô */}
             <View style={styles.totalBlock}>
               <View style={{ flex: 1, paddingRight: 12 }}>
                 <Text style={styles.totalLabel}>
-                  {hasPaidDeposit ? 'CẦN THANH TOÁN THÊM (DỰ KIẾN)' : 'TỔNG CHI PHÍ DỰ KIẾN'}
+                  {hasPaidDeposit
+                    ? isTow
+                      ? 'CẦN THANH TOÁN THÊM (DỰ KIẾN)'
+                      : 'CẦN THANH TOÁN THÊM'
+                    : isTow
+                      ? 'TỔNG CHI PHÍ DỰ KIẾN'
+                      : 'TỔNG CHI PHÍ BÁO GIÁ'}
                 </Text>
                 <Text style={styles.totalSubHint} numberOfLines={2}>
-                  (Phí di chuyển + {towingFee > 0 ? 'Phí kéo xe + ' : ''}Sửa chữa dự kiến{hasPaidDeposit ? ` - Cọc ${formatVnd(depositDeduction)}` : ''})
+                  (Phí di chuyển + {towingFee > 0 ? 'Phí kéo xe + ' : ''}{isTow ? 'Sửa chữa dự kiến' : 'Sửa chữa tại chỗ'}{hasPaidDeposit ? ` - Cọc ${formatVnd(depositDeduction)}` : ''})
                 </Text>
               </View>
               <View style={styles.totalAmountWrap}>
@@ -812,7 +817,7 @@ export default function RescueQuoteScreen() {
                 ) : null}
                 <View style={styles.summaryRow}>
                   <Text style={styles.summaryLabel}>
-                    {towingFee > 0 ? '3.' : '2.'} Sửa chữa & Phụ tùng (Dự kiến):
+                    {towingFee > 0 ? '3.' : '2.'} {isTow ? 'Sửa chữa & Phụ tùng (Dự kiến):' : 'Sửa chữa & Phụ tùng tại chỗ:'}
                   </Text>
                   <Text style={styles.summaryVal}>{formatVnd(repairTotal)}</Text>
                 </View>
@@ -831,7 +836,7 @@ export default function RescueQuoteScreen() {
 
                 <View style={styles.summaryRow}>
                   <Text style={styles.summaryGrandLabel}>
-                    {hasPaidDeposit ? 'CẦN TRẢ THÊM:' : 'TỔNG DỰ KIẾN:'}
+                    {hasPaidDeposit ? 'CẦN TRẢ THÊM:' : isTow ? 'TỔNG DỰ KIẾN:' : 'TỔNG CHI PHÍ:'}
                   </Text>
                   <Text style={styles.summaryGrandVal}>{formatVnd(grandTotal)}</Text>
                 </View>
@@ -839,7 +844,13 @@ export default function RescueQuoteScreen() {
 
               <View style={{ backgroundColor: '#FFFBEB', padding: 8, borderRadius: 8, marginBottom: 12 }}>
                 <Text style={{ fontSize: 11, color: '#B45309', lineHeight: 16 }}>
-                  💡 Chi phí sửa chữa là <Text style={{ fontWeight: '800' }}>dự kiến</Text>. Khi đưa xe về garage kiểm tra chi tiết, nếu có phát sinh thêm hư hỏng, nhân viên sẽ gửi thông báo bổ sung cho bạn trước khi làm.
+                  {isTow ? (
+                    <>
+                      💡 Chi phí sửa chữa là <Text style={{ fontWeight: '800' }}>dự kiến</Text>. Khi đưa xe về garage kiểm tra chi tiết, nếu có phát sinh thêm hư hỏng, nhân viên sẽ gửi thông báo bổ sung cho bạn trước khi làm.
+                    </>
+                  ) : (
+                    '💡 Thợ cứu hộ sẽ thực hiện sửa chữa trực tiếp tại hiện trường đúng theo các hạng mục và mức giá đã báo.'
+                  )}
                 </Text>
               </View>
 

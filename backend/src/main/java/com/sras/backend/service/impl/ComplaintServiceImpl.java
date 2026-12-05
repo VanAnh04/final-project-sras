@@ -187,11 +187,20 @@ public class ComplaintServiceImpl implements ComplaintService {
                             "Cuốc cứu hộ này đã được phê duyệt bồi hoàn xăng xe trước đó, không thể hoàn lần 2.");
                 }
 
-                Long compAmount = req.getApprovedCompensationAmount() != null && req.getApprovedCompensationAmount() > 0
+                Long compAmount = req.getApprovedCompensationAmount() != null && req.getApprovedCompensationAmount() >= 0
                         ? req.getApprovedCompensationAmount()
                         : complaint.getSuggestedCompensationAmount();
 
-                if (compAmount != null && compAmount > 0 && complaint.getRequest() != null
+                if (compAmount != null && compAmount == 0L) {
+                    complaint.setApprovedCompensationAmount(0L);
+                    complaintRepository.save(complaint);
+                    if (complaint.getRequest() != null) {
+                        RescueRequest rescueReq = complaint.getRequest();
+                        rescueReq.setGasCompensationAmount(0L);
+                        rescueReq.setGasCompensationStatus("APPROVED");
+                        rescueRequestRepository.save(rescueReq);
+                    }
+                } else if (compAmount != null && compAmount > 0 && complaint.getRequest() != null
                         && complaint.getRequest().getGarage() != null) {
                     RescueRequest rescueReq = complaint.getRequest();
                     Garage g = rescueReq.getGarage();

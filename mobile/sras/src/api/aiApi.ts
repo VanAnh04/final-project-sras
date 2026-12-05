@@ -26,6 +26,26 @@ export interface AiDiagnosisResponse {
   personalizationNote?: string;
   isFrequentBreakdownLocation?: boolean;
   locationIncidentCount?: number;
+  imageVehicleType?: 'CAR' | 'MOTORBIKE' | 'NOT_VEHICLE' | 'UNCLEAR' | 'NO_PHOTO';
+  /** Ảnh không khớp loại xe đã chọn hoặc không liên quan đến xe → không có kết quả chẩn đoán */
+  invalidImage?: boolean;
+  symptomVehicleType?: 'CAR' | 'MOTORBIKE' | 'NOT_MENTIONED';
+  /** Mô tả nói về loại xe khác loại đã chọn → không có kết quả chẩn đoán */
+  invalidDescription?: boolean;
+  /** Phân loại dòng xe máy nhận diện trong ảnh */
+  imageMotorbikeSubtype?: 'SCOOTER' | 'UNDERBONE' | 'CLUTCH' | 'ELECTRIC_BIKE' | 'UNCLEAR' | 'NOT_APPLICABLE';
+  /** Phân loại dòng xe máy nhận diện trong mô tả */
+  symptomMotorbikeSubtype?: 'SCOOTER' | 'UNDERBONE' | 'CLUTCH' | 'ELECTRIC_BIKE' | 'NOT_MENTIONED';
+  /** Loại nhiên liệu/động cơ nhận diện trong ảnh */
+  imageEnergyType?: 'ELECTRIC' | 'FUEL' | 'UNCLEAR' | 'NOT_APPLICABLE';
+  /** Loại nhiên liệu/động cơ nhận diện trong mô tả/voice */
+  symptomEnergyType?: 'ELECTRIC' | 'FUEL' | 'NOT_MENTIONED';
+  /** true nếu gửi nhiều ảnh thuộc nhiều loại xe khác nhau */
+  multipleVehicleTypesInPhotos?: boolean;
+  /** true nếu trong các ảnh gửi lên có lẫn ảnh không liên quan đến phương tiện */
+  hasIrrelevantPhotoInBatch?: boolean;
+  /** true nếu ảnh xe nguyên vẹn không có dấu hiệu hư hỏng */
+  noDamageDetectedInPhoto?: boolean;
 }
 
 export interface PastIncidentSummary {

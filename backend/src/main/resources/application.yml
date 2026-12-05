@@ -164,7 +164,9 @@ goong:
 # Gemini AI Configuration
 gemini:
   api-key: ${GEMINI_API_KEY:}
-  model: ${GEMINI_MODEL:gemini-flash-lite-latest}
+  model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+  # Đổi sang URL proxy (Cloudflare Worker) nếu server bị Google chặn "User location is not supported"
+  base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
 
 logging:
   level:

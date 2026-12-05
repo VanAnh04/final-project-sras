@@ -15,6 +15,7 @@ import com.sras.backend.exception.BadRequestException;
 import com.sras.backend.exception.UnauthorizedException;
 import com.sras.backend.repository.UserRepository;
 import com.sras.backend.service.ChatService;
+import com.sras.backend.service.PayOSService;
 import com.sras.backend.service.RescueRequestService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -41,6 +42,7 @@ public class RescueRequestController {
 
     private final RescueRequestService rescueRequestService;
     private final ChatService chatService;
+    private final PayOSService payOSService;
     private final UserRepository userRepository;
 
     /** Khách gửi yêu cầu cứu hộ. */
@@ -222,11 +224,20 @@ public class RescueRequestController {
         return ResponseEntity.ok(ApiResponse.success("Đã thanh toán", rescueRequestService.payByTransfer(user, id)));
     }
 
-    /** Nhân viên/gara xác nhận đã nhận tiền mặt → PAID. */
+    /**
+     * Nhân viên/gara xác nhận đã nhận tiền mặt → PAID. Trước đó hỏi payOS: nếu khách thực ra đã chuyển khoản
+     * (webhook chưa kịp về) thì đơn được chốt theo chuyển khoản và báo nhân viên KHÔNG thu thêm tiền mặt.
+     */
     @PostMapping("/{id}/confirm-cash")
     public ResponseEntity<ApiResponse<RescueRequestResponse>> confirmCash(
             Authentication authentication, @PathVariable Long id) {
         User user = getCurrentUser(authentication);
+        RescueRequestResponse paidByTransfer = payOSService.fulfillPendingTransferIfPaid(user, id);
+        if (paidByTransfer != null) {
+            return ResponseEntity.ok(ApiResponse.success(
+                    "Khách đã chuyển khoản thành công qua mã QR — đơn đã hoàn tất, không thu thêm tiền mặt",
+                    paidByTransfer));
+        }
         return ResponseEntity.ok(ApiResponse.success("Đã xác nhận thu tiền mặt", rescueRequestService.confirmCashPaid(user, id)));
     }
 

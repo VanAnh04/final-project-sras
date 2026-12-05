@@ -28,9 +28,11 @@ interface Props {
   insight: AiAnalyticsInsight | null;
   loading: boolean;
   onRefresh: () => void;
+  /** Lần phân tích gần nhất lỗi -> nút hiện "Phân Tích Lại" */
+  failed?: boolean;
 }
 
-export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh }) => {
+export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh, failed = false }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const [activeFilter, setActiveFilter] = useState<
     'ALL' | 'GARAGE_CANCELLATION' | 'CUSTOMER_CANCELLATION' | 'BOTH'
@@ -111,7 +113,7 @@ export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, on
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-sm shadow-orange-200 transition-all cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Phân Tích Dữ Liệu</span>
+            <span>{failed ? 'Phân Tích Lại' : 'Phân Tích Dữ Liệu'}</span>
           </button>
         </div>
 
@@ -121,7 +123,7 @@ export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, on
             <Sparkles className="w-8 h-8 text-orange-500" />
           </div>
           <h4 className="font-bold text-gray-900 text-base mb-1.5">
-            Chưa có báo cáo phân tích vận hành cho chu kỳ này
+            {failed ? 'Phân tích cho chu kỳ này chưa hoàn tất' : 'Chưa có báo cáo phân tích vận hành cho chu kỳ này'}
           </h4>
           <p className="text-xs text-gray-500 max-w-md mx-auto mb-5 leading-relaxed">
             Nhấn nút phân tích để hệ thống tổng hợp thời gian phản hồi, tỷ lệ hủy đơn và đề xuất giải pháp tối ưu vận hành.
@@ -131,7 +133,7 @@ export const AiOperationsInsightsCard: React.FC<Props> = ({ insight, loading, on
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-md shadow-orange-200 transition-all cursor-pointer hover:scale-105 active:scale-95"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Bắt Đầu Phân Tích Dữ Liệu</span>
+            <span>{failed ? 'Phân Tích Lại' : 'Bắt Đầu Phân Tích Dữ Liệu'}</span>
           </button>
         </div>
       </div>

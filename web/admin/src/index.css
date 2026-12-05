@@ -8,6 +8,16 @@
   pointer-events: none !important;
 }
 
+/* Ẩn thanh cuộn nhưng vẫn cuộn được bằng chuột/touchpad */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Giữ nguyên CSS positioning cho Leaflet & Mapbox/Goong bên trong Tailwind v4 */
 .leaflet-pane,
 .leaflet-tile,

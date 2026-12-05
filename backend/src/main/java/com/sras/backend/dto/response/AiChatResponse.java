@@ -29,7 +29,7 @@ public class AiChatResponse {
         private String garageName;
         private String vehicleType; // MOTORBIKE | CAR
         private String vehicleModel;
-        private String issueType; // DEAD_BATTERY | FLAT_TIRE | OUT_OF_FUEL | ENGINE_FAILURE | TOWING | OTHER
+        private String issueType; // DEAD_BATTERY | FLAT_TIRE | OUT_OF_FUEL | ENGINE_FAILURE | ACCIDENT | OTHER
         private String title;
         private String description;
         private String estimatedPrice;

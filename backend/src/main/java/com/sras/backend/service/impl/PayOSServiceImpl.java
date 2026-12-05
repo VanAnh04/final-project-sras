@@ -275,6 +275,35 @@ public class PayOSServiceImpl implements PayOSService {
         return rescueRequestService.getRequest(user, req.getId());
     }
 
+    @Override
+    @Transactional
+    public RescueRequestResponse fulfillPendingTransferIfPaid(User actor, Long requestId) {
+        RescueRequest req = rescueRequestRepository.findByIdAndIsDeletedFalse(requestId).orElse(null);
+        if (req == null || req.getStatus() == RescueStatus.PAID || req.getStatus() == RescueStatus.RATED) {
+            // Để confirmCashPaid tự báo lỗi đúng ngữ cảnh (không tìm thấy / đã thanh toán)
+            return null;
+        }
+        boolean isStaff = req.getStaff() != null && req.getStaff().getUser() != null
+                && req.getStaff().getUser().getId().equals(actor.getId());
+        boolean isGarageOwner = req.getGarage() != null && req.getGarage().getOwner() != null
+                && req.getGarage().getOwner().getId().equals(actor.getId());
+        if (!isStaff && !isGarageOwner) {
+            return null;
+        }
+        for (Payment p : paymentRepository.findByRequestOrderByCreatedAtDesc(req)) {
+            if (p.getPaymentType() == PaymentType.RESCUE_ORDER && p.getStatus() == PaymentStatus.PENDING
+                    && verifyPaidWithPayOS(p)) {
+                fulfillPaymentSuccess(p, req, "PayOS Query Before Cash Confirm");
+                if (req.getStatus() == RescueStatus.PAID) {
+                    log.warn("Đơn #{}: nhân viên định chốt tiền mặt nhưng khách đã chuyển khoản payOS orderCode={} — chốt theo chuyển khoản",
+                            req.getId(), p.getProviderOrderCode());
+                    return rescueRequestService.getRequest(actor, req.getId());
+                }
+            }
+        }
+        return null;
+    }
+
     private boolean queryPayOSAndFulfillIfPaid(Payment payment, RescueRequest req) {
         if (!verifyPaidWithPayOS(payment)) {
             return false;

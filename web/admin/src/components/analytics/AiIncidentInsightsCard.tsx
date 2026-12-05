@@ -25,6 +25,8 @@ interface Props {
   insight: AiAnalyticsInsight | null;
   loading: boolean;
   onRefresh: () => void;
+  /** Lần phân tích gần nhất lỗi -> nút hiện "Phân Tích Lại" */
+  failed?: boolean;
 }
 
 type NotificationTemplateType = 'BOTH' | 'ADD_SERVICE' | 'MAINTAIN_STOCK';
@@ -120,7 +122,7 @@ const buildGarageNotificationTemplate = (
   return { title, body };
 };
 
-export const AiIncidentInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh }) => {
+export const AiIncidentInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh, failed = false }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [failedAvatars, setFailedAvatars] = useState<Record<number, boolean>>({});
@@ -224,7 +226,7 @@ export const AiIncidentInsightsCard: React.FC<Props> = ({ insight, loading, onRe
             onClick={onRefresh}
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-sm shadow-orange-200 transition-all cursor-pointer"
           >
-            <span>Phân Tích Dữ Liệu</span>
+            <span>{failed ? 'Phân Tích Lại' : 'Phân Tích Dữ Liệu'}</span>
           </button>
         </div>
 
@@ -233,7 +235,7 @@ export const AiIncidentInsightsCard: React.FC<Props> = ({ insight, loading, onRe
             <Store className="w-7 h-7 text-orange-500" />
           </div>
           <h4 className="font-bold text-gray-900 text-base mb-1.5">
-            Chưa có dữ liệu phân tích cho chu kỳ này
+            {failed ? 'Phân tích cho chu kỳ này chưa hoàn tất' : 'Chưa có dữ liệu phân tích cho chu kỳ này'}
           </h4>
           <p className="text-xs text-gray-500 max-w-md mx-auto mb-5 leading-relaxed">
             Nhấn nút phân tích để xem danh sách các Gara và tình trạng bật/tắt những phụ tùng cứu hộ được sử dụng nhiều nhất.
@@ -242,7 +244,7 @@ export const AiIncidentInsightsCard: React.FC<Props> = ({ insight, loading, onRe
             onClick={onRefresh}
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-md shadow-orange-200 transition-all cursor-pointer hover:scale-105 active:scale-95"
           >
-            <span>Bắt Đầu Phân Tích</span>
+            <span>{failed ? 'Phân Tích Lại' : 'Bắt Đầu Phân Tích'}</span>
           </button>
         </div>
       </div>

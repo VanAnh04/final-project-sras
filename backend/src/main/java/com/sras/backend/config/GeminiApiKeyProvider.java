@@ -21,8 +21,17 @@ public class GeminiApiKeyProvider {
 
     private final List<String> apiKeys = new ArrayList<>();
     private final AtomicInteger currentIndex = new AtomicInteger(0);
+    private final String baseUrl;
 
-    public GeminiApiKeyProvider(@Value("${gemini.api-key:}") String apiKeyConfig) {
+    public GeminiApiKeyProvider(@Value("${gemini.api-key:}") String apiKeyConfig,
+                                @Value("${gemini.base-url:https://generativelanguage.googleapis.com}") String baseUrlConfig) {
+        // Cho phép trỏ qua proxy (vd: Cloudflare Worker) khi IP server bị Google chặn "User location is not supported"
+        this.baseUrl = StringUtils.hasText(baseUrlConfig)
+                ? baseUrlConfig.trim().replaceAll("/+$", "")
+                : "https://generativelanguage.googleapis.com";
+        // Chỉ log host để không lộ PROXY_SECRET nằm trong path
+        log.info("[GeminiApiKeyProvider] Gemini base URL: {}", java.net.URI.create(this.baseUrl).getHost());
+
         if (StringUtils.hasText(apiKeyConfig)) {
             String[] parts = apiKeyConfig.split("[,;\\s]+");
             for (String part : parts) {
@@ -40,6 +49,13 @@ public class GeminiApiKeyProvider {
                 log.info("  -> Key #{}: {}", i + 1, maskKey(apiKeys.get(i)));
             }
         }
+    }
+
+    /**
+     * URL generateContent cho model + key, đi qua gemini.base-url (mặc định gọi thẳng Google).
+     */
+    public String generateContentUrl(String model, String apiKey) {
+        return baseUrl + "/v1beta/models/" + model + ":generateContent?key=" + apiKey;
     }
 
     public boolean hasKeys() {

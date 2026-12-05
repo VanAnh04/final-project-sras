@@ -46,18 +46,15 @@ public class AiImageVerificationServiceImpl implements AiImageVerificationServic
     private static final long DOC_CACHE_TTL_MS = 30L * 60L * 1000L;
     private final Map<String, CachedDocResult> documentVerifyCache = new ConcurrentHashMap<>();
 
-    @Value("${gemini.model:gemini-flash-lite-latest}")
+    @Value("${gemini.model:gemini-3.5-flash-lite}")
     private String geminiModel;
-
-    private static final String GEMINI_API_URL_TEMPLATE =
-            "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s";
 
     private static final List<String> CANDIDATE_MODELS = List.of(
             "gemini-3.8-flash",
             "gemini-3.5-flash",
             "gemini-flash-latest",
             "gemini-flash-lite-latest",
-            "gemini-2.5-flash"
+            "gemini-3.5-flash-lite"
     );
 
     private static RestTemplate createRestTemplate() {
@@ -818,7 +815,7 @@ public class AiImageVerificationServiceImpl implements AiImageVerificationServic
                     break;
                 }
                 try {
-                    String endpoint = String.format(GEMINI_API_URL_TEMPLATE, model, activeKey);
+                    String endpoint = geminiApiKeyProvider.generateContentUrl(model, activeKey);
                     ResponseEntity<String> response = restTemplate.postForEntity(endpoint, entity, String.class);
                     if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
                         JsonNode root = objectMapper.readTree(response.getBody());

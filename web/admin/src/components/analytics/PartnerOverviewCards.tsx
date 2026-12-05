@@ -38,7 +38,7 @@ export const PartnerOverviewCards = ({ metrics }: Props) => {
         </div>
         <div className="flex items-baseline gap-2">
           <span className="text-2xl font-black text-gray-900">{metrics.activeTechnicians} Nhân sự</span>
-          <span className="text-xs font-bold text-gray-400">/ {metrics.totalTechnicians} đã duyệt</span>
+          <span className="text-xs font-bold text-gray-400">/ {metrics.totalTechnicians} tổng</span>
         </div>
         <div className="flex items-center gap-1.5 text-xs text-gray-500 mt-2 font-medium">
           <span>Lực lượng trực tiếp ứng cứu hiện trường</span>
@@ -55,10 +55,18 @@ export const PartnerOverviewCards = ({ metrics }: Props) => {
           </div>
         </div>
         <div className="flex items-baseline gap-2">
-          <span className="text-2xl font-black text-emerald-600">{metrics.networkFulfillmentRate}%</span>
+          {metrics.networkFulfillmentRate != null ? (
+            <span className="text-2xl font-black text-emerald-600">{metrics.networkFulfillmentRate}%</span>
+          ) : (
+            <span className="text-2xl font-black text-gray-300">—</span>
+          )}
         </div>
         <div className="flex items-center gap-1.5 text-xs text-gray-500 mt-2 font-medium">
-          <span>Đơn cứu hộ bàn giao thành công</span>
+          <span>
+            {metrics.networkFulfillmentRate != null
+              ? 'Đơn cứu hộ bàn giao thành công'
+              : 'Chưa có ca giao cho đối tác trong kỳ'}
+          </span>
         </div>
       </div>
 
@@ -72,11 +80,21 @@ export const PartnerOverviewCards = ({ metrics }: Props) => {
           </div>
         </div>
         <div className="flex items-baseline gap-2">
-          <span className="text-2xl font-black text-gray-900">{metrics.avgNetworkRating}</span>
-          <span className="text-xs font-bold text-amber-500">/ 5.0 ⭐</span>
+          {metrics.avgNetworkRating != null ? (
+            <>
+              <span className="text-2xl font-black text-gray-900">{metrics.avgNetworkRating}</span>
+              <span className="text-xs font-bold text-amber-500">/ 5.0 ⭐</span>
+            </>
+          ) : (
+            <span className="text-2xl font-black text-gray-300">—</span>
+          )}
         </div>
         <div className="flex items-center gap-1.5 text-xs text-gray-500 mt-2 font-medium">
-          <span>Mức độ hài lòng của khách hàng</span>
+          <span>
+            {metrics.avgNetworkRating != null
+              ? 'Mức độ hài lòng của khách hàng'
+              : 'Chưa có đánh giá từ khách hàng'}
+          </span>
         </div>
       </div>
     </div>

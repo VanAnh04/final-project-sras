@@ -19,9 +19,11 @@ interface Props {
   insight: AiAnalyticsInsight | null;
   loading: boolean;
   onRefresh: () => void;
+  /** Lần phân tích gần nhất lỗi -> nút hiện "Phân Tích Lại" */
+  failed?: boolean;
 }
 
-export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh }) => {
+export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRefresh, failed = false }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const [showDetailModal, setShowDetailModal] = useState<boolean>(false);
 
@@ -48,7 +50,7 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-sm shadow-orange-200 transition-all cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Phân Tích Dữ Liệu</span>
+            <span>{failed ? 'Phân Tích Lại' : 'Phân Tích Dữ Liệu'}</span>
           </button>
         </div>
 
@@ -58,7 +60,7 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
             <Building2 className="w-8 h-8 text-orange-500" />
           </div>
           <h4 className="font-bold text-gray-900 text-base mb-1.5">
-            Chưa có báo cáo phân tích đối tác cho chu kỳ này
+            {failed ? 'Phân tích cho chu kỳ này chưa hoàn tất' : 'Chưa có báo cáo phân tích đối tác cho chu kỳ này'}
           </h4>
           <p className="text-xs text-gray-500 max-w-md mx-auto mb-5 leading-relaxed">
             Nhấn nút phân tích để hệ thống tổng hợp bảng xếp hạng gara, đánh giá sao trung bình và danh sách rủi ro.
@@ -68,7 +70,7 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-md shadow-orange-200 transition-all cursor-pointer hover:scale-105 active:scale-95"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Bắt Đầu Phân Tích Dữ Liệu</span>
+            <span>{failed ? 'Phân Tích Lại' : 'Bắt Đầu Phân Tích Dữ Liệu'}</span>
           </button>
         </div>
       </div>
@@ -290,7 +292,7 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
                   <span className="text-orange-600 font-extrabold">±15 điểm</span>
                 </div>
                 <p className="text-[11px] text-gray-600 leading-relaxed">
-                  Đo lường tỷ lệ các đơn cứu hộ được gara đối tác tiếp nhận và xử lý thành công:
+                  Đo lường tỷ lệ các đơn cứu hộ được gara đối tác tiếp nhận và xử lý thành công (kỳ chưa có ca thì không cộng/trừ):
                 </p>
                 <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
                   <div className="bg-white p-2 rounded-lg border border-gray-200">
@@ -314,7 +316,7 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
                   <span className="text-amber-600 font-extrabold">±10 điểm</span>
                 </div>
                 <p className="text-[11px] text-gray-600 leading-relaxed">
-                  Đánh giá mức độ hài lòng của khách hàng đối với chất lượng phục vụ của thợ và gara:
+                  Đánh giá mức độ hài lòng của khách hàng đối với chất lượng phục vụ của thợ và gara (kỳ chưa có đánh giá thì không cộng/trừ):
                 </p>
                 <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
                   <div className="bg-white p-2 rounded-lg border border-gray-200">
@@ -335,10 +337,10 @@ export const AiPartnerInsightsCard: React.FC<Props> = ({ insight, loading, onRef
                     <span className="w-5 h-5 rounded-md bg-orange-600 text-white text-[10px] flex items-center justify-center font-black">3</span>
                     Kiểm Soát Gara Trong Danh Sách Rủi Ro
                   </span>
-                  <span className="text-orange-700 font-extrabold">Trừ tối đa 15 điểm</span>
+                  <span className="text-orange-700 font-extrabold">−6 điểm / gara</span>
                 </div>
                 <p className="text-[11px] text-gray-600 leading-relaxed">
-                  Hệ thống trừ 5 điểm cho mỗi gara có tỷ lệ hủy đơn cao (&gt; 15%) hoặc có khiếu nại chưa xử lý để phản ánh rủi ro đối tác.
+                  Trừ 6 điểm cho mỗi gara trong danh sách rủi ro: từ 2 khiếu nại, hoàn thành dưới 50% (từ 3 ca), đánh giá dưới 3.5 ⭐ (từ 2 lượt) hoặc tự hủy từ 20% số ca. Điểm cuối cùng không thấp hơn 20.
                 </p>
               </div>
 

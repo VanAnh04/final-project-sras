@@ -38,11 +38,9 @@ export interface ConversationDto {
   lastImageUrl?: string | null;
   lastAt?: string | null;
   lastFromMe: boolean;
-  isOnline?: boolean;
-  onlineStatusText?: string;
 }
 
-/** Thông tin liên hệ gợi ý: Chủ gara, Nhân viên, Khách hàng kèm trạng thái online/offline */
+/** Thông tin liên hệ gợi ý: Chủ gara, Nhân viên, Khách hàng */
 export interface ChatContactDto {
   userId: number;
   name: string;
@@ -51,8 +49,6 @@ export interface ChatContactDto {
   role: ChatPeer;
   roleLabel: string;
   garageName?: string | null;
-  isOnline?: boolean;
-  onlineStatusText?: string;
   rescueRequestId?: number | null;
   rescueCode?: string | null;
 }
@@ -77,7 +73,7 @@ export const chatApi = {
     return res.data ?? [];
   },
 
-  /** Danh sách liên hệ gợi ý (Chủ gara, Nhân viên, Khách hàng) kèm trạng thái online/offline. */
+  /** Danh sách liên hệ gợi ý (Chủ gara, Nhân viên, Khách hàng). */
   getSuggestedContacts: async (): Promise<ChatContactDto[]> => {
     const res: any = await axiosClient.get('/rescue-requests/chat-contacts');
     return res.data ?? [];
