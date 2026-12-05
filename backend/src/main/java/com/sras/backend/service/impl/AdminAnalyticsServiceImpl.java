@@ -22,6 +22,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -39,6 +40,7 @@ import java.util.regex.Pattern;
 public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
 
     private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    static final int MAX_CUSTOM_RANGE_DAYS = 366;
     private static final Pattern LEADING_HOUSE_NUMBER = Pattern.compile(
             "^(?i)(số\\s+|lô\\s+|tổ\\s+\\d+[\\w/-]*\\s+|k\\d+[\\w/-]*\\s+|hẻm\\s+[\\w/-]+\\s+|ngõ\\s+[\\w/-]+\\s+|kiệt\\s+[\\w/-]+\\s+)?\\d+[\\w/-]*\\s+"
     );
@@ -152,16 +154,16 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
 
         // 5. Xu hướng theo ngày
         List<DailyOperationsTrend> dailyTrends = new ArrayList<>();
-        List<Object[]> trendList = rescueRequestRepository.getDailyOperationsTrends(fromDateTime, toDateTime);
-        if (trendList != null) {
-            for (Object[] r : trendList) {
-                dailyTrends.add(DailyOperationsTrend.builder()
-                        .date(String.valueOf(r[0]))
-                        .total(parseLong(r[1]))
-                        .completed(parseLong(r[2]))
-                        .cancelled(parseLong(r[3]))
-                        .build());
-            }
+        Map<String, Object[]> trendByDay = indexByDay(
+                rescueRequestRepository.getDailyOperationsTrends(fromDateTime, toDateTime));
+        for (String day : daysInRange(fromDateTime, toDateTime)) {
+            Object[] r = trendByDay.get(day);
+            dailyTrends.add(DailyOperationsTrend.builder()
+                    .date(day)
+                    .total(r != null ? parseLong(r[1]) : 0L)
+                    .completed(r != null ? parseLong(r[2]) : 0L)
+                    .cancelled(r != null ? parseLong(r[3]) : 0L)
+                    .build());
         }
 
         return RescueOperationsMetricsResponse.builder()
@@ -267,16 +269,16 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
 
         // 4. Xu hướng doanh thu theo ngày
         List<com.sras.backend.dto.response.FinancialAnalyticsResponse.DailyFinancialTrend> dailyTrends = new ArrayList<>();
-        List<Object[]> trendList = rescueRequestRepository.getDailyFinancialTrends(fromDateTime, toDateTime);
-        if (trendList != null) {
-            for (Object[] r : trendList) {
-                dailyTrends.add(com.sras.backend.dto.response.FinancialAnalyticsResponse.DailyFinancialTrend.builder()
-                        .date(String.valueOf(r[0]))
-                        .gmv(parseLong(r[1]))
-                        .commission(parseLong(r[2]))
-                        .orderCount(parseLong(r[3]))
-                        .build());
-            }
+        Map<String, Object[]> trendByDay = indexByDay(
+                rescueRequestRepository.getDailyFinancialTrends(fromDateTime, toDateTime));
+        for (String day : daysInRange(fromDateTime, toDateTime)) {
+            Object[] r = trendByDay.get(day);
+            dailyTrends.add(com.sras.backend.dto.response.FinancialAnalyticsResponse.DailyFinancialTrend.builder()
+                    .date(day)
+                    .gmv(r != null ? parseLong(r[1]) : 0L)
+                    .commission(r != null ? parseLong(r[2]) : 0L)
+                    .orderCount(r != null ? parseLong(r[3]) : 0L)
+                    .build());
         }
 
         return com.sras.backend.dto.response.FinancialAnalyticsResponse.builder()
@@ -847,11 +849,11 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
         OffsetDateTime toDateTime = dateRange[1];
 
         // 1. Số liệu tổng quan mạng lưới
-        long totalGarages = garageRepository.count();
-        long activeGarages = garageRepository.countByStatus(com.sras.backend.entity.enums.GarageStatus.APPROVED);
-        long onlineGarages = garageRepository.findByStatusAndIsOnlineTrueAndIsDeletedFalse(com.sras.backend.entity.enums.GarageStatus.APPROVED).size();
-        long totalTechnicians = garageStaffRepository.count();
-        long activeTechnicians = garageStaffRepository.findStaffForAdmin(null, null, true, org.springframework.data.domain.Pageable.unpaged()).getTotalElements();
+        long totalGarages = garageRepository.countByIsDeletedFalse();
+        long activeGarages = garageRepository.countByStatusAndIsDeletedFalse(GarageStatus.APPROVED);
+        long onlineGarages = garageRepository.findByStatusAndIsOnlineTrueAndIsDeletedFalse(GarageStatus.APPROVED).size();
+        long totalTechnicians = garageStaffRepository.countByIsDeletedFalse();
+        long activeTechnicians = garageStaffRepository.countByIsDeletedFalseAndIsActiveTrue();
 
         // 2. Thống kê khiếu nại theo gara
         java.util.Map<Long, Integer> complaintMap = new java.util.HashMap<>();
@@ -914,33 +916,36 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
                 if (assigned == 0) {
                     healthBadge = "INACTIVE";
                     healthLabel = "Chưa có ca";
-                } else if (rank <= 3 && completed >= 3 && avgRating >= 4.5 && completionRate >= 80.0) {
-                    healthBadge = "EXCELLENT";
-                    healthLabel = "🏆 Xuất sắc (Top " + rank + ")";
-                } else if (complaintCount >= 2 || (assigned >= 3 && completionRate < 50.0) || (ratingCount >= 2 && avgRating < 3.5) || garageCancelRate >= 20.0) {
+                } else if (isGarageAtRisk(complaintCount, assigned, completionRate, ratingCount, avgRating, garageCancelRate)) {
+                    // Xét cảnh báo TRƯỚC huy hiệu Xuất sắc để gara top đầu có khiếu nại / tự hủy vẫn vào danh sách rủi ro
                     healthBadge = "WARNING";
                     healthLabel = "⚠️ Cần cải thiện";
 
+                    boolean lowRating = ratingCount >= 2 && avgRating < 3.5;
                     String reason = "Hiệu suất SLA thấp";
                     if (garageCancelRate >= 20.0 && cancelledByGarage > 0) {
                         reason = "Gara tự hủy " + cancelledByGarage + " ca (" + garageCancelRate + "%)";
                     } else if (complaintCount >= 2) {
                         reason = complaintCount + " khiếu nại phát sinh";
-                    } else if (avgRating < 3.5) {
+                    } else if (lowRating) {
                         reason = "Đánh giá thấp (" + avgRating + "⭐)";
                     } else if (cancelRate > 30.0) {
                         reason = "Tỷ lệ hủy cao (" + cancelRate + "%)";
                     }
 
+                    boolean veryLowRating = ratingCount >= 2 && avgRating < 3.0;
                     riskWatchlist.add(com.sras.backend.dto.response.PartnerAnalyticsResponse.GarageRiskAlert.builder()
                             .garageId(gId)
                             .garageName(name)
                             .reason(reason)
-                            .severity(complaintCount >= 2 || avgRating < 3.0 || garageCancelRate >= 30.0 ? "HIGH" : "MEDIUM")
+                            .severity(complaintCount >= 2 || veryLowRating || garageCancelRate >= 30.0 ? "HIGH" : "MEDIUM")
                             .avgRating(avgRating)
                             .cancelRate(cancelRate)
                             .openComplaints(complaintCount)
                             .build());
+                } else if (rank <= 3 && completed >= 3 && avgRating >= 4.5 && completionRate >= 80.0) {
+                    healthBadge = "EXCELLENT";
+                    healthLabel = "🏆 Xuất sắc (Top " + rank + ")";
                 }
 
                 topGarages.add(com.sras.backend.dto.response.PartnerAnalyticsResponse.GaragePerformanceStat.builder()
@@ -1025,8 +1030,9 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
                     .build());
         }
 
-        double networkFulfillmentRate = totalAssignedAll > 0 ? roundDouble((totalCompletedAll * 100.0) / totalAssignedAll) : 100.0;
-        double avgNetworkRating = ratingCountTotal > 0 ? roundDouble(sumRating / ratingCountTotal) : 4.8;
+        // Chưa có ca / chưa có đánh giá trong kỳ -> null (UI hiển thị "Chưa có dữ liệu"), không tự đặt số giả
+        Double networkFulfillmentRate = totalAssignedAll > 0 ? roundDouble((totalCompletedAll * 100.0) / totalAssignedAll) : null;
+        Double avgNetworkRating = ratingCountTotal > 0 ? roundDouble(sumRating / ratingCountTotal) : null;
 
         return com.sras.backend.dto.response.PartnerAnalyticsResponse.builder()
                 .totalGarages(totalGarages)
@@ -1065,15 +1071,23 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
         OffsetDateTime toDateTime = today.atTime(LocalTime.MAX).atZone(VIETNAM_ZONE).toOffsetDateTime();
 
         if ("CUSTOM".equalsIgnoreCase(range) && fromStr != null && toStr != null) {
+            LocalDate f;
+            LocalDate t;
             try {
-                LocalDate f = LocalDate.parse(fromStr);
-                LocalDate t = LocalDate.parse(toStr);
-                fromDateTime = f.atStartOfDay(VIETNAM_ZONE).toOffsetDateTime();
-                toDateTime = t.atTime(LocalTime.MAX).atZone(VIETNAM_ZONE).toOffsetDateTime();
-                return new OffsetDateTime[]{fromDateTime, toDateTime};
+                f = LocalDate.parse(fromStr);
+                t = LocalDate.parse(toStr);
             } catch (DateTimeParseException e) {
-                log.warn("Invalid custom date format: from={}, to={}, fallback to 7_DAYS", fromStr, toStr);
+                throw new IllegalArgumentException("Ngày không hợp lệ, vui lòng chọn theo định dạng YYYY-MM-DD");
             }
+            if (f.isAfter(t)) {
+                throw new IllegalArgumentException("Ngày bắt đầu phải trước hoặc bằng ngày kết thúc");
+            }
+            if (ChronoUnit.DAYS.between(f, t) + 1 > MAX_CUSTOM_RANGE_DAYS) {
+                throw new IllegalArgumentException("Khoảng thời gian tùy chọn tối đa " + MAX_CUSTOM_RANGE_DAYS + " ngày");
+            }
+            fromDateTime = f.atStartOfDay(VIETNAM_ZONE).toOffsetDateTime();
+            toDateTime = t.atTime(LocalTime.MAX).atZone(VIETNAM_ZONE).toOffsetDateTime();
+            return new OffsetDateTime[]{fromDateTime, toDateTime};
         }
 
         if ("TODAY".equalsIgnoreCase(range)) {
@@ -1088,6 +1102,37 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
         }
 
         return new OffsetDateTime[]{fromDateTime, toDateTime};
+    }
+
+    /** Gara có dấu hiệu cần cảnh báo: khiếu nại, hoàn thành thấp, đánh giá thấp hoặc tự hủy nhiều. */
+    static boolean isGarageAtRisk(int complaintCount, long assigned, double completionRate,
+                                  int ratingCount, double avgRating, double garageCancelRate) {
+        return complaintCount >= 2
+                || (assigned >= 3 && completionRate < 50.0)
+                || (ratingCount >= 2 && avgRating < 3.5)
+                || garageCancelRate >= 20.0;
+    }
+
+    /** Gom các dòng thống kê theo ngày (cột đầu là "YYYY-MM-DD") để tra cứu nhanh. */
+    private Map<String, Object[]> indexByDay(List<Object[]> rows) {
+        Map<String, Object[]> byDay = new HashMap<>();
+        if (rows != null) {
+            for (Object[] r : rows) {
+                byDay.put(String.valueOf(r[0]), r);
+            }
+        }
+        return byDay;
+    }
+
+    /** Liệt kê mọi ngày (giờ Việt Nam) trong kỳ để biểu đồ không bỏ sót ngày 0 đơn. */
+    static List<String> daysInRange(OffsetDateTime fromDateTime, OffsetDateTime toDateTime) {
+        LocalDate start = fromDateTime.atZoneSameInstant(VIETNAM_ZONE).toLocalDate();
+        LocalDate end = toDateTime.atZoneSameInstant(VIETNAM_ZONE).toLocalDate();
+        List<String> days = new ArrayList<>();
+        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+            days.add(d.toString());
+        }
+        return days;
     }
 
     private long parseLong(Object obj) {

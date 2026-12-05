@@ -215,7 +215,9 @@ export default function RescueDescribeScreen() {
         setVehicle(params.prefilledVehicle);
       }
       if (params.prefilledIssue) {
-        setIssue(params.prefilledIssue as IssueKey);
+        // AI có thể trả mã ngoài danh sách -> rơi về "Khác" thay vì để trống
+        const known = ISSUES.some((i) => i.key === params.prefilledIssue);
+        setIssue(known ? (params.prefilledIssue as IssueKey) : 'OTHER');
       }
       if (params.prefilledNote) {
         setNote(params.prefilledNote);
@@ -1138,7 +1140,13 @@ export default function RescueDescribeScreen() {
                   <View style={styles.aiIrrelevantBox}>
                     <AlertTriangle size={18} color="#c2410c" strokeWidth={2.4} style={{ marginTop: 2 }} />
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.aiIrrelevantTitle}>Ảnh hoặc mô tả chưa rõ sự cố xe</Text>
+                      <Text style={styles.aiIrrelevantTitle}>
+                        {aiResult.invalidImage
+                          ? 'Ảnh không hợp lệ'
+                          : aiResult.invalidDescription
+                          ? 'Mô tả không hợp lệ'
+                          : 'Ảnh hoặc mô tả chưa rõ sự cố xe'}
+                      </Text>
                       <Text style={styles.aiIrrelevantSub}>
                         {aiResult.emergencyAdvice ||
                           'AI nhận thấy ảnh bạn gửi chưa thể hiện rõ sự cố xe. Vui lòng chụp lại cận cảnh bộ phận xe bị hỏng hoặc mô tả triệu chứng bằng chữ/giọng nói.'}
@@ -1170,11 +1178,13 @@ export default function RescueDescribeScreen() {
                   </View>
                 ) : null}
 
-                <TouchableOpacity style={styles.aiApplyBtn} onPress={applyAiDiagnosis} activeOpacity={0.85}>
-                  <CheckCircle2 size={18} color="#ffffff" strokeWidth={2.4} />
-                  <Text style={styles.aiApplyBtnText}>Áp dụng vào yêu cầu cứu hộ</Text>
-                  <ArrowRight size={16} color="#ffffff" strokeWidth={2.4} />
-                </TouchableOpacity>
+                {!aiResult.invalidImage && !aiResult.invalidDescription && (
+                  <TouchableOpacity style={styles.aiApplyBtn} onPress={applyAiDiagnosis} activeOpacity={0.85}>
+                    <CheckCircle2 size={18} color="#ffffff" strokeWidth={2.4} />
+                    <Text style={styles.aiApplyBtnText}>Áp dụng vào yêu cầu cứu hộ</Text>
+                    <ArrowRight size={16} color="#ffffff" strokeWidth={2.4} />
+                  </TouchableOpacity>
+                )}
               </View>
             )}
           </View>

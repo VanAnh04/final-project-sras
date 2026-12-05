@@ -1,7 +1,37 @@
-import { GOONG_API_KEY } from '../config/goong';
+import { GOONG_API_KEYS } from '../config/goong';
 
 // Goong REST API (KHÔNG dùng axiosClient vì đó trỏ về backend + gắn JWT).
 const BASE = 'https://rsapi.goong.io';
+
+// Key đang dùng được; nhớ lại để lần sau không thử lại key đã hết lượt.
+let activeKey = 0;
+
+/** Lỗi do key (hết lượt / sai / bị khoá) — đáng thử key khác. */
+function isKeyError(status: number, data: any): boolean {
+  if (status === 401 || status === 403 || status === 429) return true;
+  const code = String(data?.error?.code ?? data?.status ?? '');
+  return code === 'OVER_RATE_LIMIT' || code === 'OVER_QUERY_LIMIT' || code === 'REQUEST_DENIED';
+}
+
+/** GET tới Goong, tự xoay vòng sang key dự phòng khi key hiện tại lỗi. */
+async function goongGet(path: string, query: Record<string, string>): Promise<any> {
+  const n = GOONG_API_KEYS.length;
+  if (n === 0) return {};
+  let data: any = {};
+  for (let tried = 0; tried < n; tried++) {
+    const idx = (activeKey + tried) % n;
+    const params = new URLSearchParams({ api_key: GOONG_API_KEYS[idx], ...query });
+    const res = await fetch(`${BASE}${path}?${params.toString()}`);
+    data = await res.json().catch(() => ({}));
+    if (!isKeyError(res.status, data)) {
+      activeKey = idx;
+      return data;
+    }
+    console.log(`[goong] key #${idx + 1} lỗi (${res.status} ${data?.error?.code ?? ''}), thử key kế tiếp`);
+  }
+  // Hết key dùng được → trả body lỗi cuối, các hàm bên dưới tự xử lý như "không có kết quả".
+  return data;
+}
 
 export interface GoongPrediction {
   placeId: string;
@@ -20,10 +50,9 @@ export interface GoongPlace {
 async function autocomplete(input: string, location?: { lat: number; lng: number }): Promise<GoongPrediction[]> {
   const q = input.trim();
   if (!q) return [];
-  const params = new URLSearchParams({ api_key: GOONG_API_KEY, input: q });
-  if (location) params.append('location', `${location.lat},${location.lng}`);
-  const res = await fetch(`${BASE}/Place/AutoComplete?${params.toString()}`);
-  const data = await res.json();
+  const query: Record<string, string> = { input: q };
+  if (location) query.location = `${location.lat},${location.lng}`;
+  const data = await goongGet('/Place/AutoComplete', query);
   return (data.predictions ?? []).map((p: any) => ({
     placeId: p.place_id,
     description: p.description,
@@ -34,9 +63,7 @@ async function autocomplete(input: string, location?: { lat: number; lng: number
 
 /** Đổi place_id (từ autocomplete) thành toạ độ + địa chỉ đầy đủ. */
 async function placeDetail(placeId: string): Promise<GoongPlace | null> {
-  const params = new URLSearchParams({ api_key: GOONG_API_KEY, place_id: placeId });
-  const res = await fetch(`${BASE}/Place/Detail?${params.toString()}`);
-  const data = await res.json();
+  const data = await goongGet('/Place/Detail', { place_id: placeId });
   const r = data.result;
   const loc = r?.geometry?.location;
   if (!loc) return null;
@@ -45,9 +72,7 @@ async function placeDetail(placeId: string): Promise<GoongPlace | null> {
 
 /** Toạ độ → địa chỉ (hiện tên đường dưới ghim khi kéo map). */
 async function reverseGeocode(lat: number, lng: number): Promise<string> {
-  const params = new URLSearchParams({ api_key: GOONG_API_KEY, latlng: `${lat},${lng}` });
-  const res = await fetch(`${BASE}/Geocode?${params.toString()}`);
-  const data = await res.json();
+  const data = await goongGet('/Geocode', { latlng: `${lat},${lng}` });
   return data.results?.[0]?.formatted_address ?? '';
 }
 
@@ -57,9 +82,7 @@ async function geocode(address: string): Promise<GoongPlace | null> {
   if (!q) return null;
   // 1. Thử trực tiếp qua Goong Geocode API
   try {
-    const params = new URLSearchParams({ api_key: GOONG_API_KEY, address: q });
-    const res = await fetch(`${BASE}/Geocode?${params.toString()}`);
-    const data = await res.json();
+    const data = await goongGet('/Geocode', { address: q });
     const r = data.results?.[0];
     if (r?.geometry?.location) {
       return {
@@ -155,14 +178,11 @@ async function directions(
   destination: { lat: number; lng: number },
   vehicle: 'car' | 'bike' = 'car'
 ): Promise<GoongRoute | null> {
-  const params = new URLSearchParams({
-    api_key: GOONG_API_KEY,
+  const data = await goongGet('/Direction', {
     origin: `${origin.lat},${origin.lng}`,
     destination: `${destination.lat},${destination.lng}`,
     vehicle,
   });
-  const res = await fetch(`${BASE}/Direction?${params.toString()}`);
-  const data = await res.json();
   const route = data.routes?.[0];
   if (!route) return null;
   const encoded = route.overview_polyline?.points;

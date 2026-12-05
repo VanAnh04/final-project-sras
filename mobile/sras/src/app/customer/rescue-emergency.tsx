@@ -97,11 +97,23 @@ function buildMapHtml(initLat: number, initLng: number) {
       });
       window.__map = map;
       map.on('error', function(e){ post({ type:'maperror', message: (e && e.error ? e.error.message : 'unknown') }); });
-      map.on('movestart', function(){ post({ type:'drag' }); });
-      function sendIdle(){ var c = map.getCenter(); post({ type:'idle', lat:c.lat, lng:c.lng }); }
+      // resize() cũng bắn movestart/moveend dù tâm không đổi → đánh dấu để không nhấc ghim
+      // và không báo idle trùng (tránh vòng lặp: đổi chiều cao sheet → resize → reverse → đổi chiều cao).
+      window.__resize = function(){ map.resize({ fromResize: true }); };
+      var lastSent = null;
+      map.on('movestart', function(e){ if (!e || !e.fromResize) post({ type:'drag' }); });
+      function sendIdle(){
+        var c = map.getCenter();
+        if (lastSent && Math.abs(c.lat - lastSent.lat) < 1e-6 && Math.abs(c.lng - lastSent.lng) < 1e-6) {
+          post({ type:'settle' });
+          return;
+        }
+        lastSent = { lat: c.lat, lng: c.lng };
+        post({ type:'idle', lat:c.lat, lng:c.lng });
+      }
       map.on('moveend', sendIdle);
-      map.on('load', function(){ sendIdle(); setTimeout(function(){ map.resize(); }, 300); });
-      window.addEventListener('resize', function(){ map.resize(); });
+      map.on('load', function(){ sendIdle(); setTimeout(window.__resize, 300); });
+      window.addEventListener('resize', window.__resize);
       window.recenter = function(la, ln){ map.flyTo({ center:[ln, la], zoom:17, essential:true }); };
       window.zoomIn = function(){ map.zoomIn(); };
       window.zoomOut = function(){ map.zoomOut(); };
@@ -160,6 +172,8 @@ export default function RescueLocationScreen() {
   const rvTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipNextAc = useRef(false);
   const skipNextReverse = useRef(false);
+  const lastReversed = useRef<{ lat: number; lng: number } | null>(null);
+  const rvSeq = useRef(0);
   const gpsRef = useRef<{ lat: number; lng: number } | null>(null);
 
   // Hiệu ứng "thả ghim": nhấc lên khi kéo, nảy nhẹ khi dừng.
@@ -224,18 +238,24 @@ export default function RescueLocationScreen() {
   const reverseFor = (lat: number, lng: number) => {
     if (skipNextReverse.current) {
       skipNextReverse.current = false;
+      lastReversed.current = { lat, lng };
       return;
     }
+    // Cùng một điểm (vd. GPS trả về rồi bản đồ báo idle lại) → không gọi lại.
+    if (lastReversed.current && distanceM(lastReversed.current, { lat, lng }) < 1) return;
+    lastReversed.current = { lat, lng };
     if (rvTimer.current) clearTimeout(rvTimer.current);
+    const seq = ++rvSeq.current;
     setReverseLoading(true);
     rvTimer.current = setTimeout(async () => {
       try {
         const addr = await goongApi.reverseGeocode(lat, lng);
-        if (addr) setAddress(addr);
+        if (seq === rvSeq.current && addr) setAddress(addr);
       } catch {
         /* giữ địa chỉ cũ */
       } finally {
-        setReverseLoading(false);
+        // Chỉ request mới nhất được tắt loading, tránh nháy khi request cũ về muộn.
+        if (seq === rvSeq.current) setReverseLoading(false);
       }
     }, 600);
   };
@@ -254,6 +274,10 @@ export default function RescueLocationScreen() {
       }
       if (d.type === 'drag') {
         liftPin();
+        return;
+      }
+      if (d.type === 'settle') {
+        dropPin();
         return;
       }
       if (d.type === 'idle' && typeof d.lat === 'number' && typeof d.lng === 'number') {
@@ -321,7 +345,7 @@ export default function RescueLocationScreen() {
   // Tự động resize lại canvas bản đồ khi phóng to hoặc thu nhỏ
   useEffect(() => {
     const t = setTimeout(() => {
-      webRef.current?.injectJavaScript('if(window.__map){ window.__map.resize(); } true;');
+      webRef.current?.injectJavaScript('if(window.__resize){ window.__resize(); } true;');
     }, 180);
     return () => clearTimeout(t);
   }, [isExpandedMap]);
@@ -391,7 +415,7 @@ export default function RescueLocationScreen() {
               if (e.nativeEvent.statusCode >= 500) setMapError(true);
             }}
             onLoadEnd={() => {
-              let js = 'setTimeout(function(){ if(window.__map){ window.__map.resize(); } }, 150);';
+              let js = 'setTimeout(function(){ if(window.__resize){ window.__resize(); } }, 150);';
               const target = gpsRef.current || (params.lat && params.lng ? initialCoord : null);
               if (target) js += `window.recenter && window.recenter(${target.lat}, ${target.lng});`;
               webRef.current?.injectJavaScript(js + ' true;');
@@ -623,16 +647,19 @@ export default function RescueLocationScreen() {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.addrLabel}>Điểm cứu hộ</Text>
-              {reverseLoading && !address ? (
-                <View style={styles.skeletonWrap}>
-                  <View style={[styles.skeleton, { width: '82%' }]} />
-                  <View style={[styles.skeleton, { width: '55%' }]} />
-                </View>
-              ) : (
-                <Text style={styles.addrText} numberOfLines={2}>
-                  {address || 'Kéo bản đồ để đặt ghim đúng vị trí của bạn'}
-                </Text>
-              )}
+              {/* Chiều cao cố định: skeleton ↔ chữ không làm sheet co giãn (bản đồ resize theo). */}
+              <View style={styles.addrBody}>
+                {reverseLoading && !address ? (
+                  <View style={styles.skeletonWrap}>
+                    <View style={[styles.skeleton, { width: '82%' }]} />
+                    <View style={[styles.skeleton, { width: '55%' }]} />
+                  </View>
+                ) : (
+                  <Text style={styles.addrText} numberOfLines={2}>
+                    {address || 'Kéo bản đồ để đặt ghim đúng vị trí của bạn'}
+                  </Text>
+                )}
+              </View>
             </View>
           </View>
 
@@ -840,6 +867,7 @@ const styles = StyleSheet.create({
   },
   addrLabel: { fontSize: 11, fontWeight: '800', color: SUB, letterSpacing: 0.5, textTransform: 'uppercase' },
   addrText: { fontSize: 16, fontWeight: '800', color: INK, lineHeight: 22, marginTop: 3 },
+  addrBody: { height: 47 }, // = marginTop 3 + 2 dòng × lineHeight 22
   skeletonWrap: { marginTop: 6, gap: 7 },
   skeleton: { height: 12, borderRadius: 12, backgroundColor: '#ececeb' },
 
@@ -902,14 +930,17 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
     color: INK,
+    lineHeight: 18,
     marginTop: 1,
   },
+  // Cao bằng dockAddrText (1 + 18) để skeleton ↔ chữ không làm dock co giãn.
   skeletonSmall: {
     height: 12,
     width: '70%',
     borderRadius: 6,
     backgroundColor: '#ececeb',
-    marginTop: 3,
+    marginTop: 4,
+    marginBottom: 3,
   },
   dockBtnRow: {
     flexDirection: 'row',

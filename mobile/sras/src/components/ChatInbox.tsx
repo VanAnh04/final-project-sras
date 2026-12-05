@@ -57,7 +57,7 @@ const previewOf = (c: ConversationDto): string => {
   if (c.lastImageUrl) {
     return c.lastFromMe ? 'Bạn: 📷 Hình ảnh' : '📷 Hình ảnh';
   }
-  return c.isOnline ? '🟢 Đang hoạt động' : 'Bắt đầu trò chuyện';
+  return 'Bắt đầu trò chuyện';
 };
 
 /** Giờ/ngày gọn cho danh sách hội thoại. */
@@ -199,8 +199,6 @@ export default function ChatInbox() {
           peerName: garageOwnerContact.name,
           peerPhone: garageOwnerContact.phone,
           peerAvatarUrl: garageOwnerContact.avatarUrl,
-          isOnline: garageOwnerContact.isOnline,
-          onlineStatusText: garageOwnerContact.onlineStatusText,
           lastContent: 'Bắt đầu trò chuyện với chủ gara',
           lastAt: undefined,
           lastFromMe: false,
@@ -212,7 +210,7 @@ export default function ChatInbox() {
     return list;
   }, [items, isCustomer, isGarageOwner, isGarageStaff, garageOwnerContact]);
 
-  // Lọc chỉ những đối tượng liên quan cho hàng ngang hiển thị trực tuyến
+  // Lọc chỉ những đối tượng liên quan cho hàng ngang liên hệ nhanh
   const relevantContacts = useMemo<ChatContactDto[]>(() => {
     // Khách hàng: CHỈ list những người TỪNG nhắn tin
     if (isCustomer) {
@@ -224,8 +222,6 @@ export default function ChatInbox() {
         role: c.peerRole,
         roleLabel: ROLE_LABEL[c.peerRole],
         garageName: null,
-        isOnline: Boolean(c.isOnline),
-        onlineStatusText: c.onlineStatusText,
         rescueRequestId: c.rescueRequestId,
         rescueCode: c.rescueCode,
       }));
@@ -247,8 +243,6 @@ export default function ChatInbox() {
             role: 'CUSTOMER',
             roleLabel: 'Khách hàng',
             garageName: null,
-            isOnline: Boolean(c.isOnline),
-            onlineStatusText: c.onlineStatusText,
             rescueRequestId: c.rescueRequestId,
             rescueCode: c.rescueCode,
           });
@@ -267,8 +261,6 @@ export default function ChatInbox() {
         role: c.peerRole,
         roleLabel: ROLE_LABEL[c.peerRole],
         garageName: null,
-        isOnline: Boolean(c.isOnline),
-        onlineStatusText: c.onlineStatusText,
         rescueRequestId: c.rescueRequestId,
         rescueCode: c.rescueCode,
       }));
@@ -326,8 +318,6 @@ export default function ChatInbox() {
         peerPhone: c.peerPhone || '',
         peerRole: ROLE_LABEL[c.peerRole] || 'Đội cứu hộ',
         peerAvatar: c.peerAvatarUrl || '',
-        peerIsOnline: String(Boolean(c.isOnline)),
-        onlineStatusText: c.onlineStatusText || (c.isOnline ? 'Đang hoạt động' : 'Ngoại tuyến'),
       },
     } as any);
   };
@@ -358,8 +348,6 @@ export default function ChatInbox() {
         peerPhone: cnt.phone || '',
         peerRole: cnt.roleLabel || ROLE_LABEL[cnt.role],
         peerAvatar: cnt.avatarUrl || '',
-        peerIsOnline: String(Boolean(cnt.isOnline)),
-        onlineStatusText: cnt.onlineStatusText || (cnt.isOnline ? 'Đang hoạt động' : 'Ngoại tuyến'),
       },
     } as any);
   };
@@ -397,8 +385,7 @@ export default function ChatInbox() {
     return garageStaffList.filter((s) => {
       const matchName = (s.name || '').toLowerCase().includes(q);
       const matchPhone = (s.phone || '').toLowerCase().includes(q);
-      const matchStatus = (s.onlineStatusText || '').toLowerCase().includes(q);
-      return matchName || matchPhone || matchStatus;
+      return matchName || matchPhone;
     });
   }, [garageStaffList, staffSearchQuery]);
 
@@ -423,12 +410,6 @@ export default function ChatInbox() {
                 <Text style={styles.headerUnreadBadgeText}>{totalUnreadCount}</Text>
               </View>
             )}
-          </View>
-          <View style={styles.badgeOnlineWrap}>
-            <View style={styles.onlinePulseDot} />
-            <Text style={styles.badgeOnlineText}>
-              {relevantContacts.filter((c) => c.isOnline).length} trực tuyến
-            </Text>
           </View>
         </View>
 
@@ -470,7 +451,7 @@ export default function ChatInbox() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.staffPickerTitle}>Nhân viên cứu hộ của gara</Text>
                 <Text style={styles.staffPickerSubtitle}>
-                  {garageStaffList.length} nhân viên • {garageStaffList.filter((s) => s.isOnline).length} đang trực sẵn sàng
+                  {garageStaffList.length} nhân viên
                 </Text>
               </View>
             </View>
@@ -534,13 +515,6 @@ export default function ChatInbox() {
                             </Text>
                           </View>
                         )}
-                        {/* Chấm tròn trạng thái Online/Offline */}
-                        <View
-                          style={[
-                            styles.onlineDotIndicator,
-                            { backgroundColor: cnt.isOnline ? '#22c55e' : '#94a3b8' },
-                          ]}
-                        />
                       </View>
 
                       {/* Tên rút gọn */}
@@ -600,7 +574,7 @@ export default function ChatInbox() {
                     onPress={() => openChatFromConvo(c)}
                     activeOpacity={0.75}
                   >
-                    {/* Avatar kèm chấm Online */}
+                    {/* Avatar */}
                     <View style={styles.convoAvatarWrap}>
                       {avatar ? (
                         <Image source={{ uri: avatar }} style={styles.convoAvatar} />
@@ -616,13 +590,6 @@ export default function ChatInbox() {
                           </Text>
                         </View>
                       )}
-                      {/* Chấm tròn trạng thái Online/Offline */}
-                      <View
-                        style={[
-                          styles.convoOnlineDot,
-                          { backgroundColor: c.isOnline ? '#22c55e' : '#94a3b8' },
-                        ]}
-                      />
                     </View>
 
                     {/* Nội dung tin nhắn */}
@@ -658,11 +625,8 @@ export default function ChatInbox() {
 
                       {/* Footer thông tin đơn cứu hộ & trạng thái */}
                       <View style={styles.convoMetaRow}>
-                        <Text style={styles.convoStatusText}>
-                          {c.isOnline ? '🟢 Đang hoạt động' : '⚪ Ngoại tuyến'}
-                        </Text>
                         {c.rescueCode ? (
-                          <Text style={styles.convoOrderCode}> · #{c.rescueCode}</Text>
+                          <Text style={styles.convoOrderCode}>Đơn #{c.rescueCode}</Text>
                         ) : null}
                       </View>
                     </View>
@@ -771,44 +735,11 @@ export default function ChatInbox() {
                             </Text>
                           </View>
                         )}
-                        <View
-                          style={[
-                            styles.staffOnlineDot,
-                            { backgroundColor: staff.isOnline ? '#22c55e' : '#94a3b8' },
-                          ]}
-                        />
                       </View>
 
                       <View style={styles.staffInfo}>
                         <View style={styles.staffNameRow}>
                           <Text style={styles.staffName} numberOfLines={1}>{staff.name}</Text>
-                          <View
-                            style={[
-                              styles.staffStatusTag,
-                              {
-                                backgroundColor: staff.isOnline
-                                  ? staff.onlineStatusText?.includes('bận')
-                                    ? '#fef3c7'
-                                    : '#dcfce7'
-                                  : '#f1f5f9',
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.staffStatusTagText,
-                                {
-                                  color: staff.isOnline
-                                    ? staff.onlineStatusText?.includes('bận')
-                                    ? '#b45309'
-                                    : '#15803d'
-                                    : '#64748b',
-                                },
-                              ]}
-                            >
-                              {staff.onlineStatusText || (staff.isOnline ? 'Sẵn sàng' : 'Ngoại tuyến')}
-                            </Text>
-                          </View>
                         </View>
                         {staff.phone && (
                           <Text style={styles.staffPhone}>{staff.phone}</Text>
@@ -851,28 +782,6 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     color: '#0F172A',
     letterSpacing: -0.5,
-  },
-  badgeOnlineWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F0FDF4',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#DCFCE7',
-  },
-  onlinePulseDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#22C55E',
-    marginRight: 6,
-  },
-  badgeOnlineText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#15803D',
   },
 
   // Thanh tìm kiếm
@@ -957,16 +866,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '900',
   },
-  onlineDotIndicator: {
-    position: 'absolute',
-    bottom: -1,
-    right: -1,
-    width: 15,
-    height: 15,
-    borderRadius: 7.5,
-    borderWidth: 2.5,
-    borderColor: '#FFFFFF',
-  },
   storyName: {
     fontSize: 12,
     fontWeight: '700',
@@ -1026,16 +925,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 20,
     fontWeight: '800',
-  },
-  convoOnlineDot: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    borderWidth: 2.5,
-    borderColor: '#FFFFFF',
   },
   convoBody: {
     flex: 1,
@@ -1348,16 +1237,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
     color: '#FFFFFF',
-  },
-  staffOnlineDot: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 13,
-    height: 13,
-    borderRadius: 6.5,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
   },
   staffInfo: {
     flex: 1,

@@ -52,4 +52,8 @@ public interface GarageRepository extends JpaRepository<Garage, Long> {
                                           Pageable pageable);
 
     long countByStatus(GarageStatus status);
+
+    long countByIsDeletedFalse();
+
+    long countByStatusAndIsDeletedFalse(GarageStatus status);
 }

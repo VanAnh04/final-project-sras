@@ -165,8 +165,6 @@ export default function RescueQuoteScreen() {
     let resolvedPeerPhone = staffPhone;
     let resolvedPeerRole = data?.staff ? 'Thợ cứu hộ SRAS' : 'Đối tác Gara SRAS';
     let resolvedAvatar = '';
-    let isOnline = true;
-    let onlineText = 'Đang hoạt động';
 
     try {
       const convos = await chatApi.getConversations();
@@ -177,8 +175,6 @@ export default function RescueQuoteScreen() {
         resolvedPeerPhone = existing.peerPhone || resolvedPeerPhone;
         resolvedPeerRole = existing.peerRole === 'STAFF' ? 'Thợ cứu hộ SRAS' : 'Đối tác Gara SRAS';
         resolvedAvatar = existing.peerAvatarUrl || '';
-        isOnline = Boolean(existing.isOnline);
-        onlineText = existing.onlineStatusText || (isOnline ? 'Đang hoạt động' : 'Ngoại tuyến');
       }
     } catch (err) {
       console.warn('Lỗi kiểm tra hội thoại đã có:', err);
@@ -193,8 +189,6 @@ export default function RescueQuoteScreen() {
         peerPhone: resolvedPeerPhone || '',
         peerRole: resolvedPeerRole,
         peerAvatar: resolvedAvatar,
-        peerIsOnline: String(isOnline),
-        onlineStatusText: onlineText,
       },
     } as any);
   };

@@ -26,6 +26,12 @@ export interface AiDiagnosisResponse {
   personalizationNote?: string;
   isFrequentBreakdownLocation?: boolean;
   locationIncidentCount?: number;
+  imageVehicleType?: 'CAR' | 'MOTORBIKE' | 'NOT_VEHICLE' | 'UNCLEAR' | 'NO_PHOTO';
+  /** Ảnh không khớp loại xe đã chọn hoặc không liên quan đến xe → không có kết quả chẩn đoán */
+  invalidImage?: boolean;
+  symptomVehicleType?: 'CAR' | 'MOTORBIKE' | 'NOT_MENTIONED';
+  /** Mô tả nói về loại xe khác loại đã chọn → không có kết quả chẩn đoán */
+  invalidDescription?: boolean;
 }
 
 export interface PastIncidentSummary {
