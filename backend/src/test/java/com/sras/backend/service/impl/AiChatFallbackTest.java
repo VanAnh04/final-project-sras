@@ -255,6 +255,64 @@ class AiChatFallbackTest {
         assertEquals("Tính theo khoảng cách thực tế", r.getProposedOrder().getEstimatedTravelFee());
     }
 
+    // ---------- Chính sách & nghiệp vụ hệ thống SRAS trong fallback ----------
+
+    @Test
+    void srasDepositAndBomPolicyAnsweredAccuratelyWithoutProposal() {
+        AiChatResponse r = ask("Bom đơn bao nhiêu lần thì bị bắt đặt cọc? Làm sao để được gỡ cọc?");
+        assertFalse(Boolean.TRUE.equals(r.getIsRescueProposal()));
+        assertTrue(r.getReply().contains("2 lần bom đơn cộng dồn"), r.getReply());
+        assertTrue(r.getReply().contains("50.000 đ"), r.getReply());
+        assertTrue(r.getReply().contains("2 đơn có cọc"), r.getReply());
+    }
+
+    @Test
+    void srasQuoteAndDeclinePolicyAnsweredAccurately() {
+        AiChatResponse r = ask("Nếu thợ đến báo giá cao quá tôi từ chối không sửa thì phải trả bao nhiêu?");
+        assertFalse(Boolean.TRUE.equals(r.getIsRescueProposal()));
+        assertTrue(r.getReply().contains("0 đ"), r.getReply());
+        assertTrue(r.getReply().contains("phí cứu hộ/di chuyển"), r.getReply());
+        assertTrue(r.getReply().contains("500.000 đ"), r.getReply());
+    }
+
+    @Test
+    void srasNightAndHolidayPricingUsesLiveSummary() {
+        when(groundingBuilder.buildLivePricingSummary())
+                .thenReturn("• Xe máy (khung giờ đêm: 22:00 - 06:00): Ban ngày 30.000 đ | Ban đêm 40.000 đ");
+        AiChatResponse r = ask("Phí cứu hộ ban đêm tính từ mấy giờ đến mấy giờ? Cứu hộ ngày lễ tết có phụ thu không?");
+        assertFalse(Boolean.TRUE.equals(r.getIsRescueProposal()));
+        assertTrue(r.getReply().contains("22:00 - 06:00"), r.getReply());
+        assertTrue(r.getReply().contains("40.000 đ"), r.getReply());
+    }
+
+    @Test
+    void srasPaymentVoipComplaintEmergencyAndPartnerQuestionsAnsweredAccurately() {
+        AiChatResponse pay = ask("SRAS hỗ trợ thanh toán bằng cách nào? Có chuyển khoản QR / PayOS không?");
+        assertFalse(Boolean.TRUE.equals(pay.getIsRescueProposal()));
+        assertTrue(pay.getReply().contains("VietQR / PayOS"), pay.getReply());
+        assertTrue(pay.getReply().contains("Tiền mặt"), pay.getReply());
+
+        AiChatResponse voip = ask("Làm sao gọi miễn phí cho thợ trên app?");
+        assertFalse(Boolean.TRUE.equals(voip.getIsRescueProposal()));
+        assertTrue(voip.getReply().contains("Gọi miễn phí"), voip.getReply());
+
+        AiChatResponse complaint = ask("Làm sao khiếu nại khi bị thợ báo giá sai hoặc bị tố oan bom đơn?");
+        assertFalse(Boolean.TRUE.equals(complaint.getIsRescueProposal()));
+        assertTrue(complaint.getReply().contains("Giải trình"), complaint.getReply());
+        assertTrue(complaint.getReply().contains("Khiếu nại"), complaint.getReply());
+
+        AiChatResponse compare = ask("Cứu hộ khẩn cấp khác gì với chọn gara trực tiếp?");
+        assertFalse(Boolean.TRUE.equals(compare.getIsRescueProposal()));
+        assertTrue(compare.getReply().contains("10 km"), compare.getReply());
+        assertTrue(compare.getReply().contains("Chọn gara trực tiếp"), compare.getReply());
+
+        AiChatResponse partner = ask("Tôi muốn đăng ký làm đối tác Gara trên SRAS thì cần điều kiện gì? Chiết khấu bao nhiêu? Ví tối thiểu bao nhiêu?");
+        assertFalse(Boolean.TRUE.equals(partner.getIsRescueProposal()));
+        assertTrue(partner.getReply().contains("15%"), partner.getReply());
+        assertTrue(partner.getReply().contains("500.000 đ"), partner.getReply());
+        assertTrue(partner.getReply().contains("Email đã xác thực OTP"), partner.getReply());
+    }
+
     private static com.sras.backend.entity.Garage garage(long id, String name, double lat, double lng, boolean online) {
         com.sras.backend.entity.Garage g = new com.sras.backend.entity.Garage();
         g.setId(id);

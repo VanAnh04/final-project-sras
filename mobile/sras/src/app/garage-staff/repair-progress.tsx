@@ -1260,7 +1260,11 @@ export default function RepairProgressScreen() {
             <View style={styles.feeTotalRow}>
               <View>
                 <Text style={styles.feeTotalLabel}>TỔNG TIỀN HIỆN TẠI</Text>
-                <Text style={styles.feeTotalSub}>Đã cộng dồn tất cả các khoản chi phí phát sinh</Text>
+                <Text style={styles.feeTotalSub}>
+                  {isTow
+                    ? 'Đã cộng dồn tất cả các khoản chi phí phát sinh'
+                    : 'Bao gồm phí di chuyển và các hạng mục sửa tại chỗ'}
+                </Text>
               </View>
               <Text style={styles.feeTotalVal}>{formatVnd(calculatedGrandTotal)}</Text>
             </View>

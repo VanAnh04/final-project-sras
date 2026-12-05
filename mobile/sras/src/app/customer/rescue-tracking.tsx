@@ -756,10 +756,17 @@ export default function RescueTrackingScreen() {
     }
   };
 
-  // ── PHỤ TÙNG PHÁT SINH TẠI GARAGE ──
+  // ── PHỤ TÙNG PHÁT SINH TẠI GARAGE (CHỈ ÁP DỤNG KHI KÉO XE VỀ GARAGE, KHÔNG ÁP DỤNG CHO SỬA TẠI CHỖ / BÁO GIÁ BAN ĐẦU) ──
   const pendingItems = useMemo(() => {
-    return (data?.repairItems || []).filter((item) => item.status === 'PENDING');
-  }, [data?.repairItems]);
+    const isAtGarageFlow =
+      data?.status === 'TOW_TO_GARAGE' ||
+      (data?.status !== 'DIAGNOSED' &&
+        (data?.quoteType === 'TOW' || data?.isTowing === true));
+    if (!isAtGarageFlow) return [];
+    return (data?.repairItems || []).filter(
+      (item) => item.phase === 'AT_GARAGE' && item.status === 'PENDING'
+    );
+  }, [data?.repairItems, data?.status, data?.quoteType, data?.isTowing]);
 
   const totalPendingAmount = useMemo(() => {
     return pendingItems.reduce((sum, item) => sum + (item.price || 0), 0);
@@ -835,10 +842,15 @@ export default function RescueTrackingScreen() {
   };
 
   const resolvedGarageItems = useMemo(() => {
+    const isAtGarageFlow =
+      data?.status === 'TOW_TO_GARAGE' ||
+      data?.quoteType === 'TOW' ||
+      data?.isTowing === true;
+    if (!isAtGarageFlow) return [];
     return (data?.repairItems || []).filter(
       (item) => item.phase === 'AT_GARAGE' && item.status !== 'PENDING'
     );
-  }, [data?.repairItems]);
+  }, [data?.repairItems, data?.status, data?.quoteType, data?.isTowing]);
 
   const [previewEvidencePhotoUrl, setPreviewEvidencePhotoUrl] = useState<string | null>(null);
 
@@ -1075,8 +1087,16 @@ export default function RescueTrackingScreen() {
 
   const isDeclined = data?.quoteStatus === 'DECLINED';
   const isTow = !isDeclined && (data?.quoteType === 'TOW' || data?.isTowing === true || ((data?.towingFee ?? 0) > 0 && !!data?.towingReason));
-  const towingFee = isDeclined ? 0 : (data?.towingFee ?? 0);
+  const towingFee = !isDeclined && isTow ? (data?.towingFee ?? 0) : 0;
   const repairFee = isDeclined ? 0 : (data?.repairFee ?? data?.serviceFee ?? 0);
+  const hasQuoteSubmitted =
+    status === 'DIAGNOSED' ||
+    status === 'REPAIRING_ONSITE' ||
+    status === 'TOWING' ||
+    status === 'TOW_TO_GARAGE' ||
+    status === 'COMPLETED' ||
+    status === 'AWAITING_PAYMENT' ||
+    status === 'PAID';
   const hasPaidDeposit =
     Boolean(data?.depositRequired) &&
     (data?.depositStatus === 'PAID' || data?.depositStatus === 'TRANSFERRED_TO_GARAGE');
@@ -1091,18 +1111,20 @@ export default function RescueTrackingScreen() {
           <Text style={styles.feeVal}>{formatVnd(data.rescueFee)}</Text>
         </View>
 
-        {/* 2. Phí kéo xe về garage (nếu có và không từ chối) */}
-        {!isDeclined && towingFee > 0 && (
+        {/* 2. Phí kéo xe về garage (chỉ khi có đề xuất kéo về garage và không từ chối) */}
+        {!isDeclined && isTow && towingFee > 0 && (
           <View style={styles.feeRow}>
             <Text style={styles.feeLabel}>Phí kéo xe về garage</Text>
             <Text style={[styles.feeVal, { color: '#2563eb' }]}>{formatVnd(towingFee)}</Text>
           </View>
         )}
 
-        {/* 3. Phí sửa chữa dự kiến (nếu có và không từ chối) */}
+        {/* 3. Phí sửa chữa (nếu có và không từ chối) */}
         {!isDeclined && repairFee > 0 && (
           <View style={styles.feeRow}>
-            <Text style={styles.feeLabel}>Phí sửa chữa (Dự kiến)</Text>
+            <Text style={styles.feeLabel}>
+              {isTow ? 'Phí sửa chữa (Dự kiến)' : 'Phí sửa chữa tại chỗ'}
+            </Text>
             <Text style={styles.feeVal}>{formatVnd(repairFee)}</Text>
           </View>
         )}
@@ -1117,11 +1139,15 @@ export default function RescueTrackingScreen() {
           </View>
         )}
 
-        {/* Tổng chi phí dự kiến / Còn cần thanh toán */}
+        {/* Tổng chi phí / Còn cần thanh toán */}
         {!isDeclined && data.totalAmount != null && (data.totalAmount !== data.rescueFee || hasPaidDeposit) && (
           <View style={[styles.feeRow, { borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 8, marginTop: 4 }]}>
             <Text style={[styles.feeLabel, { fontWeight: '700', color: INK }]}>
-              {hasPaidDeposit ? 'Còn cần thanh toán' : 'Tổng chi phí dự kiến'}
+              {hasPaidDeposit
+                ? 'Còn cần thanh toán'
+                : isTow
+                  ? 'Tổng chi phí dự kiến'
+                  : 'Tổng chi phí báo giá'}
             </Text>
             <Text style={[styles.feeVal, { fontWeight: '800', color: BRAND }]}>{formatVnd(data.totalAmount)}</Text>
           </View>
@@ -1132,7 +1158,9 @@ export default function RescueTrackingScreen() {
             ? 'Bạn đã từ chối báo giá nên chỉ thanh toán phí di chuyển đến & kiểm tra xe. Không tính phí kéo xe hay sửa chữa.'
             : isTow
               ? 'Đã duyệt kéo xe về garage. Chi phí sửa chữa mang tính chất dự kiến.'
-              : 'Phí kéo xe (nếu phát sinh) sẽ được báo trước khi thực hiện.'}
+              : hasQuoteSubmitted
+                ? 'Sửa chữa trực tiếp tại hiện trường theo báo giá đã lập.'
+                : 'Chi phí sửa chữa (nếu có) sẽ được thợ báo giá chi tiết để bạn duyệt trước khi thực hiện.'}
         </Text>
       </View>
     ) : null;
@@ -1728,8 +1756,8 @@ export default function RescueTrackingScreen() {
                     </Text>
                   </View>
 
-                  {/* Nút chỉ đường đến Garage nhận xe nếu xe được kéo về xưởng */}
-                  {(isTow || status === 'COMPLETED' || Boolean(data?.estimatedCompletionAt)) && data?.garage && (
+                  {/* Nút chỉ đường đến Garage nhận xe — CHỈ hiện khi xe được kéo về garage */}
+                  {isTow && data?.garage && (
                     <TouchableOpacity
                       style={[styles.garageDirectionsBtn, { marginBottom: 14 }]}
                       onPress={openDirectionsToGarage}
@@ -2061,8 +2089,8 @@ export default function RescueTrackingScreen() {
                     onCall={() => callPhone(data.garage!.phone)}
                   />
 
-                  {/* Nút chỉ đường đến Garage nhận xe (In-App) */}
-                  {(isTow || (status as string) === 'TOW_TO_GARAGE' || Boolean(data?.estimatedCompletionAt)) && data?.garage && (
+                  {/* Nút chỉ đường đến Garage nhận xe (In-App) — CHỈ hiện khi xe đã được duyệt kéo/đang ở garage */}
+                  {((isTow && status !== 'DIAGNOSED') || (status as string) === 'TOW_TO_GARAGE') && data?.garage && (
                     <TouchableOpacity
                       style={styles.garageDirectionsBtn}
                       onPress={openDirectionsToGarage}

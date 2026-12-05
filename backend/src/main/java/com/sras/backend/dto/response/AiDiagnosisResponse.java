@@ -59,4 +59,25 @@ public class AiDiagnosisResponse {
 
     /** true nếu mô tả nói về loại xe khác loại khách chọn (vd: chọn ô tô nhưng ghi "xe máy bị thủng lốp") → không chẩn đoán */
     private Boolean invalidDescription;
+
+    /** Phân loại dòng xe máy AI nhận ra trong ảnh: SCOOTER (xe tay ga), UNDERBONE (xe số), CLUTCH (xe tay côn), ELECTRIC_BIKE (xe máy điện), UNCLEAR, NOT_APPLICABLE */
+    private String imageMotorbikeSubtype;
+
+    /** Phân loại dòng xe máy trong mô tả: SCOOTER, UNDERBONE, CLUTCH, ELECTRIC_BIKE, NOT_MENTIONED */
+    private String symptomMotorbikeSubtype;
+
+    /** Loại năng lượng/động cơ AI nhận ra trong ảnh: ELECTRIC (xe điện), FUEL (xe xăng/dầu), UNCLEAR, NOT_APPLICABLE */
+    private String imageEnergyType;
+
+    /** Loại năng lượng/động cơ nhắc tới trong mô tả/voice: ELECTRIC (xe điện), FUEL (xe xăng/dầu), NOT_MENTIONED */
+    private String symptomEnergyType;
+
+    /** true nếu khách gửi >= 2 ảnh chứa nhiều loại xe / phân khúc khác nhau */
+    private Boolean multipleVehicleTypesInPhotos;
+
+    /** true nếu trong các ảnh gửi lên có lẫn ảnh không liên quan đến phương tiện (phong cảnh, người, ly nước, đồ ăn...) */
+    private Boolean hasIrrelevantPhotoInBatch;
+
+    /** true nếu ảnh chụp xe đúng loại nhưng xe nguyên vẹn hoàn toàn, không phát hiện dấu hiệu hư hỏng nào */
+    private Boolean noDamageDetectedInPhoto;
 }

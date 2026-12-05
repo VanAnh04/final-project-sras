@@ -869,8 +869,7 @@ export default function Garages() {
 
                     {/* Cột 5: Chiết khấu (%) */}
                     <td className="py-4 px-4 text-center">
-                      <span className="inline-flex items-center gap-1 font-black text-sm px-3 py-1 bg-gray-100 text-gray-800 rounded-xl">
-                        <Percent className="w-3.5 h-3.5 text-orange-600" />
+                      <span className="inline-flex items-center font-black text-sm px-3 py-1 bg-gray-100 text-gray-800 rounded-xl">
                         {item.commissionRate || 15}%
                       </span>
                     </td>
