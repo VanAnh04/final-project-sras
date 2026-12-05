@@ -49,6 +49,7 @@ const LINE = '#e7e5e4';
 const BG = '#f8fafc';
 const CARD = '#ffffff';
 const MASCOT_IMG = require('../../../assets/images/ai-rescue-bot-bubble.png');
+const MAX_RECORDING_SECONDS = 60;
 
 interface MessageItem {
   id: string;
@@ -134,11 +135,23 @@ export default function AiChatScreen() {
   const recorderRef = useRef<any>(null);
   const recordingTimerRef = useRef<any>(null);
   const recordingStartTimeRef = useRef<number>(0);
+  const isRecordingRef = useRef(false);
+  const stopAndSendRecordingRef = useRef<(autoStopped?: boolean) => Promise<void>>(async () => {});
 
-  // Dọn dẹp timer khi component unmount
+  // Dọn dẹp timer & micro khi component unmount
   useEffect(() => {
     return () => {
-      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      isRecordingRef.current = false;
+      if (recorderRef.current) {
+        try {
+          recorderRef.current.stop?.();
+        } catch {}
+        recorderRef.current = null;
+      }
     };
   }, []);
 
@@ -374,14 +387,28 @@ export default function AiChatScreen() {
         }
         rec.record();
         recorderRef.current = rec;
+        isRecordingRef.current = true;
         setIsRecording(true);
         recordingStartTimeRef.current = Date.now();
         setRecordingSeconds(0);
 
-        // Bộ đếm thời gian ghi âm
+        // Bộ đếm thời gian ghi âm — tự động dừng & gửi khi chạm 60 giây
         if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
         recordingTimerRef.current = setInterval(() => {
-          setRecordingSeconds((prev) => prev + 1);
+          setRecordingSeconds((prev) => {
+            const next = prev + 1;
+            if (next >= MAX_RECORDING_SECONDS) {
+              if (recordingTimerRef.current) {
+                clearInterval(recordingTimerRef.current);
+                recordingTimerRef.current = null;
+              }
+              setTimeout(() => {
+                stopAndSendRecordingRef.current(true);
+              }, 0);
+              return MAX_RECORDING_SECONDS;
+            }
+            return next;
+          });
         }, 1000);
       } catch (err: any) {
         console.error('[AiChat] Start record error:', err);
@@ -392,7 +419,8 @@ export default function AiChatScreen() {
 
   // Huỷ bỏ ghi âm (không gửi, không transcribe để tránh text rác khi bấm nhầm)
   const cancelRecording = async () => {
-    if (!isRecording) return;
+    if (!isRecordingRef.current) return;
+    isRecordingRef.current = false;
 
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
@@ -418,8 +446,9 @@ export default function AiChatScreen() {
   };
 
   // Kết thúc ghi âm và TỰ ĐỘNG GỬI TIN NHẮN THOẠI LUÔN
-  const stopAndSendRecording = async () => {
-    if (!isRecording) return;
+  const stopAndSendRecording = async (autoStopped = false) => {
+    if (!isRecordingRef.current) return;
+    isRecordingRef.current = false;
 
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
@@ -428,6 +457,13 @@ export default function AiChatScreen() {
 
     const duration = Date.now() - recordingStartTimeRef.current;
     setIsRecording(false);
+
+    if (autoStopped) {
+      Alert.alert(
+        'Đã đạt giới hạn 60 giây',
+        'Hệ thống đã tự động dừng ghi âm và đang gửi đoạn thoại vừa thu tới Trợ lý AI.'
+      );
+    }
 
     try {
       const rec = recorderRef.current;
@@ -473,6 +509,7 @@ export default function AiChatScreen() {
       setRecordingSeconds(0);
     }
   };
+  stopAndSendRecordingRef.current = stopAndSendRecording;
 
   // Chọn ảnh từ camera hoặc thư viện
   const handlePickImage = () => {
@@ -811,13 +848,15 @@ export default function AiChatScreen() {
 
               <View style={styles.recordingStatusBox}>
                 <View style={styles.recordingPulseDot} />
-                <Text style={styles.recordingTimerText}>{formatTimer(recordingSeconds)}</Text>
+                <Text style={styles.recordingTimerText}>
+                  {formatTimer(recordingSeconds)} / {formatTimer(MAX_RECORDING_SECONDS)}
+                </Text>
                 <Text style={styles.recordingPromptText}>Đang nghe... bấm gửi khi xong</Text>
               </View>
 
               <TouchableOpacity
                 style={styles.recordingSendBtn}
-                onPress={stopAndSendRecording}
+                onPress={() => stopAndSendRecording(false)}
                 activeOpacity={0.8}
               >
                 <Send size={18} color="#ffffff" strokeWidth={2.4} />
