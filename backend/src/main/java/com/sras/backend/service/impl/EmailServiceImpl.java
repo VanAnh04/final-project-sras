@@ -17,15 +17,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.List;
 import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class EmailServiceImpl implements EmailService {
-
-    private static final String BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
 
     private final JavaMailSender mailSender;
     private final ObjectMapper objectMapper;
@@ -41,13 +38,10 @@ public class EmailServiceImpl implements EmailService {
     @Value("${mail.webhook.secret:}")
     private String mailWebhookSecret;
 
-    @Value("${brevo.api-key:}")
-    private String brevoApiKey;
-
-    @Value("${brevo.sender-email:${spring.mail.username:duongthidiemvi2004@gmail.com}}")
+    @Value("${spring.mail.username:duongthidiemvi2004@gmail.com}")
     private String senderEmail;
 
-    @Value("${brevo.sender-name:SRAS Rescue System}")
+    @Value("${mail.sender-name:SRAS Rescue System}")
     private String senderName;
 
     @Override
@@ -58,8 +52,6 @@ public class EmailServiceImpl implements EmailService {
             try {
                 if (StringUtils.hasText(mailWebhookUrl)) {
                     sendViaGoogleAppsScript(toEmail, subject, htmlContent);
-                } else if (StringUtils.hasText(brevoApiKey)) {
-                    sendViaBrevoApi(toEmail, subject, htmlContent);
                 } else {
                     sendViaSmtp(toEmail, subject, htmlContent);
                 }
@@ -95,32 +87,6 @@ public class EmailServiceImpl implements EmailService {
             throw new IllegalStateException("Apps Script rejected email: " + body);
         }
         log.info("[Email/AppsScript] Sent OTP email to {} (status={})", toEmail, response.statusCode());
-    }
-
-    /** Gửi qua Brevo HTTP API (cổng 443 HTTPS) để tránh bị Render/Cloud chặn cổng SMTP 587 */
-    private void sendViaBrevoApi(String toEmail, String subject, String htmlContent) throws Exception {
-        String effectiveSender = StringUtils.hasText(senderEmail) ? senderEmail.trim() : "duongthidiemvi2004@gmail.com";
-        Map<String, Object> payload = Map.of(
-                "sender", Map.of("name", senderName, "email", effectiveSender),
-                "to", List.of(Map.of("email", toEmail)),
-                "subject", subject,
-                "htmlContent", htmlContent
-        );
-
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(BREVO_API_URL))
-                .timeout(Duration.ofSeconds(15))
-                .header("api-key", brevoApiKey.trim())
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
-                .build();
-
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IllegalStateException("Brevo API returned HTTP " + response.statusCode() + ": " + response.body());
-        }
-        log.info("[Email/Brevo] Sent OTP email to {} (status={})", toEmail, response.statusCode());
     }
 
     private void sendViaSmtp(String toEmail, String subject, String htmlContent) throws Exception {
