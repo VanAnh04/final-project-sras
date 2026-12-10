@@ -13,8 +13,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
@@ -22,7 +24,16 @@ import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.math.BigDecimal;
+import java.net.Authenticator;
+import java.net.InetSocketAddress;
+import java.net.PasswordAuthentication;
+import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -60,9 +71,88 @@ public class PayOSPayoutGateway implements PayoutGateway {
     }
 
     private static RestTemplate buildRestTemplate(PayoutProperties props) {
+        String proxyUrl = props.getPayos() != null ? props.getPayos().getProxyUrl() : null;
+        if (StringUtils.hasText(proxyUrl)) {
+            return buildProxiedRestTemplate(props, proxyUrl.trim());
+        }
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(props.getPayos().getConnectTimeoutMs());
         factory.setReadTimeout(props.getPayos().getReadTimeoutMs());
+        return new RestTemplate(factory);
+    }
+
+    /**
+     * Chỉ định tuyến riêng lời gọi kênh chi payOS qua HTTP Proxy (port 80/8888) hoặc SOCKS5 Proxy (vd Fixie Socks port 1080)
+     * có IPv4 tĩnh để vượt giới hạn Render outbound CIDR /24 khi PayOS yêu cầu whitelist IPv4 đơn lẻ.
+     */
+    private static RestTemplate buildProxiedRestTemplate(PayoutProperties props, String rawProxyUrl) {
+        String normalized = rawProxyUrl.contains("://")
+                ? rawProxyUrl
+                : (rawProxyUrl.endsWith(":1080") ? "socks5://" + rawProxyUrl : "http://" + rawProxyUrl);
+        URI uri = URI.create(normalized);
+        String host = uri.getHost();
+        if (!StringUtils.hasText(host)) {
+            throw new IllegalArgumentException("PAYOS_PAYOUT_PROXY_URL không hợp lệ (thiếu host)");
+        }
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "http";
+        boolean isSocks = scheme.startsWith("socks") || uri.getPort() == 1080;
+        int port = uri.getPort() > 0 ? uri.getPort() : (isSocks ? 1080 : ("https".equals(scheme) ? 443 : 80));
+
+        String user = null;
+        char[] pass = null;
+        String userInfo = uri.getRawUserInfo();
+        if (StringUtils.hasText(userInfo)) {
+            int colon = userInfo.indexOf(':');
+            String rawUser = colon >= 0 ? userInfo.substring(0, colon) : userInfo;
+            String rawPass = colon >= 0 ? userInfo.substring(colon + 1) : "";
+            user = URLDecoder.decode(rawUser, StandardCharsets.UTF_8);
+            pass = URLDecoder.decode(rawPass, StandardCharsets.UTF_8).toCharArray();
+        }
+
+        if (isSocks) {
+            if (user != null) {
+                final String proxyUser = user;
+                final char[] proxyPass = pass;
+                final String proxyHost = host;
+                final int proxyPort = port;
+                Authenticator.setDefault(new Authenticator() {
+                    @Override
+                    protected PasswordAuthentication getPasswordAuthentication() {
+                        if (getRequestingPort() == proxyPort
+                                && ("SOCKS5".equalsIgnoreCase(getRequestingProtocol())
+                                    || proxyHost.equalsIgnoreCase(getRequestingHost()))) {
+                            return new PasswordAuthentication(proxyUser, proxyPass);
+                        }
+                        return null;
+                    }
+                });
+            }
+            SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+            factory.setProxy(new Proxy(Proxy.Type.SOCKS, new InetSocketAddress(host, port)));
+            factory.setConnectTimeout(props.getPayos().getConnectTimeoutMs());
+            factory.setReadTimeout(props.getPayos().getReadTimeoutMs());
+            log.info("Kênh chi payOS đang định tuyến qua Static IP SOCKS5 Proxy {}:{}", host, port);
+            return new RestTemplate(factory);
+        }
+
+        HttpClient.Builder clientBuilder = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(props.getPayos().getConnectTimeoutMs()))
+                .proxy(ProxySelector.of(new InetSocketAddress(host, port)));
+
+        if (user != null) {
+            final String proxyUser = user;
+            final char[] proxyPass = pass;
+            clientBuilder.authenticator(new Authenticator() {
+                @Override
+                protected PasswordAuthentication getPasswordAuthentication() {
+                    return new PasswordAuthentication(proxyUser, proxyPass);
+                }
+            });
+        }
+
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(clientBuilder.build());
+        factory.setReadTimeout(Duration.ofMillis(props.getPayos().getReadTimeoutMs()));
+        log.info("Kênh chi payOS đang định tuyến qua Static IP HTTP Proxy {}:{}", host, port);
         return new RestTemplate(factory);
     }
 

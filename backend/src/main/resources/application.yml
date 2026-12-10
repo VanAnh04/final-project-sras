@@ -129,6 +129,7 @@ app:
       api-key: ${PAYOS_PAYOUT_API_KEY:}
       checksum-key: ${PAYOS_PAYOUT_CHECKSUM_KEY:}
       verify-response-signature: ${PAYOS_PAYOUT_VERIFY_RESPONSE_SIGNATURE:true}
+      proxy-url: ${PAYOS_PAYOUT_PROXY_URL:}
 
 management:
   endpoints:
@@ -141,15 +142,10 @@ management:
 
 # Email HTTP Webhook qua Google Apps Script (cổng 443 HTTPS — gửi từ Gmail cá nhân, không bị chặn SMTP 587 trên Render)
 mail:
+  sender-name: ${MAIL_SENDER_NAME:SRAS Rescue System}
   webhook:
     url: ${MAIL_WEBHOOK_URL:}
     secret: ${MAIL_WEBHOOK_SECRET:}
-
-# Brevo Transactional Email HTTP API (cổng 443 HTTPS — không bị chặn cổng SMTP 587 trên Render)
-brevo:
-  api-key: ${BREVO_API_KEY:}
-  sender-email: ${BREVO_SENDER_EMAIL:${MAIL_USERNAME:duongthidiemvi2004@gmail.com}}
-  sender-name: ${BREVO_SENDER_NAME:SRAS Rescue System}
 
 # eSMS.vn configuration — key/secret chỉ đọc từ backend/.env, không để default.
 esms:

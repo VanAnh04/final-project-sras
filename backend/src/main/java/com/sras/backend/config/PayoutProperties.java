@@ -63,5 +63,8 @@ public class PayoutProperties {
 
         private int connectTimeoutMs = 5_000;
         private int readTimeoutMs = 20_000;
+
+        /** URL HTTP Proxy có IPv4 tĩnh (vd Fixie: http://fixie:pass@velodrome.usefixie.com:80). Để trống = gọi thẳng. */
+        private String proxyUrl;
     }
 }
