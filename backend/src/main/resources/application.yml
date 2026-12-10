@@ -139,6 +139,18 @@ management:
     health:
       show-details: when-authorized
 
+# Email HTTP Webhook qua Google Apps Script (cổng 443 HTTPS — gửi từ Gmail cá nhân, không bị chặn SMTP 587 trên Render)
+mail:
+  webhook:
+    url: ${MAIL_WEBHOOK_URL:}
+    secret: ${MAIL_WEBHOOK_SECRET:}
+
+# Brevo Transactional Email HTTP API (cổng 443 HTTPS — không bị chặn cổng SMTP 587 trên Render)
+brevo:
+  api-key: ${BREVO_API_KEY:}
+  sender-email: ${BREVO_SENDER_EMAIL:${MAIL_USERNAME:duongthidiemvi2004@gmail.com}}
+  sender-name: ${BREVO_SENDER_NAME:SRAS Rescue System}
+
 # eSMS.vn configuration — key/secret chỉ đọc từ backend/.env, không để default.
 esms:
   api-key: ${ESMS_API_KEY:}

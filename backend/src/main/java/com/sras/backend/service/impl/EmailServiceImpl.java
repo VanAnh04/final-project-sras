@@ -1,7 +1,7 @@
 package com.sras.backend.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sras.backend.service.EmailService;
-import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -9,42 +9,136 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class EmailServiceImpl implements EmailService {
 
-    private final JavaMailSender mailSender;
+    private static final String BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
 
-    @Value("${spring.mail.username:duongthidiemvi2004@gmail.com}")
+    private final JavaMailSender mailSender;
+    private final ObjectMapper objectMapper;
+
+    private final HttpClient httpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+
+    @Value("${mail.webhook.url:}")
+    private String mailWebhookUrl;
+
+    @Value("${mail.webhook.secret:}")
+    private String mailWebhookSecret;
+
+    @Value("${brevo.api-key:}")
+    private String brevoApiKey;
+
+    @Value("${brevo.sender-email:${spring.mail.username:duongthidiemvi2004@gmail.com}}")
     private String senderEmail;
+
+    @Value("${brevo.sender-name:SRAS Rescue System}")
+    private String senderName;
 
     @Override
     public void sendOtpEmail(String toEmail, String otp) {
         java.util.concurrent.CompletableFuture.runAsync(() -> {
+            String subject = "Mã xác thực OTP - SRAS";
+            String htmlContent = buildOtpHtmlContent(otp);
             try {
-                MimeMessage message = mailSender.createMimeMessage();
-                MimeMessageHelper helper = new MimeMessageHelper(
-                        message,
-                        MimeMessageHelper.MULTIPART_MODE_MIXED_RELATED,
-                        StandardCharsets.UTF_8.name()
-                );
-
-                helper.setFrom(senderEmail, "SRAS Rescue System");
-                helper.setTo(toEmail);
-                helper.setSubject("Mã xác thực OTP - SRAS");
-
-                String htmlContent = buildOtpHtmlContent(otp);
-                helper.setText(htmlContent, true);
-
-                mailSender.send(message);
+                if (StringUtils.hasText(mailWebhookUrl)) {
+                    sendViaGoogleAppsScript(toEmail, subject, htmlContent);
+                } else if (StringUtils.hasText(brevoApiKey)) {
+                    sendViaBrevoApi(toEmail, subject, htmlContent);
+                } else {
+                    sendViaSmtp(toEmail, subject, htmlContent);
+                }
             } catch (Exception e) {
                 log.error("Failed to send OTP email to {}: {}", toEmail, e.getMessage());
             }
         });
+    }
+
+    /** Gửi qua Google Apps Script Web App (cổng 443 HTTPS, gửi thẳng từ Gmail cá nhân, không bị chặn SMTP 587) */
+    private void sendViaGoogleAppsScript(String toEmail, String subject, String htmlContent) throws Exception {
+        Map<String, Object> payload = Map.of(
+                "secret", mailWebhookSecret != null ? mailWebhookSecret.trim() : "",
+                "to", toEmail,
+                "subject", subject,
+                "name", senderName,
+                "htmlBody", htmlContent
+        );
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(mailWebhookUrl.trim()))
+                .timeout(Duration.ofSeconds(20))
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        String body = response.body() != null ? response.body() : "";
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("Apps Script returned HTTP " + response.statusCode() + ": " + body);
+        }
+        if (body.contains("\"ok\":false") || body.contains("\"ok\": false")) {
+            throw new IllegalStateException("Apps Script rejected email: " + body);
+        }
+        log.info("[Email/AppsScript] Sent OTP email to {} (status={})", toEmail, response.statusCode());
+    }
+
+    /** Gửi qua Brevo HTTP API (cổng 443 HTTPS) để tránh bị Render/Cloud chặn cổng SMTP 587 */
+    private void sendViaBrevoApi(String toEmail, String subject, String htmlContent) throws Exception {
+        String effectiveSender = StringUtils.hasText(senderEmail) ? senderEmail.trim() : "duongthidiemvi2004@gmail.com";
+        Map<String, Object> payload = Map.of(
+                "sender", Map.of("name", senderName, "email", effectiveSender),
+                "to", List.of(Map.of("email", toEmail)),
+                "subject", subject,
+                "htmlContent", htmlContent
+        );
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(BREVO_API_URL))
+                .timeout(Duration.ofSeconds(15))
+                .header("api-key", brevoApiKey.trim())
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("Brevo API returned HTTP " + response.statusCode() + ": " + response.body());
+        }
+        log.info("[Email/Brevo] Sent OTP email to {} (status={})", toEmail, response.statusCode());
+    }
+
+    private void sendViaSmtp(String toEmail, String subject, String htmlContent) throws Exception {
+        String effectiveSender = StringUtils.hasText(senderEmail) ? senderEmail.trim() : "duongthidiemvi2004@gmail.com";
+        MimeMessage message = mailSender.createMimeMessage();
+        MimeMessageHelper helper = new MimeMessageHelper(
+                message,
+                MimeMessageHelper.MULTIPART_MODE_MIXED_RELATED,
+                StandardCharsets.UTF_8.name()
+        );
+
+        helper.setFrom(effectiveSender, senderName);
+        helper.setTo(toEmail);
+        helper.setSubject(subject);
+        helper.setText(htmlContent, true);
+
+        mailSender.send(message);
+        log.info("[Email/SMTP] Sent OTP email to {}", toEmail);
     }
 
     private String buildOtpHtmlContent(String otp) {
