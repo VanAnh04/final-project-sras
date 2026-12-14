@@ -1,0 +1,79 @@
+{
+  "name": "vehicle_v1",
+  "task": "Ảnh khách gửi chụp ô tô hay xe máy",
+  "labels": [
+    "CAR",
+    "MOTORBIKE",
+    "NOT_VEHICLE",
+    "UNCLEAR"
+  ],
+  "labels_vi": {
+    "CAR": "Ô tô",
+    "MOTORBIKE": "Xe máy",
+    "NOT_VEHICLE": "Không phải ảnh xe",
+    "UNCLEAR": "Không rõ loại xe"
+  },
+  "threshold": 0.5,
+  "input": {
+    "name": "image",
+    "resize_short_side": 256,
+    "center_crop": 224,
+    "mean": [
+      0.48500001430511475,
+      0.4560000002384186,
+      0.4059999883174896
+    ],
+    "std": [
+      0.2290000021457672,
+      0.2240000069141388,
+      0.22499999403953552
+    ],
+    "layout": "NCHW float32 RGB 0..1 rồi chuẩn hóa"
+  },
+  "architecture": "MobileNetV3-Large (ImageNet IMAGENET1K_V2) + Linear(1280, 4)",
+  "trained_at": "2026-12-14",
+  "training": {
+    "phases": [
+      "3 vòng chỉ đầu ra (lr 1e-3)",
+      "7 vòng mở 4 khối cuối (lr 1e-4 / 3e-4, cosine)"
+    ],
+    "best_epoch": 9,
+    "label_smoothing": 0.1,
+    "batch": 32,
+    "seed": 42,
+    "augmentation": [
+      "RandomResizedCrop(0.6-1)",
+      "HorizontalFlip",
+      "Rotation 10",
+      "ColorJitter",
+      "RandomGrayscale 0.2",
+      "GaussianNoise 0.3"
+    ],
+    "sizes": {
+      "train": 2800,
+      "val": 600,
+      "test": 600
+    }
+  },
+  "metrics": {
+    "val_f1_macro_best": 0.9967,
+    "test_accuracy": 0.9817,
+    "test_f1_macro": 0.9816,
+    "real_test_accuracy": null,
+    "test_blocking_precision": 0.9933,
+    "test_blocking_coverage": 0.7417,
+    "test_wrong_blocks": {
+      "Xe máy → ô tô": 0,
+      "Cận lốp → ô tô / xe máy": 3,
+      "Ô tô → xe máy": 0,
+      "Xe → không phải xe": 0
+    },
+    "note": "đo bằng file ONNX; ngưỡng chọn trên val (kết luận chặn khách đúng ≥ 99,5%); dưới ngưỡng = UNCLEAR"
+  },
+  "versions": {
+    "python": "3.14.7",
+    "torch": "2.15.0+cpu",
+    "torchvision": "0.29.2+cpu",
+    "onnxruntime": "1.32.0"
+  }
+}

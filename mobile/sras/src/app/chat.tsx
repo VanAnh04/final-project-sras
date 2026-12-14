@@ -127,6 +127,7 @@ export default function ChatScreen() {
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Gợi ý tin nhắn nhanh phù hợp theo ngữ cảnh role
   const quickReplies = useMemo(() => {
@@ -171,8 +172,9 @@ export default function ChatScreen() {
       peer,
       peerName,
       peerAvatarUrl: params.peerAvatar || null,
+      peerUserId: peerId,
     });
-  }, [rescueReq?.status, requestId, peer, peerName, params.peerAvatar]);
+  }, [rescueReq?.status, requestId, peer, peerName, params.peerAvatar, peerId]);
 
   // Lấy chi tiết đơn để hiển thị subtitle (loại xe • biển số hoặc vai trò)
   useEffect(() => {
@@ -189,15 +191,11 @@ export default function ChatScreen() {
     };
   }, [requestId]);
 
-  // Nạp tin nhắn chính xác theo đối tượng đang trò chuyện (STAFF hoặc GARAGE riêng biệt)
+  // Nạp tin nhắn chính xác theo đối tượng đang trò chuyện (đúng người nếu có peerId). Lỗi thì ném ra cho nơi gọi xử lý.
   const fetchThreadMessages = useCallback(async (): Promise<ChatMessageDto[]> => {
-    try {
-      const list = await chatApi.getThread(requestId, peer);
-      return Array.isArray(list) ? list : [];
-    } catch {
-      return [];
-    }
-  }, [requestId, peer]);
+    const list = await chatApi.getThread(requestId, peer, peerId);
+    return Array.isArray(list) ? list : [];
+  }, [requestId, peer, peerId]);
 
   // Đánh dấu hội thoại này đã đọc trong SecureStore để ChatInbox hiển thị chính xác
   const markThreadReadInStore = useCallback(async () => {
@@ -221,11 +219,13 @@ export default function ChatScreen() {
       try {
         const history = await fetchThreadMessages();
         if (!alive) return;
+        setLoadError(null);
         setMessages(history);
         scrollToEnd();
         markThreadReadInStore();
-      } catch {
-        // giữ mảng rỗng
+      } catch (e: any) {
+        // Vd. không còn quyền nhắn với người này → báo rõ thay vì để khung chat trống.
+        if (alive) setLoadError(e?.response?.data?.message || 'Không tải được tin nhắn, vui lòng thử lại.');
       } finally {
         if (alive) setLoading(false);
       }
@@ -244,7 +244,7 @@ export default function ChatScreen() {
       unsub();
       unsubStatus();
     };
-  }, [hasThread, requestId, peer, fetchThreadMessages, scrollToEnd, markThreadReadInStore]);
+  }, [hasThread, requestId, peer, peerId, fetchThreadMessages, scrollToEnd, markThreadReadInStore]);
 
   // Fallback polling khi WebSocket chưa kết nối
   useEffect(() => {
@@ -270,7 +270,7 @@ export default function ChatScreen() {
       if (sending) return;
       setSending(true);
       try {
-        const saved = await chatApi.send(requestId, { peer, ...payload });
+        const saved = await chatApi.send(requestId, { peer, peerUserId: peerId, ...payload });
         setMessages((prev) => mergeMessages(prev, [saved]));
         scrollToEnd();
         markThreadReadInStore();
@@ -280,7 +280,7 @@ export default function ChatScreen() {
         setSending(false);
       }
     },
-    [sending, requestId, peer, scrollToEnd, markThreadReadInStore],
+    [sending, requestId, peer, peerId, scrollToEnd, markThreadReadInStore],
   );
 
   const sendText = (content?: string) => {
@@ -466,7 +466,7 @@ export default function ChatScreen() {
           {loading && <ActivityIndicator color="#ea580c" style={{ marginTop: 20 }} />}
 
           {!loading && messages.length === 0 && (
-            <Text style={styles.emptyHint}>Bắt đầu trò chuyện với {peerName}.</Text>
+            <Text style={styles.emptyHint}>{loadError ?? `Bắt đầu trò chuyện với ${peerName}.`}</Text>
           )}
 
           {messages.map((m, index) => {

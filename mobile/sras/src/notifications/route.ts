@@ -29,6 +29,8 @@ export function routeForNotification(role: string | undefined, data: PushData): 
       params: {
         requestId,
         peer,
+        // Id người gửi / người gọi: mở đúng cuộc trò chuyện với người đó (không suy theo vai trong đơn).
+        peerId: str(data.peerUserId) ?? '',
         peerName: str(data.peerName) ?? '',
         peerPhone: str(data.peerPhone) ?? '',
         peerAvatar: str(data.peerAvatar) ?? '',

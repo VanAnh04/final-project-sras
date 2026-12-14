@@ -430,13 +430,17 @@ public class RescueRequestController {
         return ResponseEntity.ok(ApiResponse.success(chatService.sendMessage(user, id, request)));
     }
 
-    /** Lịch sử tin nhắn giữa người dùng hiện tại và đối phương (peer = CUSTOMER / GARAGE / STAFF). */
+    /**
+     * Lịch sử tin nhắn giữa người dùng hiện tại và đối phương (peer = CUSTOMER / GARAGE / STAFF, hoặc đích danh
+     * {@code peerUserId}). Hội thoại gộp mọi đơn của cặp người; chỉ xem được khi có quan hệ chat.
+     */
     @GetMapping("/{id}/messages")
     public ResponseEntity<ApiResponse<List<ChatMessageResponse>>> getMessages(
             Authentication authentication, @PathVariable Long id,
-            @RequestParam String peer) {
+            @RequestParam String peer,
+            @RequestParam(required = false) Long peerUserId) {
         User user = getCurrentUser(authentication);
-        return ResponseEntity.ok(ApiResponse.success(chatService.getThread(user, id, peer)));
+        return ResponseEntity.ok(ApiResponse.success(chatService.getThread(user, id, peer, peerUserId)));
     }
 
     private User getCurrentUser(Authentication authentication) {

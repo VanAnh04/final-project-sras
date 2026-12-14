@@ -1,6 +1,7 @@
 """Luật gộp kết quả chữ + ảnh — test bằng dự đoán giả, không cần nạp mô hình."""
 
-from service.predictor import FLAG_CONFLICT, FLAG_INVALID_IMAGE, FLAG_LOW_CONFIDENCE, Prediction, fuse
+from service.predictor import (FLAG_CONFLICT, FLAG_INVALID_IMAGE, FLAG_IRRELEVANT_TEXT, FLAG_LOW_CONFIDENCE,
+                               Prediction, fuse, vehicle_type)
 
 
 def pred(label: str, confidence: float, threshold: float) -> Prediction:
@@ -67,3 +68,60 @@ def test_images_only_without_evidence_is_unsure_other():
     d = fuse(None, [image("NO_VISIBLE_DAMAGE", 0.9)])
     assert (d.label, d.decided_by, d.uncertain) == ("OTHER", "NONE", True)
     assert d.flags == [FLAG_LOW_CONFIDENCE]
+
+
+def test_unsure_off_topic_text_is_flagged_irrelevant():
+    d = fuse(text("DEAD_BATTERY", 0.24), [], relevant=False)
+    assert d.flags == [FLAG_LOW_CONFIDENCE, FLAG_IRRELEVANT_TEXT]
+
+
+def test_confident_text_is_never_irrelevant():
+    assert FLAG_IRRELEVANT_TEXT not in fuse(text("DEAD_BATTERY", 0.9), [], relevant=False).flags
+
+
+def test_image_evidence_overrides_irrelevant_text():
+    d = fuse(text("OTHER", 0.25), [image("FLAT_TIRE", 0.95)], relevant=False)
+    assert d.decided_by == "IMAGE" and FLAG_IRRELEVANT_TEXT not in d.flags
+
+
+def vehicle(label: str, confidence: float) -> Prediction:
+    return pred(label, confidence, 0.85)
+
+
+def test_vehicle_type_without_photos():
+    assert vehicle_type([], 0) == "NO_PHOTO"
+
+
+def test_vehicle_type_without_model_is_unclear():
+    assert vehicle_type([], 2) == "UNCLEAR"
+
+
+def test_vehicle_type_confident_single_kind():
+    assert vehicle_type([vehicle("MOTORBIKE", 0.97), vehicle("CAR", 0.6)], 2) == "MOTORBIKE"
+
+
+def test_vehicle_type_mixed_kinds_is_unclear():
+    assert vehicle_type([vehicle("MOTORBIKE", 0.97), vehicle("CAR", 0.95)], 2) == "UNCLEAR"
+
+
+def test_vehicle_type_only_not_vehicle():
+    assert vehicle_type([vehicle("NOT_VEHICLE", 0.99)], 1) == "NOT_VEHICLE"
+
+
+def test_vehicle_type_stray_photo_does_not_block():
+    assert vehicle_type([vehicle("CAR", 0.95), vehicle("NOT_VEHICLE", 0.99)], 2) == "CAR"
+
+
+def test_vehicle_type_unsure_or_closeup_is_unclear():
+    assert vehicle_type([vehicle("CAR", 0.6), vehicle("UNCLEAR", 0.99)], 2) == "UNCLEAR"
+
+
+def test_not_vehicle_needs_both_models_to_agree():
+    # Mô hình sự cố thấy va chạm (ảnh cận vết xước ô tô) ⇒ không kết luận "không phải xe"
+    assert vehicle_type([vehicle("NOT_VEHICLE", 0.9)], 1, [image("ACCIDENT", 0.86)]) == "UNCLEAR"
+    assert vehicle_type([vehicle("NOT_VEHICLE", 0.9)], 1, [image("INVALID", 0.6)]) == "UNCLEAR"
+    assert vehicle_type([vehicle("NOT_VEHICLE", 0.9)], 1, [image("INVALID", 0.84)]) == "NOT_VEHICLE"
+
+
+def test_vehicle_kind_does_not_need_damage_model():
+    assert vehicle_type([vehicle("CAR", 0.95)], 1, [image("NO_VISIBLE_DAMAGE", 0.9)]) == "CAR"

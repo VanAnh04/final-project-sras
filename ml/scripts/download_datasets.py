@@ -1,14 +1,17 @@
 """
-Tải các bộ ảnh từ Kaggle rồi gom thành bộ dữ liệu 4 lớp cho mô hình ảnh chẩn đoán sự cố.
+Tải các bộ ảnh từ Kaggle rồi gom thành bộ dữ liệu 4 lớp cho 2 mô hình ảnh:
+- --task damage (mặc định): sự cố nhìn thấy được — FLAT_TIRE / ACCIDENT / NO_VISIBLE_DAMAGE / INVALID
+- --task vehicle: ảnh chụp loại xe nào — CAR / MOTORBIKE / NOT_VEHICLE / UNCLEAR
 
 Chạy từ thư mục ml/:
     .venv\\Scripts\\python.exe scripts\\download_datasets.py               # tải (nếu chưa có) + gom
     .venv\\Scripts\\python.exe scripts\\download_datasets.py --only-build  # chỉ gom lại từ dữ liệu đã tải
+    .venv\\Scripts\\python.exe scripts\\download_datasets.py --only-build --task vehicle
 
 Kết quả:
     data/raw/<owner>__<slug>/   dữ liệu gốc đã giải nén (không sửa)
-    data/images/<LABEL>/*.jpg   ảnh đã lọc, khử trùng, thu nhỏ (cạnh dài ≤ 512px)
-    data/sources.csv            nguồn gốc từng ảnh — dùng để trích dẫn trong báo cáo
+    data/images/<LABEL>/*.jpg   ảnh đã lọc, khử trùng, thu nhỏ (cạnh dài ≤ 512px)  — vehicle: data/vehicle_images/
+    data/sources.csv            nguồn gốc từng ảnh — dùng để trích dẫn trong báo cáo — vehicle: data/vehicle_sources.csv
 
 Token Kaggle đọc từ ~/.kaggle/access_token (xem ml/README.md).
 """
@@ -31,6 +34,8 @@ ML_DIR = Path(__file__).resolve().parent.parent
 RAW_DIR = ML_DIR / "data" / "raw"
 OUT_DIR = ML_DIR / "data" / "images"
 SOURCES_CSV = ML_DIR / "data" / "sources.csv"
+VEHICLE_OUT_DIR = ML_DIR / "data" / "vehicle_images"
+VEHICLE_SOURCES_CSV = ML_DIR / "data" / "vehicle_sources.csv"
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}  # bỏ .gif (ảnh động)
 MIN_SIDE = 64  # ảnh nhỏ hơn thế này gần như không nhìn ra gì
@@ -100,6 +105,7 @@ class Source:
     dataset: str                     # ref Kaggle
     pick: Callable[[], list[Path]]   # hàm chọn ảnh ứng viên
     quota: int                       # lấy tối đa bao nhiêu ảnh
+    crop: Callable[[Image.Image, Path], Image.Image] | None = None  # cắt ảnh trước khi lưu (nếu có)
 
 
 ANUJMS = "anujms/car-damage-detection"
@@ -130,6 +136,48 @@ SOURCES = [
     Source("INVALID", "scenes", "nitishabharathi/scene-classification",
            scenes("buildings", "forest", "mountain", "glacier", "sea"), 250),
 ]
+
+
+NATURAL = "prasunroy/natural-images"
+VN_BIKES = "nqa112/vietnamese-bike-and-motorbike"
+NOT_A_VEHICLE = [f"data/natural_images/{c}" for c in ("airplane", "cat", "dog", "flower", "fruit", "person")]
+
+def wheel_crop(img: Image.Image, path: Path) -> Image.Image:
+    """Cắt góc dưới bên trái hoặc phải (chỗ bánh xe) của ảnh xe máy → ảnh cận bánh, không nhìn ra cả chiếc xe."""
+    w, h = img.size
+    left = int(hashlib.sha1(path.name.encode()).hexdigest(), 16) % 2 == 0  # cố định theo tên file
+    box = (0, int(h * 0.4), int(w * 0.55), h) if left else (int(w * 0.45), int(h * 0.4), w, h)
+    return img.crop(box)
+
+
+# Mô hình loại xe: chặn ảnh xe máy khi khách chọn ô tô (và ngược lại). Ảnh xe đạp (nqa112/bike) KHÔNG dùng: dễ lẫn
+# với xe đạp điện — app xếp chung nhóm xe máy. UNCLEAR = ảnh cận bánh xe, không đủ để kết luận loại xe: lốp ô tô
+# (rhammell — ảnh XÁM, gần như cùng một bánh nên chỉ lấy ít; ripik lốp xẹp — ảnh màu) VÀ lốp xe máy (cắt vùng bánh
+# từ ảnh xe máy VN). Không có lốp xe máy thì mô hình dễ coi "ảnh cận lốp = ô tô" và từ chối nhầm khách đi xe máy
+# gửi ảnh lốp xẹp. Notebook phải RandomGrayscale mọi lớp, kẻo "ảnh xám = không rõ".
+VEHICLE_SOURCES = [
+    Source("CAR", "natural_car", NATURAL, folders(NATURAL, "data/natural_images/car"), 400),
+    Source("CAR", "anujms_whole", ANUJMS, folders(ANUJMS, "data1a/training/01-whole", "data1a/validation/01-whole"), 300),
+    Source("CAR", "anujms_damage", ANUJMS,
+           folders(ANUJMS, "data1a/training/00-damage", "data1a/validation/00-damage"), 150),
+    Source("CAR", "ripik_body", RIPIK, ripik("dent", "glass shatter", "lamp broken"), 150),
+
+    Source("MOTORBIKE", "vn_motorbike", VN_BIKES, folders(VN_BIKES, "motorbike"), 700),
+    Source("MOTORBIKE", "natural_moto", NATURAL, folders(NATURAL, "data/natural_images/motorbike"), 300),
+
+    Source("NOT_VEHICLE", "natural_misc", NATURAL, folders(NATURAL, *NOT_A_VEHICLE), 650),
+    Source("NOT_VEHICLE", "scenes", "nitishabharathi/scene-classification",
+           scenes("buildings", "forest", "mountain", "glacier", "sea"), 350),
+
+    Source("UNCLEAR", "rhammell_tire", RHAMMELL, folders(RHAMMELL, "tire-dataset/flat.class", "tire-dataset/full.class"), 250),
+    Source("UNCLEAR", "ripik_tire", RIPIK, ripik("tire flat"), 400),
+    Source("UNCLEAR", "vn_moto_wheel", VN_BIKES, folders(VN_BIKES, "motorbike"), 350, crop=wheel_crop),
+]
+
+TASKS = {
+    "damage": (SOURCES, OUT_DIR, SOURCES_CSV),
+    "vehicle": (VEHICLE_SOURCES, VEHICLE_OUT_DIR, VEHICLE_SOURCES_CSV),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -186,19 +234,19 @@ def dhash(img: Image.Image, size: int = 8) -> bytes:
     return np.packbits(small[:, 1:] > small[:, :-1]).tobytes()
 
 
-def build(max_side: int, seed: int) -> None:
-    if OUT_DIR.exists():
-        shutil.rmtree(OUT_DIR)  # gom lại từ đầu để kết quả luôn giống nhau với cùng seed
+def build(sources: list[Source], out_dir: Path, sources_csv: Path, max_side: int, seed: int) -> None:
+    if out_dir.exists():
+        shutil.rmtree(out_dir)  # gom lại từ đầu để kết quả luôn giống nhau với cùng seed
     rng = random.Random(seed)
     seen: set[bytes] = set()
     rows, stats = [], []
 
-    for src in SOURCES:
+    for src in sources:
         candidates = sorted(src.pick())
         if not candidates:
             print(f"[CẢNH BÁO] {src.name}: không tìm thấy ảnh nào — kiểm tra đường dẫn trong data/raw")
         rng.shuffle(candidates)
-        out = OUT_DIR / src.label
+        out = out_dir / src.label
         out.mkdir(parents=True, exist_ok=True)
         kept = dup = broken = 0
 
@@ -208,6 +256,8 @@ def build(max_side: int, seed: int) -> None:
             try:
                 with Image.open(path) as f:
                     img = ImageOps.exif_transpose(f).convert("RGB")  # xoay đúng chiều ảnh điện thoại
+                if src.crop:
+                    img = src.crop(img, path)
             except Exception:
                 broken += 1
                 continue
@@ -234,7 +284,7 @@ def build(max_side: int, seed: int) -> None:
             kept += 1
         stats.append((src, len(candidates), kept, dup, broken))
 
-    with SOURCES_CSV.open("w", encoding="utf-8", newline="") as f:
+    with sources_csv.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
@@ -244,9 +294,9 @@ def build(max_side: int, seed: int) -> None:
         flag = "" if kept >= src.quota else f"  (thiếu {src.quota - kept})"
         print(f"{src.label:<18} {src.name:<16} {n:>9} {kept:>5} {dup:>6} {broken:>5}{flag}")
     print()
-    for label in dict.fromkeys(s.label for s in SOURCES):
+    for label in dict.fromkeys(s.label for s in sources):
         print(f"{label:<18} tổng {sum(k for s, _, k, _, _ in stats if s.label == label)} ảnh")
-    print(f"\nĐã ghi {len(rows)} ảnh vào {OUT_DIR} và nguồn gốc vào {SOURCES_CSV}")
+    print(f"\nĐã ghi {len(rows)} ảnh vào {out_dir} và nguồn gốc vào {sources_csv}")
 
 
 def main() -> None:
@@ -255,11 +305,13 @@ def main() -> None:
     parser.add_argument("--only-build", action="store_true", help="không tải, chỉ gom lại từ data/raw")
     parser.add_argument("--max-side", type=int, default=512, help="cạnh dài tối đa của ảnh đầu ra (px)")
     parser.add_argument("--seed", type=int, default=42, help="hạt giống ngẫu nhiên khi lấy mẫu")
+    parser.add_argument("--task", choices=list(TASKS), default="damage",
+                        help="damage = mô hình sự cố (data/images), vehicle = mô hình loại xe (data/vehicle_images)")
     args = parser.parse_args()
 
     if not args.only_build:
         download_all()
-    build(args.max_side, args.seed)
+    build(*TASKS[args.task], args.max_side, args.seed)
 
 
 if __name__ == "__main__":

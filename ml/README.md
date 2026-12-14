@@ -1,12 +1,15 @@
 # AI tự train — chẩn đoán sự cố từ chữ + ảnh
 
-Mô hình tự train để đoán loại sự cố từ **mô tả của khách** và **ảnh khách gửi**, thay cho bước phân loại
-đang gọi Gemini (Gemini chỉ còn dùng cho chat tư vấn). Chạy offline trên CPU.
+Mô hình tự train để đoán loại sự cố từ **mô tả của khách** và **ảnh khách gửi** — nguồn chẩn đoán chính của
+`/api/ai/diagnose`. Gemini chỉ làm **trọng tài** khi mô hình không chắc / chữ và ảnh mâu thuẫn và **dự phòng** khi
+ml-service sập (luật đầy đủ: [docs/business-rules.md §12](../docs/business-rules.md)). Chạy offline trên CPU.
 
 | Mô hình | Kỹ thuật | Nhãn |
 |---|---|---|
 | Chữ | TF-IDF + Logistic Regression | `DEAD_BATTERY` · `FLAT_TIRE` · `ENGINE_FAILURE` · `OUT_OF_FUEL` · `ACCIDENT` · `OTHER` |
-| Ảnh | Học chuyển giao MobileNetV3 → ONNX | `FLAT_TIRE` · `ACCIDENT` · `NO_VISIBLE_DAMAGE` · `INVALID` |
+| Ảnh sự cố | Học chuyển giao MobileNetV3 → ONNX | `FLAT_TIRE` · `ACCIDENT` · `NO_VISIBLE_DAMAGE` · `INVALID` |
+| Ảnh loại xe | Học chuyển giao MobileNetV3 → ONNX | `CAR` · `MOTORBIKE` · `NOT_VEHICLE` · `UNCLEAR` |
+| Luật đọc mô tả | `sras_ml/vehicle_text.py` (không học máy) | loại xe mô tả nhắc tới · câu lạc đề |
 
 Ảnh chỉ nhận ra sự cố **nhìn thấy được**; xe nhìn bình thường (`NO_VISIBLE_DAMAGE`) thì tin vào mô tả chữ,
 ảnh không phải xe (`INVALID`) thì cảnh báo admin.
@@ -40,11 +43,12 @@ FastAPI nạp 2 mô hình một lần khi khởi động; chạy chỉ cần onn
 ```powershell
 copy .env.example .env                                                  # đặt ML_API_KEY
 .venv\Scripts\uvicorn.exe service.app:app --port 8000 --env-file .env  # http://localhost:8000/docs để thử
-.venv\Scripts\python.exe -m pytest                                     # 23 test (luật gộp + API thật)
+.venv\Scripts\python.exe -m pytest                                     # 68 test (luật gộp, luật chữ, API thật)
 ```
 
 API (chi tiết: [docs/api.md](../docs/api.md) mục ml-service): `GET /health`, `GET /model-info`,
-`POST /predict/text`, `POST /predict/image`, `POST /predict/diagnosis` (chữ + ảnh → kết luận cuối).
+`POST /predict/text`, `POST /predict/image`, `POST /predict/vehicle`, `POST /predict/diagnosis` (chữ + ảnh → kết
+luận cuối + `imageVehicleType` + `symptomVehicleType`).
 
 **Luật gộp chữ + ảnh** (`service/predictor.py`, ngưỡng tự tin: chữ 0,4 · ảnh 0,7 lấy từ 2 notebook):
 
@@ -57,6 +61,13 @@ API (chi tiết: [docs/api.md](../docs/api.md) mục ml-service): `GET /health`,
 | Ảnh "xe bình thường" / ảnh không chắc | theo chữ | `TEXT` | — |
 | Có ảnh "không phải xe" | theo chữ | `TEXT` | `INVALID_IMAGE` |
 | Chỉ có ảnh, không thấy sự cố | `OTHER`, `uncertain` | `NONE` | `LOW_CONFIDENCE` |
+| Chữ không chắc + câu không nhắc gì tới xe / sự cố, kết luận theo chữ | theo chữ, `uncertain` | `TEXT` | `IRRELEVANT_TEXT` |
+
+Kèm theo kết luận: `imageVehicleType` — gộp loại xe các ảnh mô hình loại xe chắc chắn (≥ ngưỡng trong
+`vehicle_v1.json`; lẫn ô tô và xe máy ⇒ `UNCLEAR`; có cả ảnh xe lẫn ảnh không phải xe ⇒ lấy loại xe; chưa có mô hình
+⇒ `UNCLEAR`; "không phải ảnh xe" cần cả mô hình sự cố cũng chắc `INVALID` — ảnh cận vết xước ô tô bị chặn nhầm
+7/300 → 1/300, ảnh không phải xe vẫn bắt 297/300) và `symptomVehicleType` — luật `detect_vehicle()` (bỏ qua xe của bên kia: "bị ô tô quẹt", "tránh xe máy";
+"xe máy dầu" là ô tô diesel). Backend dùng 2 trường này để báo ảnh / mô tả không hợp lệ giống Gemini.
 
 Bảo mật: chỉ chạy nội bộ (không mở cổng ra Internet), khóa `X-ML-Key` so bằng `hmac.compare_digest`, giới hạn
 dung lượng / số ảnh. Đổi phiên bản mô hình bằng `ML_TEXT_MODEL` / `ML_IMAGE_MODEL`.
@@ -117,12 +128,50 @@ Con số đáng tin là **ảnh thật tự chụp**: đặt 20–30 ảnh/lớp
 (mục 8 tự chấm). Notebook có chứa ảnh mẫu từ dataset (giấy phép phi thương mại) — nếu repo công khai thì cân nhắc
 "Clear All Outputs" trước khi commit.
 
+## Mô hình loại xe (`notebooks/03_vehicle_model.ipynb`)
+
+Chặn ảnh xe máy khi khách chọn ô tô (và ngược lại) hoặc ảnh không phải xe — thay trường `imageVehicleType` của
+Gemini. Cùng cách train với notebook 02 (MobileNetV3-Large, 3 + 7 vòng, chuyển xám + nhiễu), ~18 phút CPU:
+
+```powershell
+.venv\Scripts\python.exe scripts\download_datasets.py --only-build --task vehicle
+.venv\Scripts\jupyter.exe nbconvert --to notebook --execute --inplace notebooks\03_vehicle_model.ipynb --ExecutePreprocessor.timeout=-1
+```
+
+**Nguyên tắc an toàn — từ chối nhầm khách thật tệ hơn bỏ sót một ảnh sai:**
+- Lớp `UNCLEAR` = ảnh cận bánh xe, **không bao giờ chặn**. Gồm cả lốp ô tô (rhammell, ripik) **và lốp xe máy** (cắt
+  vùng bánh từ ảnh xe máy VN — `wheel_crop()` trong `download_datasets.py`). Thiếu lốp xe máy thì mô hình dễ coi
+  "ảnh cận lốp = ô tô" và từ chối khách đi xe máy gửi ảnh lốp xẹp — ca phổ biến nhất.
+- Ngưỡng chọn trên **val** (không dùng test): nhỏ nhất mà các kết luận có thể chặn khách (`CAR` / `MOTORBIKE` /
+  `NOT_VEHICLE`) đúng ≥ 99,5%. Dưới ngưỡng = `UNCLEAR`. Ngưỡng lưu trong `vehicle_v1.json`, ml-service tự đọc.
+
+Kết quả lần train 2026-12-14 (4.000 ảnh, 1.000/lớp, chia 70/15/15, đo bằng file ONNX):
+
+| | Kết quả |
+|---|---|
+| Tập test 600 ảnh | **98,2%** (F1 0,982) |
+| Ngưỡng | **0,5** — val: kết luận chặn đúng 99,8% |
+| Kết luận có thể chặn trên test | 74% số ảnh, đúng **99,3%** |
+| Xe máy → ô tô / ô tô → xe máy / xe → "không phải xe" | **0 / 0 / 0** ca |
+| Cận bánh xe máy → ô tô | 1 ca (0,86) — ảnh cắt trượt khỏi bánh, chỉ còn mảng yếm đỏ bóng giống đầu ô tô |
+| Tốc độ | ~17 ms/ảnh trên CPU |
+
+Nâng ngưỡng lên 0,75–0,8 không bỏ được ca "cận bánh → ô tô" trên mà giảm số ảnh được kiểm tra, nên giữ 0,5.
+Số liệu đáng tin nhất vẫn là **ảnh thật tự chụp**: đặt vào `data/real_test_vehicle/<LỚP>/` (nhất là ảnh cận lốp
+xe máy xẹp → `UNCLEAR`) rồi chạy lại notebook.
+
 ## Tải & gom dữ liệu ảnh
 
 ```powershell
 .venv\Scripts\python.exe scripts\download_datasets.py              # tải (~4 GB) + gom
 .venv\Scripts\python.exe scripts\download_datasets.py --only-build # chỉ gom lại, không tải
+.venv\Scripts\python.exe scripts\download_datasets.py --only-build --task vehicle  # dữ liệu mô hình loại xe
 ```
+
+Mô hình loại xe (`--task vehicle` → `data/vehicle_images/`, `data/vehicle_sources.csv`): `CAR` = natural-images car +
+anujms + ripik (dent / glass / lamp) · `MOTORBIKE` = nqa112 xe máy VN + natural-images motorbike · `NOT_VEHICLE` =
+cùng nguồn lớp `INVALID` · `UNCLEAR` = rhammell (250, gần như cùng một bánh nên lấy ít) + ripik lốp xẹp + 350 ảnh cắt
+vùng bánh xe máy VN. Ảnh xe đạp (nqa112/bike) không dùng — dễ lẫn với xe đạp điện, app xếp chung nhóm xe máy.
 
 - `data/raw/` — dữ liệu gốc đã giải nén. `data/images/<LABEL>/` — ảnh đã lọc, khử trùng (dHash), thu nhỏ ≤ 512px.
 - `data/sources.csv` — nguồn gốc + giấy phép từng ảnh, dùng để trích dẫn trong báo cáo.

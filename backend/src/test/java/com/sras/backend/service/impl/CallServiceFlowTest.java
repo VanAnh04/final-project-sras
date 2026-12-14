@@ -317,6 +317,18 @@ class CallServiceFlowTest {
         };
     }
 
+    @Test
+    void peerUserIdMustMatchTheResolvedCallee() {
+        StartCallRequest wrong = startReq("STAFF");
+        wrong.setPeerUserId(999L); // đang chat với một nhân viên khác — không được gọi nhầm sang nhân viên được gán
+        BadRequestException e = assertThrows(BadRequestException.class, () -> service.start(customer, wrong));
+        assertEquals("Chỉ gọi được cho người đang xử lý đơn này", e.getMessage());
+
+        StartCallRequest right = startReq("STAFF");
+        right.setPeerUserId(staffUser.getId());
+        assertEquals(staffUser.getId(), service.start(customer, right).getCalleeId());
+    }
+
     private static StartCallRequest startReq(String peer) {
         StartCallRequest r = new StartCallRequest();
         r.setRescueRequestId(REQUEST_ID);

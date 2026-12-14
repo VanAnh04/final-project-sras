@@ -30,6 +30,12 @@ public class MlServiceProperties {
     /** Số ảnh tối đa gửi sang, phải ≤ {@code ML_MAX_IMAGES} bên ml-service. */
     private int maxImages = 5;
 
+    /**
+     * ML không chắc chắn hoặc chữ và ảnh mâu thuẫn ⇒ hỏi thêm Gemini làm trọng tài. Tắt ({@code false}) để mọi kết
+     * luận đều do mô hình tự train đưa ra (demo); Gemini khi đó chỉ chạy lúc ml-service sập.
+     */
+    private boolean escalateToGemini = true;
+
     public boolean isEnabled() {
         return StringUtils.hasText(url);
     }

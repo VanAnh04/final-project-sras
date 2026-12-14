@@ -28,13 +28,28 @@ import java.util.Optional;
 @Component
 public class MlServiceClient {
 
-    /** Kết luận cuối của ml-service sau khi gộp chữ + ảnh. */
+    /**
+     * Kết luận cuối của ml-service sau khi gộp chữ + ảnh, kèm loại xe nhìn thấy trong ảnh
+     * ({@code CAR | MOTORBIKE | NOT_VEHICLE | UNCLEAR | NO_PHOTO}) và loại xe mô tả nhắc tới
+     * ({@code CAR | MOTORBIKE | NOT_MENTIONED}) — cùng ý nghĩa với 2 trường Gemini trả về.
+     */
     public record MlDiagnosis(String label, String labelVi, double confidence, boolean uncertain,
-                              String decidedBy, List<String> flags) {
+                              String decidedBy, List<String> flags,
+                              String imageVehicleType, String symptomVehicleType) {
+
+        /** ml-service bản cũ (chưa có kiểm tra loại xe): coi như không có ảnh để so và mô tả không nêu loại xe. */
+        public MlDiagnosis(String label, String labelVi, double confidence, boolean uncertain,
+                           String decidedBy, List<String> flags) {
+            this(label, labelVi, confidence, uncertain, decidedBy, flags, VEHICLE_UNCLEAR, NOT_MENTIONED);
+        }
+
         public boolean hasFlag(String flag) {
             return flags.contains(flag);
         }
     }
+
+    public static final String VEHICLE_UNCLEAR = "UNCLEAR";
+    public static final String NOT_MENTIONED = "NOT_MENTIONED";
 
     public record MlImage(String fileName, byte[] data) {
     }
@@ -42,6 +57,7 @@ public class MlServiceClient {
     public static final String FLAG_LOW_CONFIDENCE = "LOW_CONFIDENCE";
     public static final String FLAG_CONFLICT = "CONFLICT";
     public static final String FLAG_INVALID_IMAGE = "INVALID_IMAGE";
+    public static final String FLAG_IRRELEVANT_TEXT = "IRRELEVANT_TEXT";
 
     private final MlServiceProperties props;
     private final ObjectMapper objectMapper;
@@ -67,6 +83,11 @@ public class MlServiceClient {
 
     public boolean isEnabled() {
         return props.isEnabled();
+    }
+
+    /** ML không chắc chắn / chữ và ảnh mâu thuẫn thì hỏi thêm Gemini ({@code ML_ESCALATE_TO_GEMINI}). */
+    public boolean isEscalateToGemini() {
+        return props.isEscalateToGemini();
     }
 
     public Optional<MlDiagnosis> diagnose(String text, List<MlImage> images) {
@@ -129,7 +150,9 @@ public class MlServiceClient {
                 root.path("confidence").asDouble(0),
                 root.path("uncertain").asBoolean(true),
                 root.path("decidedBy").asText("NONE"),
-                List.copyOf(flags));
+                List.copyOf(flags),
+                root.path("imageVehicleType").asText(VEHICLE_UNCLEAR),
+                root.path("symptomVehicleType").asText(NOT_MENTIONED));
     }
 
     private static MediaType guessImageType(String fileName) {

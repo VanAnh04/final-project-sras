@@ -97,12 +97,11 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             "từ", "hộ", "cứu", "gara", "ơi", "ạ", "xem"
     );
 
-    public String findRelevantKnowledgeContext(String vehicleType, String vehicleModel, String symptom) {
+    public String findRelevantKnowledgeContext(String vehicleType, boolean electric, String symptom) {
         if (faultKnowledgeBase.isEmpty() || !StringUtils.hasText(symptom)) {
             return "";
         }
         String sLower = symptom.toLowerCase();
-        boolean electric = isElectricVehicle(vehicleModel, symptom);
         String[] keywords = sLower.split("\\s+");
 
         List<Map.Entry<Integer, JsonNode>> scored = new ArrayList<>();
@@ -244,7 +243,11 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         GASOLINE    // Xe máy xăng
     }
 
-    private EngineEnergyType detectEnergyType(String vehicleType, String vehicleModel, String requestedFuelType) {
+    /**
+     * Loại động cơ — MỘT kết luận dùng chung cho prompt Gemini, kho tri thức, mẫu lời khuyên và ràng buộc sau dự đoán
+     * (trước đây nhánh ML tự đoán xe điện riêng nên có lúc hai bên vênh nhau).
+     */
+    private EngineEnergyType detectEnergyType(String vehicleType, String vehicleModel, String requestedFuelType, String symptom) {
         if (StringUtils.hasText(requestedFuelType)) {
             String f = requestedFuelType.trim().toUpperCase();
             if (f.contains("ELEC") || f.contains("PIN") || f.contains("ĐIỆN")) return EngineEnergyType.ELECTRIC;
@@ -254,8 +257,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
 
         String lower = ((vehicleModel != null ? vehicleModel : "") + " " + (vehicleType != null ? vehicleType : "")).toLowerCase();
 
-        // 1. Nhận diện xe điện (EV / Xe máy điện)
-        if (lower.contains("điện") || lower.contains("electric") || lower.contains(" ev") || lower.contains("-ev") || lower.contains("ev ")
+        // 1. Nhận diện xe điện (EV / Xe máy điện) — theo dòng xe, hoặc mô tả nói rõ "xe điện"
+        if (isElectricVehicle(vehicleModel, symptom) || lower.contains("điện") || lower.contains("electric") || lower.contains(" ev") || lower.contains("-ev") || lower.contains("ev ")
                 || (lower.contains("vinfast") && (lower.contains("vf") || lower.contains("e34") || lower.contains("klara") || lower.contains("feliz") || lower.contains("theon") || lower.contains("vento") || lower.contains("evo") || lower.contains("impres") || lower.contains("ludo")))
                 || lower.contains("dat bike") || lower.contains("datbike") || lower.contains("weaver") || lower.contains("quantum")
                 || lower.contains("yadea") || lower.contains("pega") || lower.contains("dibao") || lower.contains("selex")
@@ -380,7 +383,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         }
 
         // 3. Nhận diện loại động cơ & năng lượng để đảm bảo TÍNH NHẤT QUÁN PHƯƠNG TIỆN (VEHICLE CONSISTENCY)
-        EngineEnergyType energyType = detectEnergyType(vehicleType, vehicleModel, request.getFuelType());
+        EngineEnergyType energyType = detectEnergyType(vehicleType, vehicleModel, request.getFuelType(), symptom);
         String vehicleSubtypeDesc = detectVehicleSubtypeDescription(vehicleType, vehicleModel, energyType);
 
         personalizationContext.append(String.format("• ĐẶC TÍNH KỸ THUẬT PHƯƠNG TIỆN: %s | Loại động cơ: %s\n",
@@ -396,56 +399,25 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         final String finalPersonalizationCtx = personalizationContext.toString();
         final EngineEnergyType finalEnergyType = energyType;
 
-        // Thứ tự nguồn chẩn đoán: mô hình tự train (ml-service) → Gemini (dự phòng) → bộ dò từ khóa
+        // Thứ tự nguồn chẩn đoán: mô hình tự train (ml-service) → Gemini (trọng tài / dự phòng) → bộ dò từ khóa
+        java.util.function.Supplier<Optional<AiDiagnosisResponse>> gemini = () -> tryGemini(
+                finalVehicleType, finalVehicleModel, symptom, request.getPhotoUrls(), finalPersonalizationCtx, finalEnergyType);
         AiDiagnosisResponse finalResponse = null;
         if (mlServiceClient.isEnabled()) {
-            finalResponse = mlServiceClient.diagnose(symptom, loadPhotosForMl(request.getPhotoUrls()))
-                    .map(ml -> buildMlDiagnosis(ml, finalVehicleType, finalVehicleModel, symptom))
-                    .orElse(null);
-            if (finalResponse == null) {
+            List<MlServiceClient.MlImage> photos = loadPhotosForMl(request.getPhotoUrls());
+            Optional<MlServiceClient.MlDiagnosis> ml = mlServiceClient.diagnose(symptom, photos);
+            if (ml.isPresent()) {
+                finalResponse = decideWithMl(ml.get(), finalVehicleType, finalVehicleModel, symptom, finalEnergyType,
+                        !photos.isEmpty(), gemini);
+            } else {
                 log.warn("[ml-service] Mô hình tự train không phản hồi, chuyển sang Gemini dự phòng.");
             }
         }
-        if (finalResponse != null) {
-            // Đã có kết quả từ mô hình tự train
-        } else if (geminiApiKeyProvider.hasKeys()) {
-            // Danh sách các model thử nghiệm theo thứ tự ưu tiên
-            Set<String> modelsToTry = new LinkedHashSet<>();
-            if (StringUtils.hasText(geminiModel)) {
-                modelsToTry.add(geminiModel);
-            }
-            modelsToTry.addAll(CANDIDATE_MODELS);
-
-            Exception lastEx = null;
-            AiDiagnosisResponse geminiResult = null;
-            try {
-                geminiResult = geminiApiKeyProvider.executeWithFailover(activeKey -> {
-                    Exception modelEx = null;
-                    for (String model : modelsToTry) {
-                        try {
-                            return callGeminiApi(activeKey, model, finalVehicleType, finalVehicleModel, symptom, request.getPhotoUrls(), finalPersonalizationCtx, finalEnergyType);
-                        } catch (Exception e) {
-                            modelEx = e;
-                            log.warn("[Gemini AI] Model {} với key {} failed ({}). Thử model tiếp theo...",
-                                    model, GeminiApiKeyProvider.maskKey(activeKey), e.getMessage());
-                        }
-                    }
-                    throw modelEx != null ? modelEx : new IllegalStateException("All candidate models failed for current key");
-                });
-            } catch (Exception e) {
-                lastEx = e;
-            }
-            if (geminiResult != null) {
-                finalResponse = geminiResult;
-                finalResponse.setDiagnosisSource(SOURCE_GEMINI);
-            } else {
-                log.error("[Gemini AI] All Gemini keys & models failed: {}", lastEx != null ? lastEx.getMessage() : "unknown error", lastEx);
-                finalResponse = fallbackRuleBasedDiagnosis(vehicleType, vehicleModel, symptom, finalEnergyType, "Hệ thống AI tạm bận, đang dùng bộ chẩn đoán dự phòng.");
-            }
-        } else {
-            log.warn("[Gemini AI] GEMINI_API_KEY is not configured. Falling back to rule-based diagnostic engine.");
-            finalResponse = fallbackRuleBasedDiagnosis(vehicleType, vehicleModel, symptom, finalEnergyType, "Chưa kích hoạt GEMINI_API_KEY trên server.");
+        if (finalResponse == null) {
+            finalResponse = gemini.get().orElseGet(() -> fallbackRuleBasedDiagnosis(finalVehicleType, finalVehicleModel,
+                    symptom, finalEnergyType, "Hệ thống AI tạm bận, đang dùng bộ chẩn đoán dự phòng."));
         }
+        applyVehicleConstraints(finalResponse, finalVehicleModel, symptom, finalEnergyType);
 
         // Bổ sung thông tin cá nhân hoá vào kết quả phản hồi
         if (StringUtils.hasText(personalizationNote)) {
@@ -455,6 +427,159 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         }
 
         return finalResponse;
+    }
+
+    /** Gọi Gemini (lần lượt các key và các model). Không có key hoặc tất cả đều lỗi ⇒ {@link Optional#empty()}. */
+    private Optional<AiDiagnosisResponse> tryGemini(String vehicleType, String vehicleModel, String symptom,
+                                                    List<String> photoUrls, String personalizationCtx,
+                                                    EngineEnergyType energyType) {
+        if (!geminiApiKeyProvider.hasKeys()) {
+            log.warn("[Gemini AI] GEMINI_API_KEY is not configured. Falling back to rule-based diagnostic engine.");
+            return Optional.empty();
+        }
+        // Danh sách các model thử nghiệm theo thứ tự ưu tiên
+        Set<String> modelsToTry = new LinkedHashSet<>();
+        if (StringUtils.hasText(geminiModel)) {
+            modelsToTry.add(geminiModel);
+        }
+        modelsToTry.addAll(CANDIDATE_MODELS);
+        try {
+            AiDiagnosisResponse result = geminiApiKeyProvider.executeWithFailover(activeKey -> {
+                Exception modelEx = null;
+                for (String model : modelsToTry) {
+                    try {
+                        return callGeminiApi(activeKey, model, vehicleType, vehicleModel, symptom, photoUrls, personalizationCtx, energyType);
+                    } catch (Exception e) {
+                        modelEx = e;
+                        log.warn("[Gemini AI] Model {} với key {} failed ({}). Thử model tiếp theo...",
+                                model, GeminiApiKeyProvider.maskKey(activeKey), e.getMessage());
+                    }
+                }
+                throw modelEx != null ? modelEx : new IllegalStateException("All candidate models failed for current key");
+            });
+            if (result != null) {
+                result.setDiagnosisSource(SOURCE_GEMINI);
+                return Optional.of(result);
+            }
+            log.error("[Gemini AI] Gemini không trả kết quả chẩn đoán");
+        } catch (Exception e) {
+            log.error("[Gemini AI] All Gemini keys & models failed: {}", e.getMessage(), e);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Quyết định khi ml-service có trả lời:
+     * <ol>
+     *   <li>Kiểm tra đầu vào bằng luật (không tốn quota Gemini): mô tả lạc đề, ảnh không phải xe / sai loại xe,
+     *       mô tả nói loại xe khác — trả đúng các trường như Gemini để mobile hiển thị chung một kiểu.</li>
+     *   <li>ML chắc chắn ⇒ dùng kết quả ML.</li>
+     *   <li>ML không chắc hoặc chữ và ảnh mâu thuẫn ⇒ hỏi Gemini làm trọng tài (cờ ESCALATED); Gemini lỗi ⇒ vẫn trả
+     *       kết quả ML (đã ghi rõ "Chưa chắc chắn").</li>
+     * </ol>
+     */
+    AiDiagnosisResponse decideWithMl(MlServiceClient.MlDiagnosis ml, String vehicleType, String vehicleModel,
+                                     String symptom, EngineEnergyType energyType, boolean photosSent,
+                                     java.util.function.Supplier<Optional<AiDiagnosisResponse>> gemini) {
+        // 1a. Mô tả lạc đề và ảnh không có bằng chứng sự cố (ml-service chỉ gắn cờ khi kết luận dựa vào chữ)
+        if (ml.hasFlag(MlServiceClient.FLAG_IRRELEVANT_TEXT)) {
+            log.info("[ml-service] Mô tả không liên quan đến sự cố xe: {}", symptom);
+            AiDiagnosisResponse irrelevant = irrelevantDescriptionResponse();
+            irrelevant.setImageVehicleType(photosSent ? ml.imageVehicleType() : "NO_PHOTO");
+            irrelevant.setSymptomVehicleType(ml.symptomVehicleType());
+            irrelevant.setInvalidImage(false);
+            irrelevant.setInvalidDescription(false);
+            return withMlSource(irrelevant, ml);
+        }
+
+        // 1b. Ảnh / mô tả không khớp loại xe khách chọn (dùng chung luật với Gemini)
+        AiDiagnosisResponse mlResult = buildMlDiagnosis(ml, vehicleType, vehicleModel, symptom, energyType);
+        String imageType = ml.imageVehicleType();
+        boolean imageEvidence = ml.decidedBy() != null && ml.decidedBy().contains("IMAGE");
+        if (photosSent && !imageEvidence && ml.hasFlag(MlServiceClient.FLAG_INVALID_IMAGE)
+                && !"CAR".equals(imageType) && !"MOTORBIKE".equals(imageType)) {
+            // Mô hình sự cố chắc ảnh không phải xe, mô hình loại xe không thấy xe nào ⇒ coi là ảnh không phải xe
+            imageType = "NOT_VEHICLE";
+        }
+        mlResult.setImageVehicleType(imageType);
+        mlResult.setSymptomVehicleType(ml.symptomVehicleType());
+        AiDiagnosisResponse checked = enforceInputMatchesVehicle(mlResult, vehicleType, photosSent, StringUtils.hasText(symptom));
+        if (Boolean.TRUE.equals(checked.getInvalidImage()) || Boolean.TRUE.equals(checked.getInvalidDescription())) {
+            return withMlSource(checked, ml);
+        }
+
+        // 2. ML chắc chắn
+        if (!ml.uncertain() && !ml.hasFlag(MlServiceClient.FLAG_CONFLICT)) {
+            return checked;
+        }
+
+        // 3. ML không chắc / mâu thuẫn ⇒ hỏi Gemini
+        if (mlServiceClient.isEscalateToGemini()) {
+            Optional<AiDiagnosisResponse> reviewed = gemini.get();
+            if (reviewed.isPresent()) {
+                AiDiagnosisResponse g = reviewed.get();
+                List<String> flags = new ArrayList<>(ml.flags());
+                flags.add(FLAG_ESCALATED);
+                g.setAiFlags(flags);
+                log.info("[ml-service] ML chưa chắc ({}%, cờ {}) → Gemini kết luận {}",
+                        Math.round(ml.confidence() * 100), ml.flags(), g.getSuggestedIssueType());
+                return g;
+            }
+        }
+        return checked;
+    }
+
+    /** Cờ đánh dấu kết quả do Gemini kết luận thay cho mô hình tự train đang không chắc chắn. */
+    static final String FLAG_ESCALATED = "ESCALATED";
+
+    private static AiDiagnosisResponse withMlSource(AiDiagnosisResponse response, MlServiceClient.MlDiagnosis ml) {
+        response.setDiagnosisSource(SOURCE_ML);
+        response.setAiFlags(ml.flags());
+        return response;
+    }
+
+    /** Giống TRƯỜNG HỢP 1 trong prompt Gemini: mô tả không nói gì về xe và không có ảnh làm bằng chứng. */
+    private static AiDiagnosisResponse irrelevantDescriptionResponse() {
+        return AiDiagnosisResponse.builder()
+                .diagnosedIssue("Mô tả không liên quan đến sự cố xe")
+                .confidence("THAP")
+                .confidenceScore(10)
+                .severity("NHE")
+                .emergencyAdvice("Mô tả của bạn không chứa thông tin về sự cố xe. Vui lòng nhập đúng hiện tượng xe gặp phải "
+                        + "(ví dụ: xe không đề được, chết máy, thủng lốp...) hoặc chụp ảnh xe để AI chẩn đoán.")
+                .suggestedIssueType("OTHER")
+                .suggestedService("Tư vấn kiểm tra sự cố")
+                .autoFilledNote("Chưa rõ triệu chứng xe (nội dung mô tả không liên quan)")
+                .troubleshootingSteps(List.of(
+                        "Vui lòng nhập rõ hiện tượng hư hỏng của xe (tiếng kêu, đề không nổ, khói bốc ra...)",
+                        "Hoặc chụp ảnh bộ phận xe nghi bị hỏng để AI phân tích"))
+                .build();
+    }
+
+    /**
+     * Ràng buộc phương tiện áp cho MỌI nguồn (ML, Gemini, bộ dò từ khóa): xe điện không thể "hết xăng" — đổi thành
+     * hết pin và dùng lời khuyên của xe điện. Bỏ qua kết quả đã bị đánh dấu không hợp lệ.
+     */
+    void applyVehicleConstraints(AiDiagnosisResponse response, String vehicleModel, String symptom, EngineEnergyType energyType) {
+        if (response == null || Boolean.TRUE.equals(response.getInvalidImage())
+                || Boolean.TRUE.equals(response.getInvalidDescription())) {
+            return;
+        }
+        if (energyType == EngineEnergyType.ELECTRIC && "OUT_OF_FUEL".equals(response.getSuggestedIssueType())) {
+            IssueTemplate t = electricIssueTemplate("DEAD_BATTERY");
+            List<String> steps = new ArrayList<>();
+            steps.add("Xe điện không dùng xăng — hệ thống hiểu là xe hết pin.");
+            steps.addAll(t.steps());
+            response.setSuggestedIssueType("DEAD_BATTERY");
+            response.setDiagnosedIssue(t.diagnosedIssue());
+            response.setSeverity(t.severity());
+            response.setEmergencyAdvice(t.advice());
+            response.setSuggestedService(t.service());
+            response.setTroubleshootingSteps(steps);
+            response.setAutoFilledNote(String.format("%s: %s (AI gợi ý: %s)", vehicleModel,
+                    StringUtils.hasText(symptom) ? symptom : t.diagnosedIssue(), t.diagnosedIssue()));
+            log.info("[AI] Xe điện được đoán hết xăng → đổi thành hết pin ({})", vehicleModel);
+        }
     }
 
     private AiDiagnosisResponse callGeminiApi(String activeKey, String modelToUse, String vehicleType, String vehicleModel, String symptom, List<String> photoUrls, String personalizationContext, EngineEnergyType energyType) throws Exception {
@@ -580,7 +705,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         promptText.append(String.format("Triệu chứng mô tả bởi tài xế: %s\n", symptom.isEmpty() ? "(Tài xế không ghi mô tả bằng chữ, hãy quan sát kỹ ảnh đính kèm)" : symptom));
         
         // Grounding tri thức thực tế tại Việt Nam vào prompt
-        String knowledgeContext = findRelevantKnowledgeContext(vehicleType, vehicleModel, symptom);
+        String knowledgeContext = findRelevantKnowledgeContext(vehicleType, energyType == EngineEnergyType.ELECTRIC, symptom);
         if (StringUtils.hasText(knowledgeContext)) {
             promptText.append("\n").append(knowledgeContext).append("\n");
         }
@@ -709,7 +834,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             return result;
         }
 
-        log.info("[Gemini AI] Đầu vào không khớp loại xe: khách chọn {}, ảnh={}, mô tả={}", vehicleType, image, described);
+        log.info("[AI] Đầu vào không khớp loại xe: khách chọn {}, ảnh={}, mô tả={}", vehicleType, image, described);
         return AiDiagnosisResponse.builder()
                 .diagnosedIssue(issue)
                 .confidence("THAP")
@@ -847,6 +972,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                     "Nếu có người bị thương hãy gọi 115 ngay. Tắt khóa điện ngay lập tức, không chạm vào dây cáp điện cao áp màu cam.",
                     "Cứu hộ xe sàn chở về xưởng dịch vụ chính hãng", 95, List.of(
                     "Tắt khóa điện và ngắt công tắc nguồn khẩn cấp nếu có thể tiếp cận an toàn."));
+            case "OTHER" -> issueTemplate(issueType);
             default -> new IssueTemplate(
                     "Lỗi hệ thống điều khiển xe điện (Bộ điều tốc MCU/Cảm biến tay ga Hall/Mô-tơ)", "NGUY_HIEM",
                     "Tấp xe vào lề an toàn. TUYỆT ĐỐI KHÔNG can thiệp vào các đường dây điện cao áp màu cam.",
@@ -857,7 +983,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         };
     }
 
-    /** Mẫu chẩn đoán cho xe máy dầu (Diesel): khác xe xăng ở nhiên liệu và động cơ, còn lại dùng mẫu chung. */
+    /** Mẫu chẩn đoán cho xe máy dầu (Diesel): khác xe xăng ở nhiên liệu và động cơ, còn lại dùng mẫu ô tô. */
     private static IssueTemplate dieselIssueTemplate(String issueType) {
         return switch (issueType) {
             case "OUT_OF_FUEL" -> new IssueTemplate(
@@ -872,19 +998,72 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                     "Kiểm tra hệ thống nhiên liệu Diesel & Động cơ", 88, List.of(
                     "Kiểm tra đèn báo sấy hình lò xo trên táp-lô.",
                     "Kiểm tra xem lọc dầu có bị lắng nước hoặc bẩn không."));
+            default -> carIssueTemplate(issueType);
+        };
+    }
+
+    /** Mẫu chẩn đoán cho ô tô xăng: không có chân chống / săm như xe máy, có lốp dự phòng, đèn báo táp-lô. */
+    private static IssueTemplate carIssueTemplate(String issueType) {
+        return switch (issueType) {
+            case "DEAD_BATTERY" -> new IssueTemplate(
+                    "Hết ắc quy ô tô / Củ đề yếu", "CANH_BAO",
+                    "Không đề liên tục quá 5 giây mỗi lần, chờ khoảng 30 giây giữa các lần để tránh cháy củ đề.",
+                    "Kích bình / Thay ắc quy ô tô lưu động", 90, List.of(
+                    "Bật đèn pha hoặc bấm còi để kiểm tra điện bình còn mạnh không.",
+                    "Kiểm tra cọc bình ắc quy có bị lỏng hoặc bám muối trắng không.",
+                    "Với xe số tự động, đưa cần số về P hoặc N trước khi đề."));
+            case "FLAT_TIRE" -> new IssueTemplate(
+                    "Thủng lốp ô tô / Cán đinh hoặc xì hơi bánh xe", "CANH_BAO",
+                    "Bật đèn khẩn cấp, dừng xe ở chỗ bằng phẳng an toàn và đặt biển cảnh báo phía sau xe.",
+                    "Vá lốp / Thay lốp dự phòng lưu động", 92, List.of(
+                    "Kiểm tra lốp dự phòng, kích và cờ lê trong cốp xe.",
+                    "Không chạy tiếp khi lốp đã xẹp để tránh hỏng mâm và hông lốp."));
+            case "OUT_OF_FUEL" -> new IssueTemplate(
+                    "Hết nhiên liệu ô tô", "NHE",
+                    "Bật đèn khẩn cấp và tấp vào lề an toàn; không đề nhiều lần khi đã cạn xăng để tránh hỏng bơm.",
+                    "Tiếp nhiên liệu khẩn cấp", 88, List.of(
+                    "Kiểm tra kim báo nhiên liệu hoặc đèn báo xăng trên táp-lô.",
+                    "Báo cho thợ xe dùng xăng hay dầu để mang đúng loại nhiên liệu."));
+            case "ENGINE_FAILURE" -> new IssueTemplate(
+                    "Hỏng động cơ ô tô / Chết máy đột ngột", "NGUY_HIEM",
+                    "Bật đèn khẩn cấp, tấp vào lề. Đèn nhiệt độ nước báo đỏ hoặc có khói thì tắt máy ngay, không mở nắp két nước khi còn nóng.",
+                    "Cứu hộ sửa chữa động cơ / Kéo xe ô tô về gara", 88, List.of(
+                    "Quan sát đèn báo trên táp-lô (check engine, nhiệt độ nước, áp suất dầu).",
+                    "Khi động cơ đã nguội, kiểm tra mức nước làm mát và dầu máy.",
+                    "Ghi lại tiếng kêu lạ hoặc mùi khét để báo cho thợ."));
+            case "ACCIDENT" -> new IssueTemplate(
+                    "Hư hỏng do va chạm / Tai nạn giao thông", "NGUY_HIEM",
+                    "Nếu có người bị thương hãy gọi 115 ngay. Bật đèn khẩn cấp, đặt biển cảnh báo và chụp ảnh hiện trường trước khi di chuyển xe.",
+                    "Cứu hộ kéo xe ô tô về gara đối tác", 95, List.of(
+                    "Tắt máy để tránh chập cháy hoặc rò rỉ nhiên liệu.",
+                    "Kiểm tra dầu, nước rò rỉ dưới gầm xe trước khi khởi động lại."));
             default -> issueTemplate(issueType);
         };
     }
 
     /**
-     * Ca bệnh khớp mô tả nhất trong kho tri thức (điểm ≥ 4). {@code requiredIssueType} khác null ⇒ chỉ xét ca bệnh
-     * cùng loại sự cố (dùng khi mô hình tự train đã chốt nhãn, kho tri thức chỉ để lấy lời khuyên chi tiết).
+     * Mẫu lời khuyên đúng loại xe: xe điện → máy dầu → ô tô xăng → xe máy ({@link #issueTemplate} viết cho xe máy).
+     * Dùng chung cho mô hình tự train và bộ dò từ khóa.
      */
-    private JsonNode findKnowledgeMatch(String vehicleType, String vehicleModel, String lower, String requiredIssueType) {
+    private static IssueTemplate templateFor(String issueType, String vehicleType, EngineEnergyType energyType) {
+        if (energyType == EngineEnergyType.ELECTRIC) {
+            return electricIssueTemplate(issueType);
+        }
+        if (energyType == EngineEnergyType.DIESEL) {
+            return dieselIssueTemplate(issueType);
+        }
+        return "CAR".equalsIgnoreCase(vehicleType) ? carIssueTemplate(issueType) : issueTemplate(issueType);
+    }
+
+    /**
+     * Ca bệnh khớp mô tả nhất trong kho tri thức (điểm ≥ 4). {@code requiredIssueType} khác null ⇒ chỉ xét ca bệnh
+     * cùng loại sự cố (dùng khi mô hình tự train đã chốt nhãn, kho tri thức chỉ để lấy lời khuyên chi tiết) và chỉ cần
+     * điểm ≥ 2: nhãn đã đúng, ưu tiên ca bệnh đúng loại xe hơn mẫu chung.
+     */
+    private JsonNode findKnowledgeMatch(String vehicleType, boolean electric, String lower, String requiredIssueType) {
         if (faultKnowledgeBase.isEmpty() || !StringUtils.hasText(lower)) {
             return null;
         }
-        boolean electric = isElectricVehicle(vehicleModel, lower);
         String[] keywords = lower.split("\\s+");
         JsonNode bestMatch = null;
         int maxScore = 0;
@@ -915,7 +1094,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 bestMatch = node;
             }
         }
-        return maxScore >= 4 ? bestMatch : null;
+        return maxScore >= (requiredIssueType != null ? 2 : 4) ? bestMatch : null;
     }
 
     /** Dấu hiệu xe điện trong dòng xe / mô tả: cụm "xe điện" hoặc hãng chỉ làm xe điện. */
@@ -987,11 +1166,12 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
      * Kết quả từ mô hình tự train: nhãn + độ tự tin lấy từ ml-service; tên bệnh, lời khuyên, các bước kiểm tra lấy
      * từ kho tri thức (ca bệnh cùng nhãn khớp mô tả nhất) hoặc mẫu theo nhãn.
      */
-    AiDiagnosisResponse buildMlDiagnosis(MlServiceClient.MlDiagnosis ml, String vehicleType, String vehicleModel, String symptom) {
+    AiDiagnosisResponse buildMlDiagnosis(MlServiceClient.MlDiagnosis ml, String vehicleType, String vehicleModel,
+                                         String symptom, EngineEnergyType energyType) {
         String issueType = ISSUE_TYPES.contains(ml.label()) ? ml.label() : "OTHER";
-        IssueTemplate template = issueTemplate(issueType);
+        IssueTemplate template = templateFor(issueType, vehicleType, energyType);
         JsonNode match = "OTHER".equals(issueType) ? null
-                : findKnowledgeMatch(vehicleType, vehicleModel, symptom.toLowerCase(), issueType);
+                : findKnowledgeMatch(vehicleType, energyType == EngineEnergyType.ELECTRIC, symptom.toLowerCase(), issueType);
 
         String diagnosedIssue = match != null ? match.path("diagnosed_issue").asText() : template.diagnosedIssue();
         if (ml.uncertain() && !ml.hasFlag(MlServiceClient.FLAG_CONFLICT)) {
@@ -1042,7 +1222,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         String lower = symptom.toLowerCase();
 
         // 1. Ưu tiên tra cứu trực tiếp trong Cơ sở tri thức chuẩn đã cào từ sổ tay thợ xe máy / gara
-        JsonNode bestMatch = findKnowledgeMatch(vehicleType, vehicleModel, lower, null);
+        JsonNode bestMatch = findKnowledgeMatch(vehicleType, energyType == EngineEnergyType.ELECTRIC, lower, null);
         if (bestMatch != null) {
             String matchIssue = bestMatch.path("diagnosed_issue").asText();
             String autoNote = String.format("%s: %s (Chẩn đoán: %s)", vehicleModel, symptom, matchIssue);
@@ -1062,15 +1242,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         }
 
         // 2. Dự phòng theo quy tắc từ khóa cơ bản kết hợp Tính nhất quán phương tiện
-        String issueType;
-        IssueTemplate t;
-        if (energyType == EngineEnergyType.ELECTRIC) {
-            issueType = classifyElectricByKeywords(lower);
-            t = electricIssueTemplate(issueType);
-        } else {
-            issueType = classifyByKeywords(lower);
-            t = energyType == EngineEnergyType.DIESEL ? dieselIssueTemplate(issueType) : issueTemplate(issueType);
-        }
+        String issueType = energyType == EngineEnergyType.ELECTRIC ? classifyElectricByKeywords(lower) : classifyByKeywords(lower);
+        IssueTemplate t = templateFor(issueType, vehicleType, energyType);
         String autoNote = String.format("%s: %s (AI gợi ý: %s)", vehicleModel, symptom.isEmpty() ? t.diagnosedIssue() : symptom, t.diagnosedIssue());
 
         return AiDiagnosisResponse.builder()
@@ -1446,7 +1619,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         }
         String dbGrounding = chatGroundingBuilder.build(request.getLat(), request.getLng(), request.getVehicleType(),
                 String.join("\n", recentUserMsgs));
-        String knowledgeGrounding = findRelevantKnowledgeContext(request.getVehicleType(), null, lastUserMsg);
+        String knowledgeGrounding = findRelevantKnowledgeContext(request.getVehicleType(), isElectricVehicle(null, lastUserMsg), lastUserMsg);
         String fullGrounding = dbGrounding + (StringUtils.hasText(knowledgeGrounding) ? "\n" + knowledgeGrounding : "");
 
         String photoInstruction = photoCount > 0

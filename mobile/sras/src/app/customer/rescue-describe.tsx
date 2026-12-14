@@ -130,6 +130,12 @@ export default function RescueDescribeScreen() {
   const [aiSymptom, setAiSymptom] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AiDiagnosisResponse | null>(null);
+  // Backend (Gemini hoặc mô hình tự train) từ chối chẩn đoán: ảnh / mô tả không hợp lệ hoặc mô tả không liên quan
+  const aiRejected = Boolean(
+    aiResult?.invalidImage ||
+    aiResult?.invalidDescription ||
+    aiResult?.diagnosedIssue?.toLowerCase().includes('không liên quan'),
+  );
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [isTranscribingVoice, setIsTranscribingVoice] = useState(false);
   const [aiAppliedModal, setAiAppliedModal] = useState<{ visible: boolean; label: string }>({ visible: false, label: '' });
@@ -1135,22 +1141,22 @@ export default function RescueDescribeScreen() {
                 </View>
 
                 {/* Cảnh báo: Nếu hình ảnh / mô tả không liên quan -> CHỈ HIỆN 1 Ô DUY NHẤT với nội dung đầy đủ */}
-                {((aiResult.confidenceScore != null && aiResult.confidenceScore < 40) ||
-                  aiResult.aiFlags?.includes('INVALID_IMAGE') ||
-                  (aiResult.diagnosedIssue && aiResult.diagnosedIssue.toLowerCase().includes('không liên quan'))) ? (
+                {(aiRejected ||
+                  (aiResult.confidenceScore != null && aiResult.confidenceScore < 40)) ? (
                   <View style={styles.aiIrrelevantBox}>
                     <AlertTriangle size={18} color="#c2410c" strokeWidth={2.4} style={{ marginTop: 2 }} />
                     <View style={{ flex: 1 }}>
                       <Text style={styles.aiIrrelevantTitle}>
-                        {aiResult.invalidImage || aiResult.aiFlags?.includes('INVALID_IMAGE')
+                        {aiResult.invalidImage
                           ? 'Ảnh không hợp lệ'
                           : aiResult.invalidDescription
                           ? 'Mô tả không hợp lệ'
                           : 'Ảnh hoặc mô tả chưa rõ sự cố xe'}
                       </Text>
                       <Text style={styles.aiIrrelevantSub}>
-                        {/* Mô hình tự train trả lời khuyên theo nhãn sự cố, không phải lời nhắc chụp lại → dùng câu mặc định */}
-                        {(aiResult.diagnosisSource !== 'ML' && aiResult.emergencyAdvice) ||
+                        {/* Ca bị từ chối có sẵn lời nhắc chụp lại / sửa mô tả. ML chỉ "chưa chắc" thì lời khuyên là của
+                            nhãn sự cố, không hợp ô này → dùng câu mặc định */}
+                        {((aiRejected || aiResult.diagnosisSource !== 'ML') && aiResult.emergencyAdvice) ||
                           'AI nhận thấy ảnh bạn gửi chưa thể hiện rõ sự cố xe. Vui lòng chụp lại cận cảnh bộ phận xe bị hỏng hoặc mô tả triệu chứng bằng chữ/giọng nói.'}
                         {' Bạn cũng có thể tự chọn nhanh danh mục sự cố ở bên dưới.'}
                       </Text>

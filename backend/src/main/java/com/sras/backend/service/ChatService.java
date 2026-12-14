@@ -14,7 +14,7 @@ public interface ChatService {
     ChatMessageResponse sendMessage(User sender, Long rescueRequestId, SendMessageRequest req);
 
     /** Lịch sử tin nhắn giữa {@code user} và đối phương (role {@code peer}) trong một đơn. */
-    List<ChatMessageResponse> getThread(User user, Long rescueRequestId, String peer);
+    List<ChatMessageResponse> getThread(User user, Long rescueRequestId, String peer, Long peerUserId);
 
     /** Hộp thư của {@code user}: mỗi (đơn, đối phương) một dòng, kèm tin mới nhất, mới → cũ. */
     List<ConversationResponse> listConversations(User user);

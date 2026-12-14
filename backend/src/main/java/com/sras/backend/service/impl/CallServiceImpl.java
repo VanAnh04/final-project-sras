@@ -122,6 +122,9 @@ public class CallServiceImpl implements CallService {
         if (callee.getId().equals(caller.getId())) {
             throw new BadRequestException("Không thể tự gọi cho chính mình");
         }
+        if (in.getPeerUserId() != null && !in.getPeerUserId().equals(callee.getId())) {
+            throw new BadRequestException("Chỉ gọi được cho người đang xử lý đơn này");
+        }
         if (!callRepository.findActiveByUser(caller.getId(), ACTIVE).isEmpty()) {
             throw new BadRequestException("Bạn đang có một cuộc gọi khác");
         }

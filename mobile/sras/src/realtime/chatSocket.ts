@@ -7,8 +7,9 @@ import type { CallStatus } from '../models/enums';
  * Kết nối WebSocket dùng chung cho chat realtime và báo hiệu cuộc gọi. Token đưa qua query param vì
  * React Native không set được header Authorization trên WebSocket. Tự reconnect (backoff) khi rớt.
  *
- * Định tuyến: mỗi màn chat subscribe theo (rescueId, peerRole). Với mỗi tin đến, peerRole được
- * suy ra theo góc nhìn "tôi" = phía KHÔNG phải mình trong tin nhắn. Sự kiện `CALL_*` đi một đường
+ * Định tuyến: màn chat biết id đối phương thì subscribe theo người (USER:id); không biết thì theo
+ * (rescueId, peerRole). Với mỗi tin đến, đối phương được suy ra theo góc nhìn "tôi" = phía KHÔNG phải
+ * mình trong tin nhắn. Sự kiện `CALL_*` đi một đường
  * riêng tới các handler đăng ký bằng `onCallEvent`.
  */
 
@@ -217,10 +218,12 @@ export const chatSocket = {
     handler: MessageHandler,
     peerUserId?: number
   ): () => void {
-    const keys = [keyOf(rescueId, peer), `ROLE:${peer}`];
-    if (peerUserId && Number.isFinite(peerUserId)) {
-      keys.push(`USER:${peerUserId}`);
-    }
+    // Biết đối phương là ai thì chỉ nhận tin của đúng người đó: khớp theo vai sẽ kéo cả tin của người khác
+    // cùng vai (vd. nhân viên khác của gara) vào cuộc trò chuyện đang mở.
+    const keys =
+      peerUserId && Number.isFinite(peerUserId)
+        ? [`USER:${peerUserId}`]
+        : [keyOf(rescueId, peer), `ROLE:${peer}`];
 
     for (const key of keys) {
       let set = messageSubs.get(key);

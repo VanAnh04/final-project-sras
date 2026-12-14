@@ -20,6 +20,8 @@ export interface ChatMessageDto {
 
 export interface SendMessagePayload {
   peer: ChatPeer;
+  /** Id người nhận — có thì backend gửi đúng người này thay vì suy theo vai trong đơn. */
+  peerUserId?: number;
   content?: string;
   imageUrl?: string;
 }
@@ -60,9 +62,9 @@ export const chatApi = {
     return res.data;
   },
 
-  getThread: async (rescueId: number, peer: ChatPeer): Promise<ChatMessageDto[]> => {
+  getThread: async (rescueId: number, peer: ChatPeer, peerUserId?: number): Promise<ChatMessageDto[]> => {
     const res: any = await axiosClient.get(`/rescue-requests/${rescueId}/messages`, {
-      params: { peer },
+      params: peerUserId ? { peer, peerUserId } : { peer },
     });
     return res.data ?? [];
   },

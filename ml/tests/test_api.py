@@ -92,7 +92,42 @@ def test_diagnosis_text_and_image_agree(client):
 
 def test_diagnosis_text_only(client):
     r = client.post("/predict/diagnosis", **auth(data={"text": "kim xăng chỉ E rồi tắt máy"}))
-    assert r.json()["label"] == "OUT_OF_FUEL" and r.json()["images"] == []
+    body = r.json()
+    assert body["label"] == "OUT_OF_FUEL" and body["images"] == []
+    assert body["imageVehicleType"] == "NO_PHOTO" and body["symptomVehicleType"] == "NOT_MENTIONED"
+
+
+def test_diagnosis_reports_vehicle_in_description(client):
+    body = client.post("/predict/diagnosis", **auth(data={"text": "xe máy của tôi bị thủng lốp"})).json()
+    assert body["symptomVehicleType"] == "MOTORBIKE"
+
+
+def test_diagnosis_flags_off_topic_text(client):
+    body = client.post("/predict/diagnosis", **auth(data={"text": "Hôm nay tôi buồn quá"})).json()
+    assert "IRRELEVANT_TEXT" in body["flags"] and body["uncertain"]
+
+
+def test_diagnosis_with_image_reports_image_vehicle_type(client):
+    r = client.post("/predict/diagnosis", **auth(
+        data={"text": "het xang"}, files=[("images", ("a.png", png_bytes(), "image/png"))]))
+    assert r.json()["imageVehicleType"] in {"CAR", "MOTORBIKE", "NOT_VEHICLE", "UNCLEAR"}
+
+
+def test_predict_vehicle_real_photos(client):
+    for label in ("MOTORBIKE", "CAR"):
+        files = sorted((ML_DIR / "data/vehicle_images" / label).glob("*.jpg"))
+        if not files:
+            pytest.skip("Chưa có ml/data/vehicle_images (download_datasets.py --task vehicle)")
+        r = client.post("/predict/vehicle", **auth(files={"file": ("xe.jpg", files[0].read_bytes(), "image/jpeg")}))
+        assert r.status_code == 200 and r.json()["label"] == label
+
+
+def test_service_runs_without_vehicle_model():
+    c = TestClient(create_app(Settings(api_key=KEY, vehicle_model="khong_co")))
+    r = c.post("/predict/diagnosis", **auth(
+        data={"text": "het xang"}, files=[("images", ("a.png", png_bytes(), "image/png"))]))
+    assert r.status_code == 200 and r.json()["imageVehicleType"] == "UNCLEAR" and r.json()["vehicles"] == []
+    assert c.post("/predict/vehicle", **auth(files={"file": ("a.png", png_bytes(), "image/png")})).status_code == 503
 
 
 def test_diagnosis_needs_text_or_image(client):

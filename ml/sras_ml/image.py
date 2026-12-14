@@ -17,6 +17,17 @@ IMAGE_LABEL_VI = {
     "INVALID": "Không phải ảnh xe",
 }
 
+# Mô hình ảnh thứ 2: ảnh chụp ô tô hay xe máy — để chặn ảnh sai loại xe khách đã chọn.
+# UNCLEAR = ảnh cận một bộ phận (lốp, bình...) không nhìn ra loại xe → không được dùng để chặn.
+VEHICLE_LABELS = ["CAR", "MOTORBIKE", "NOT_VEHICLE", "UNCLEAR"]
+
+VEHICLE_LABEL_VI = {
+    "CAR": "Ô tô",
+    "MOTORBIKE": "Xe máy",
+    "NOT_VEHICLE": "Không phải ảnh xe",
+    "UNCLEAR": "Không rõ loại xe",
+}
+
 RESIZE = 256
 IMG_SIZE = 224
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)  # thống kê màu của ImageNet

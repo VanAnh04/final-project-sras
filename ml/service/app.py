@@ -31,6 +31,7 @@ class Settings(BaseModel):
     models_dir: Path = ML_DIR / "models"
     text_model: str = "text_v1"
     image_model: str = "image_v1"
+    vehicle_model: str = "vehicle_v1"  # để trống = tắt kiểm tra loại xe trong ảnh
     api_key: str = ""
     max_image_mb: float = 8
     max_images: int = 5
@@ -42,6 +43,7 @@ class Settings(BaseModel):
             models_dir=Path(os.getenv("ML_MODELS_DIR", str(d.models_dir))),
             text_model=os.getenv("ML_TEXT_MODEL", d.text_model),
             image_model=os.getenv("ML_IMAGE_MODEL", d.image_model),
+            vehicle_model=os.getenv("ML_VEHICLE_MODEL", d.vehicle_model),
             api_key=os.getenv("ML_API_KEY", ""),
             max_image_mb=float(os.getenv("ML_MAX_IMAGE_MB", d.max_image_mb)),
             max_images=int(os.getenv("ML_MAX_IMAGES", d.max_images)),
@@ -74,9 +76,12 @@ class DiagnosisOut(Api):
     confidence: float
     uncertain: bool = Field(description="True khi nên để Gemini / người xác nhận lại")
     decided_by: str = Field(description="TEXT | IMAGE | TEXT+IMAGE | NONE")
-    flags: list[str] = Field(description="LOW_CONFIDENCE | CONFLICT | INVALID_IMAGE")
+    flags: list[str] = Field(description="LOW_CONFIDENCE | CONFLICT | INVALID_IMAGE | IRRELEVANT_TEXT")
     text: PredictionOut | None
     images: list[PredictionOut]
+    image_vehicle_type: str = Field(description="Loại xe trong ảnh: CAR | MOTORBIKE | NOT_VEHICLE | UNCLEAR | NO_PHOTO")
+    symptom_vehicle_type: str = Field(description="Loại xe mô tả nhắc tới: CAR | MOTORBIKE | NOT_MENTIONED")
+    vehicles: list[PredictionOut] = Field(description="Loại xe của từng ảnh (rỗng khi chưa có mô hình loại xe)")
 
 
 class TextIn(Api):
@@ -85,7 +90,8 @@ class TextIn(Api):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    predictor = Predictor(settings.models_dir, settings.text_model, settings.image_model)
+    predictor = Predictor(settings.models_dir, settings.text_model, settings.image_model,
+                          settings.vehicle_model or None)
     max_bytes = int(settings.max_image_mb * 1024 * 1024)
     if not settings.api_key:
         log.warning("ML_API_KEY trống — mọi request đều được nhận. Chỉ dùng khi chạy thử trên máy.")
@@ -112,12 +118,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health", tags=["Hệ thống"], summary="Dịch vụ còn sống không")
     def health() -> dict:
-        return {"status": "ok", "textModel": settings.text_model, "imageModel": settings.image_model}
+        return {"status": "ok", "textModel": settings.text_model, "imageModel": settings.image_model,
+                "vehicleModel": settings.vehicle_model if predictor.vehicle_session else None}
 
     @app.get("/model-info", tags=["Hệ thống"], summary="Thông tin 2 mô hình (ngày train, độ chính xác...)",
              dependencies=[Security(require_key)])
     def model_info() -> dict:
-        return {"text": predictor.text_meta, "image": predictor.image_meta}
+        return {"text": predictor.text_meta, "image": predictor.image_meta, "vehicle": predictor.vehicle_meta}
 
     @app.post("/predict/text", response_model=PredictionOut, tags=["Dự đoán"], summary="Đoán loại sự cố từ mô tả",
               dependencies=[Security(require_key)])
@@ -128,6 +135,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
               dependencies=[Security(require_key)])
     def predict_image(file: UploadFile = File(description="Ảnh jpg / png / webp")):
         return PredictionOut.model_validate(asdict(predictor.predict_image(read_image(file))))
+
+    @app.post("/predict/vehicle", response_model=PredictionOut, tags=["Dự đoán"],
+              summary="Ảnh chụp ô tô hay xe máy", dependencies=[Security(require_key)])
+    def predict_vehicle(file: UploadFile = File(description="Ảnh jpg / png / webp")):
+        prediction = predictor.predict_vehicle(read_image(file))
+        if prediction is None:
+            raise HTTPException(503, "Chưa có mô hình loại xe (models/vehicle_v1.onnx)")
+        return PredictionOut.model_validate(asdict(prediction))
 
     @app.post("/predict/diagnosis", response_model=DiagnosisOut, tags=["Dự đoán"],
               summary="Kết luận cuối từ mô tả + ảnh (API chính backend gọi)", dependencies=[Security(require_key)])

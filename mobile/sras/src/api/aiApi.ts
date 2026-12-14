@@ -34,8 +34,8 @@ export interface AiDiagnosisResponse {
   invalidDescription?: boolean;
   /** Nguồn kết luận: ML (mô hình tự train) | GEMINI | RULE_BASED (bộ dò từ khóa dự phòng) */
   diagnosisSource?: 'ML' | 'GEMINI' | 'RULE_BASED';
-  /** Cờ của mô hình tự train */
-  aiFlags?: ('LOW_CONFIDENCE' | 'CONFLICT' | 'INVALID_IMAGE')[];
+  /** Cờ của mô hình tự train; ESCALATED = mô hình chưa chắc nên Gemini kết luận thay */
+  aiFlags?: ('LOW_CONFIDENCE' | 'CONFLICT' | 'INVALID_IMAGE' | 'IRRELEVANT_TEXT' | 'ESCALATED')[];
 }
 
 export interface PastIncidentSummary {

@@ -80,6 +80,25 @@ class MlServiceClientTest {
         assertTrue(result.uncertain());
         assertTrue(result.hasFlag(MlServiceClient.FLAG_CONFLICT));
         assertTrue(result.hasFlag(MlServiceClient.FLAG_INVALID_IMAGE));
+        // ml-service bản cũ chưa trả loại xe ⇒ không chặn ảnh / mô tả nào
+        assertEquals(MlServiceClient.VEHICLE_UNCLEAR, result.imageVehicleType());
+        assertEquals(MlServiceClient.NOT_MENTIONED, result.symptomVehicleType());
+    }
+
+    @Test
+    void readsVehicleTypes() {
+        server.expect(requestTo("http://ml.local:8000/predict/diagnosis"))
+                .andRespond(withSuccess("""
+                        {"label":"FLAT_TIRE","labelVi":"Thủng lốp","confidence":0.93,"uncertain":false,
+                         "decidedBy":"TEXT","flags":["IRRELEVANT_TEXT"],
+                         "imageVehicleType":"MOTORBIKE","symptomVehicleType":"CAR"}
+                        """, MediaType.APPLICATION_JSON));
+
+        MlServiceClient.MlDiagnosis result = client.diagnose("o to thung lop", List.of()).orElseThrow();
+
+        assertEquals("MOTORBIKE", result.imageVehicleType());
+        assertEquals("CAR", result.symptomVehicleType());
+        assertTrue(result.hasFlag(MlServiceClient.FLAG_IRRELEVANT_TEXT));
     }
 
     @Test

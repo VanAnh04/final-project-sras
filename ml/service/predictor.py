@@ -7,9 +7,14 @@ Luật gộp (xem fuse()):
 - Chữ không đủ tự tin nhưng ảnh thấy rõ -> lấy nhãn theo ảnh.
 - Ảnh "xe nhìn bình thường" / không chắc -> tin vào chữ (hết bình, hết xăng... nhìn ảnh không ra).
 - Có ảnh "không phải ảnh xe" -> gắn cờ INVALID_IMAGE.
+- Chữ không chắc + câu không nhắc gì tới xe / sự cố, ảnh không có bằng chứng -> gắn cờ IRRELEVANT_TEXT.
+
+Kèm theo kết luận: loại xe nhìn thấy trong ảnh (mô hình loại xe, vehicle_type()) và loại xe mô tả nhắc tới
+(luật sras_ml.vehicle_text) — backend dùng 2 trường này để chặn ảnh / mô tả không khớp loại xe khách đã chọn.
 """
 
 import json
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -18,11 +23,15 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
-from sras_ml.image import IMAGE_LABEL_VI, IMAGE_LABELS, preprocess, softmax
+from sras_ml.image import IMAGE_LABEL_VI, IMAGE_LABELS, VEHICLE_LABEL_VI, VEHICLE_LABELS, preprocess, softmax
 from sras_ml.text import LABEL_VI
+from sras_ml.vehicle_text import detect_vehicle, is_relevant
+
+log = logging.getLogger("ml-service")
 
 TEXT_THRESHOLD = 0.4   # notebook 01: trên ngưỡng này test đúng ~96% (bao phủ 83%)
 IMAGE_THRESHOLD = 0.7  # notebook 02: trên ngưỡng này test đúng ~99% (bao phủ 92%)
+VEHICLE_THRESHOLD = 0.85  # mặc định khi vehicle_v1.json chưa ghi ngưỡng (notebook 03 chọn theo precision ≥ 98%)
 
 # Lớp ảnh nào là bằng chứng cho nhãn sự cố nào
 IMAGE_EVIDENCE = {"FLAT_TIRE": "FLAT_TIRE", "ACCIDENT": "ACCIDENT"}
@@ -30,6 +39,9 @@ IMAGE_EVIDENCE = {"FLAT_TIRE": "FLAT_TIRE", "ACCIDENT": "ACCIDENT"}
 FLAG_LOW_CONFIDENCE = "LOW_CONFIDENCE"  # kết luận cuối dưới ngưỡng tự tin
 FLAG_CONFLICT = "CONFLICT"              # chữ và ảnh chỉ ra 2 sự cố khác nhau
 FLAG_INVALID_IMAGE = "INVALID_IMAGE"    # có ảnh không phải ảnh xe
+FLAG_IRRELEVANT_TEXT = "IRRELEVANT_TEXT"  # mô tả không nhắc gì tới xe / sự cố
+
+NO_PHOTO = "NO_PHOTO"
 
 
 @dataclass
@@ -51,6 +63,9 @@ class Diagnosis:
     flags: list[str] = field(default_factory=list)
     text: Prediction | None = None
     images: list[Prediction] = field(default_factory=list)
+    image_vehicle_type: str = NO_PHOTO        # CAR | MOTORBIKE | NOT_VEHICLE | UNCLEAR | NO_PHOTO
+    symptom_vehicle_type: str = "NOT_MENTIONED"  # CAR | MOTORBIKE | NOT_MENTIONED
+    vehicles: list[Prediction] = field(default_factory=list)  # loại xe của từng ảnh (cùng thứ tự với images)
 
 
 def _prediction(probs: np.ndarray, classes: list[str], names_vi: dict, threshold: float, k: int) -> Prediction:
@@ -66,7 +81,32 @@ def _prediction(probs: np.ndarray, classes: list[str], names_vi: dict, threshold
     )
 
 
-def fuse(text: Prediction | None, images: list[Prediction]) -> Diagnosis:
+def vehicle_type(preds: list[Prediction], image_count: int, damages: list[Prediction] | None = None) -> str:
+    """
+    Gộp loại xe của nhiều ảnh. Chỉ tính ảnh mô hình chắc chắn; còn lẫn ô tô với xe máy thì UNCLEAR (không chặn).
+    Có cả ảnh xe lẫn ảnh không phải xe thì lấy loại xe (khách lỡ gửi thêm 1 ảnh linh tinh không bị từ chối).
+
+    "Không phải ảnh xe" cần CẢ HAI mô hình đồng ý (damages = kết quả mô hình sự cố của cùng các ảnh): ảnh chụp rất cận
+    vết xước ô tô bị mô hình loại xe coi là "không phải xe" 7/300 ảnh, cả 2 cùng đồng ý chỉ còn 1/300; ảnh không
+    phải xe thật vẫn bắt được 297/300.
+    """
+    if image_count == 0:
+        return NO_PHOTO
+    if damages is not None:
+        preds = [p if p.label != "NOT_VEHICLE" or (d.label == "INVALID" and not d.uncertain)
+                 else Prediction(p.label, p.label_vi, p.confidence, True, p.top)  # 1 mô hình nói ⇒ coi như chưa chắc
+                 for p, d in zip(preds, damages)]
+    sure = {p.label for p in preds if not p.uncertain and p.label != "UNCLEAR"}
+    kinds = sure - {"NOT_VEHICLE"}
+    if len(kinds) == 1:
+        return kinds.pop()
+    if not kinds and sure:
+        return "NOT_VEHICLE"
+    return "UNCLEAR"
+
+
+def fuse(text: Prediction | None, images: list[Prediction], relevant: bool = True) -> Diagnosis:
+    """relevant=False: mô tả không nhắc gì tới xe / sự cố (sras_ml.vehicle_text.is_relevant)."""
     flags = []
     if any(p.label == "INVALID" and not p.uncertain for p in images):
         flags.append(FLAG_INVALID_IMAGE)
@@ -79,6 +119,8 @@ def fuse(text: Prediction | None, images: list[Prediction]) -> Diagnosis:
     def result(label: str, confidence: float, decided_by: str, uncertain: bool) -> Diagnosis:
         if uncertain and FLAG_CONFLICT not in flags:
             flags.append(FLAG_LOW_CONFIDENCE)
+        if text is not None and text.uncertain and not relevant and decided_by == "TEXT":
+            flags.append(FLAG_IRRELEVANT_TEXT)
         return Diagnosis(label=label, label_vi=LABEL_VI[label], confidence=round(confidence, 4),
                          uncertain=uncertain, decided_by=decided_by, flags=flags, text=text, images=images)
 
@@ -103,7 +145,8 @@ def fuse(text: Prediction | None, images: list[Prediction]) -> Diagnosis:
 
 
 class Predictor:
-    def __init__(self, models_dir: Path, text_model: str = "text_v1", image_model: str = "image_v1"):
+    def __init__(self, models_dir: Path, text_model: str = "text_v1", image_model: str = "image_v1",
+                 vehicle_model: str | None = "vehicle_v1"):
         self.text_model = joblib.load(models_dir / f"{text_model}.joblib")
         self.text_meta = json.loads((models_dir / f"{text_model}.json").read_text(encoding="utf-8"))
         self.image_session = ort.InferenceSession(str(models_dir / f"{image_model}.onnx"),
@@ -113,6 +156,18 @@ class Predictor:
         if self.image_meta["labels"] != IMAGE_LABELS:
             raise ValueError("Nhãn của mô hình ảnh không khớp sras_ml.image.IMAGE_LABELS")
 
+        # Mô hình loại xe không bắt buộc: thiếu file thì loại xe trong ảnh luôn là UNCLEAR (không chặn ảnh nào)
+        self.vehicle_session, self.vehicle_meta = None, None
+        if vehicle_model and (models_dir / f"{vehicle_model}.onnx").exists():
+            self.vehicle_session = ort.InferenceSession(str(models_dir / f"{vehicle_model}.onnx"),
+                                                        providers=["CPUExecutionProvider"])
+            self.vehicle_meta = json.loads((models_dir / f"{vehicle_model}.json").read_text(encoding="utf-8"))
+            if self.vehicle_meta["labels"] != VEHICLE_LABELS:
+                raise ValueError("Nhãn của mô hình loại xe không khớp sras_ml.image.VEHICLE_LABELS")
+        elif vehicle_model:
+            log.warning("Không có models/%s.onnx — bỏ qua kiểm tra loại xe trong ảnh", vehicle_model)
+        self.vehicle_threshold = float((self.vehicle_meta or {}).get("threshold", VEHICLE_THRESHOLD))
+
     def predict_text(self, text: str) -> Prediction:
         probs = self.text_model.predict_proba([text])[0]
         return _prediction(probs, self.text_classes, LABEL_VI, TEXT_THRESHOLD, k=3)
@@ -121,6 +176,20 @@ class Predictor:
         logits = self.image_session.run(None, {"image": preprocess(img)})[0][0]
         return _prediction(softmax(logits), IMAGE_LABELS, IMAGE_LABEL_VI, IMAGE_THRESHOLD, k=len(IMAGE_LABELS))
 
+    def predict_vehicle(self, img: Image.Image) -> Prediction | None:
+        if self.vehicle_session is None:
+            return None
+        logits = self.vehicle_session.run(None, {"image": preprocess(img)})[0][0]
+        return _prediction(softmax(logits), VEHICLE_LABELS, VEHICLE_LABEL_VI, self.vehicle_threshold,
+                           k=len(VEHICLE_LABELS))
+
     def diagnose(self, text: str | None, images: list[Image.Image]) -> Diagnosis:
-        text_pred = self.predict_text(text) if text and text.strip() else None
-        return fuse(text_pred, [self.predict_image(img) for img in images])
+        has_text = bool(text and text.strip())
+        text_pred = self.predict_text(text) if has_text else None
+        damages = [self.predict_image(img) for img in images]
+        diagnosis = fuse(text_pred, damages, relevant=is_relevant(text))
+        vehicles = [v for v in (self.predict_vehicle(img) for img in images) if v is not None]
+        diagnosis.vehicles = vehicles
+        diagnosis.image_vehicle_type = vehicle_type(vehicles, len(images), damages if vehicles else None)
+        diagnosis.symptom_vehicle_type = detect_vehicle(text)
+        return diagnosis

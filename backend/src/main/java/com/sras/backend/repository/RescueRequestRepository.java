@@ -82,6 +82,12 @@ public interface RescueRequestRepository extends JpaRepository<RescueRequest, Lo
 
     boolean existsByStaffAndIsDeletedFalseAndStatusIn(GarageStaff staff, Collection<RescueStatus> statuses);
 
+    /** Khách đã từng có đơn ở gara này chưa (luật chat khách ↔ chủ gara). */
+    boolean existsByCustomerAndGarageAndIsDeletedFalse(User customer, Garage garage);
+
+    /** Một trong các hồ sơ nhân viên này đã được gán cho đơn của khách chưa (luật chat khách ↔ nhân viên). */
+    boolean existsByCustomerAndStaffInAndIsDeletedFalse(User customer, Collection<GarageStaff> staffs);
+
     boolean existsByStaffInAndIsDeletedFalseAndStatusIn(Collection<GarageStaff> staffs, Collection<RescueStatus> statuses);
 
     boolean existsByRescueVehicleAndIsDeletedFalseAndStatusIn(RescueVehicle rescueVehicle, Collection<RescueStatus> statuses);
