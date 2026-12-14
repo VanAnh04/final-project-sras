@@ -60,7 +60,8 @@ class AiChatFallbackTest {
                 mock(GarageStaffRepository.class),
                 keyProvider,
                 groundingBuilder,
-                mock(org.springframework.transaction.PlatformTransactionManager.class));
+                mock(org.springframework.transaction.PlatformTransactionManager.class),
+                mock(MlServiceClient.class));
     }
 
     private AiChatResponse ask(String text) {

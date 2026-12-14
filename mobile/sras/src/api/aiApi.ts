@@ -32,6 +32,10 @@ export interface AiDiagnosisResponse {
   symptomVehicleType?: 'CAR' | 'MOTORBIKE' | 'NOT_MENTIONED';
   /** Mô tả nói về loại xe khác loại đã chọn → không có kết quả chẩn đoán */
   invalidDescription?: boolean;
+  /** Nguồn kết luận: ML (mô hình tự train) | GEMINI | RULE_BASED (bộ dò từ khóa dự phòng) */
+  diagnosisSource?: 'ML' | 'GEMINI' | 'RULE_BASED';
+  /** Cờ của mô hình tự train */
+  aiFlags?: ('LOW_CONFIDENCE' | 'CONFLICT' | 'INVALID_IMAGE')[];
 }
 
 export interface PastIncidentSummary {

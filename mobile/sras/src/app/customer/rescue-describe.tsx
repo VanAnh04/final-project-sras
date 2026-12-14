@@ -1121,34 +1121,36 @@ export default function RescueDescribeScreen() {
                 {/* Thanh tiến trình độ tin cậy */}
                 <View style={styles.aiConfidenceWrap}>
                   <View style={styles.aiScoreRow}>
-                    <Text style={styles.aiScoreText}>🎯 Độ tin cậy: {aiResult.confidenceScore || 85}%</Text>
+                    <Text style={styles.aiScoreText}>🎯 Độ tin cậy: {aiResult.confidenceScore ?? 85}%</Text>
                     <Text style={styles.aiServiceText}>Gợi ý: {aiResult.suggestedService}</Text>
                   </View>
                   <View style={styles.aiConfBarTrack}>
                     <View
                       style={[
                         styles.aiConfBarFill,
-                        { width: `${Math.min(100, Math.max(10, aiResult.confidenceScore || 85))}%` },
+                        { width: `${Math.min(100, Math.max(10, aiResult.confidenceScore ?? 85))}%` },
                       ]}
                     />
                   </View>
                 </View>
 
                 {/* Cảnh báo: Nếu hình ảnh / mô tả không liên quan -> CHỈ HIỆN 1 Ô DUY NHẤT với nội dung đầy đủ */}
-                {((aiResult.confidenceScore && aiResult.confidenceScore < 40) ||
+                {((aiResult.confidenceScore != null && aiResult.confidenceScore < 40) ||
+                  aiResult.aiFlags?.includes('INVALID_IMAGE') ||
                   (aiResult.diagnosedIssue && aiResult.diagnosedIssue.toLowerCase().includes('không liên quan'))) ? (
                   <View style={styles.aiIrrelevantBox}>
                     <AlertTriangle size={18} color="#c2410c" strokeWidth={2.4} style={{ marginTop: 2 }} />
                     <View style={{ flex: 1 }}>
                       <Text style={styles.aiIrrelevantTitle}>
-                        {aiResult.invalidImage
+                        {aiResult.invalidImage || aiResult.aiFlags?.includes('INVALID_IMAGE')
                           ? 'Ảnh không hợp lệ'
                           : aiResult.invalidDescription
                           ? 'Mô tả không hợp lệ'
                           : 'Ảnh hoặc mô tả chưa rõ sự cố xe'}
                       </Text>
                       <Text style={styles.aiIrrelevantSub}>
-                        {aiResult.emergencyAdvice ||
+                        {/* Mô hình tự train trả lời khuyên theo nhãn sự cố, không phải lời nhắc chụp lại → dùng câu mặc định */}
+                        {(aiResult.diagnosisSource !== 'ML' && aiResult.emergencyAdvice) ||
                           'AI nhận thấy ảnh bạn gửi chưa thể hiện rõ sự cố xe. Vui lòng chụp lại cận cảnh bộ phận xe bị hỏng hoặc mô tả triệu chứng bằng chữ/giọng nói.'}
                         {' Bạn cũng có thể tự chọn nhanh danh mục sự cố ở bên dưới.'}
                       </Text>

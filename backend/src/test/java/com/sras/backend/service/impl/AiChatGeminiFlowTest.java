@@ -100,7 +100,7 @@ class AiChatGeminiFlowTest {
                 mock(RescueRequestRepository.class), mock(CustomerVehicleRepository.class),
                 mock(RatingRepository.class), mock(GarageStaffRepository.class),
                 new GeminiApiKeyProvider(keys, "http://127.0.0.1:" + server.getAddress().getPort()),
-                groundingBuilder, txManager);
+                groundingBuilder, txManager, mock(MlServiceClient.class));
     }
 
     private static AiChatRequest ask(String text) {

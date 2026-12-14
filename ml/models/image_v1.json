@@ -1,0 +1,70 @@
+{
+  "name": "image_v1",
+  "task": "Nhận diện sự cố từ ảnh khách gửi",
+  "labels": [
+    "FLAT_TIRE",
+    "ACCIDENT",
+    "NO_VISIBLE_DAMAGE",
+    "INVALID"
+  ],
+  "labels_vi": {
+    "FLAT_TIRE": "Lốp xẹp",
+    "ACCIDENT": "Va chạm / hư hỏng",
+    "NO_VISIBLE_DAMAGE": "Xe không thấy hư hỏng",
+    "INVALID": "Không phải ảnh xe"
+  },
+  "input": {
+    "name": "image",
+    "resize_short_side": 256,
+    "center_crop": 224,
+    "mean": [
+      0.48500001430511475,
+      0.4560000002384186,
+      0.4059999883174896
+    ],
+    "std": [
+      0.2290000021457672,
+      0.2240000069141388,
+      0.22499999403953552
+    ],
+    "layout": "NCHW float32 RGB 0..1 rồi chuẩn hóa"
+  },
+  "architecture": "MobileNetV3-Large (ImageNet IMAGENET1K_V2) + Linear(1280, 4)",
+  "trained_at": "2026-11-28",
+  "training": {
+    "phases": [
+      "3 vòng chỉ đầu ra (lr 1e-3)",
+      "7 vòng mở 4 khối cuối (lr 1e-4 / 3e-4, cosine)"
+    ],
+    "best_epoch": 10,
+    "label_smoothing": 0.1,
+    "batch": 32,
+    "seed": 42,
+    "augmentation": [
+      "RandomResizedCrop(0.6-1)",
+      "HorizontalFlip",
+      "Rotation 10",
+      "ColorJitter",
+      "RandomGrayscale 0.2",
+      "GaussianNoise 0.3"
+    ],
+    "sizes": {
+      "train": 2301,
+      "val": 493,
+      "test": 494
+    }
+  },
+  "metrics": {
+    "val_f1_macro_best": 0.9616,
+    "test_accuracy": 0.9717,
+    "test_f1_macro": 0.972,
+    "real_test_accuracy": null,
+    "note": "đo bằng file ONNX; ảnh rhammell gần giống nhau nên test hơi lạc quan — tin real_test hơn"
+  },
+  "versions": {
+    "python": "3.14.7",
+    "torch": "2.15.0+cpu",
+    "torchvision": "0.29.2+cpu",
+    "onnxruntime": "1.32.0"
+  }
+}
