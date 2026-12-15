@@ -70,15 +70,24 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
   <div id="map"></div>
   <script>
     var FRAME_MODE = '${camera}';
-    var __s = { dest: null, me: null, person: null, route: null, cum: null, total: 0, ready: false, autoFit: true,
+    var __s = { dest: null, me: null, person: null, route: null, cum: null, total: 0, ready: false, autoFit: true, hasFitted: false,
                 mode: FRAME_MODE === 'watch' ? 'watch' : 'overview', following: true, frame: null };
-    window.setDestination = function(la, ln){ __s.dest = [ln, la]; window.__apply && window.__apply(); };
-    window.setMe = function(la, ln){ __s.me = [ln, la]; window.__apply && window.__apply(); };
+    window.setDestination = function(la, ln){
+      var changed = !__s.dest || __s.dest[0] !== ln || __s.dest[1] !== la;
+      __s.dest = [ln, la];
+      if (changed) __s.hasFitted = false;
+      window.__apply && window.__apply();
+    };
+    window.setMe = function(la, ln){
+      __s.me = [ln, la];
+      window.__onMe ? window.__onMe() : (window.__apply && window.__apply());
+    };
     window.setRoute = function(coords, cum){
       var ok = Array.isArray(coords) && coords.length >= 2 && Array.isArray(cum);
       __s.route = ok ? coords : null;
       __s.cum = ok ? cum : null;
       __s.total = ok ? cum[cum.length - 1] : 0;
+      __s.hasFitted = false;
       window.__onRoute && window.__onRoute();
       window.__apply && window.__apply();
     };
@@ -258,7 +267,7 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
           moving = true;
         }
         placePuck(pose.lng, pose.lat, pose.b);
-        if (__s.mode === 'follow' && __s.following && now >= cameraEaseUntil){
+        if (moving && __s.mode === 'follow' && __s.following && now >= cameraEaseUntil){
           map.jumpTo({ center:cameraCenter(), bearing:pose.b, pitch:FOLLOW_PITCH, zoom:FOLLOW_ZOOM });
         }
         if (__s.mode !== 'overview' && now - lastTrimAt >= TRIM_INTERVAL_MS){ lastTrimAt = now; trimRoute(); placeStreetTag(); }
@@ -273,31 +282,56 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
       };
       window.__onFrame = function(f){
         if (!__s.ready) return;
-        var now = performance.now(), entering = __s.mode !== FRAME_MODE || !pose, gap = lastFrameAt ? now - lastFrameAt : 0;
-        // Lấy khoảng cách lớn hơn trong hai lần gần nhất: nhịp đẩy và nhịp poll lệch nhau nên điểm tới không đều.
-        var dur = Math.min(MAX_FRAME_MS, Math.max(MIN_FRAME_MS, Math.max(gap, lastFrameGap) * FRAME_STRETCH));
-        lastFrameGap = gap;
-        lastFrameAt = now;
-        lastTickAt = now;
+        var now = performance.now(), entering = __s.mode !== FRAME_MODE || !pose;
         __s.mode = FRAME_MODE;
-        if (!pose || entering) pose = { lng:f.lng, lat:f.lat, s:f.onRoute ? f.s : null, b:f.b };
+        if (!pose || entering){
+          pose = { lng:f.lng, lat:f.lat, s:f.onRoute ? f.s : null, b:f.b };
+          lastFrameAt = now;
+          lastTickAt = now;
+        }
         targetBearing = f.b;
         var s1 = f.onRoute && __s.route ? f.s : null;
-        anim = { start:now, dur:dur, s0:pose.s, s1:s1, lng0:pose.lng, lat0:pose.lat, lng1:f.lng, lat1:f.lat };
-        if (s1 == null) pose.s = null;
-        if (FRAME_MODE === 'follow'){
+        var posMoved = entering
+          || Math.abs(f.lng - pose.lng) > 5e-6
+          || Math.abs(f.lat - pose.lat) > 5e-6
+          || (s1 != null && pose.s != null && Math.abs(s1 - pose.s) > 0.5);
+
+        if (posMoved){
+          var gap = lastFrameAt ? now - lastFrameAt : 0;
+          // Lấy khoảng cách lớn hơn trong hai lần gần nhất: nhịp đẩy và nhịp poll lệch nhau nên điểm tới không đều.
+          var dur = Math.min(MAX_FRAME_MS, Math.max(MIN_FRAME_MS, Math.max(gap, lastFrameGap) * FRAME_STRETCH));
+          lastFrameGap = gap;
+          lastFrameAt = now;
+          lastTickAt = now;
+          anim = { start:now, dur:dur, s0:pose.s, s1:s1, lng0:pose.lng, lat0:pose.lat, lng1:f.lng, lat1:f.lat };
+          if (s1 == null) pose.s = null;
+          if (FRAME_MODE === 'follow'){
+            setStreetTag(f.next);
+            if (entering && __s.following) easeToFollow();
+          } else if (__s.autoFit){
+            fit({ duration:dur, easing:function(t){ return t; } });
+          }
+        } else if (FRAME_MODE === 'follow'){
           setStreetTag(f.next);
-          if (entering && __s.following) easeToFollow();
-        } else if (__s.autoFit){
-          fit({ duration:dur, easing:function(t){ return t; } });
         }
         kick();
+      };
+      window.__onMe = function(){
+        if (!__s.ready || !__s.me) return;
+        if (__s.mode !== 'overview') return;
+        var b = __s.route ? bearingOf(__s.route[0], __s.route[1]) : (pose ? pose.b : 0);
+        pose = { lng:__s.me[0], lat:__s.me[1], s:null, b:b };
+        anim = null;
+        placePuck(pose.lng, pose.lat, pose.b);
+        // Chỉ fitBounds 1 lần duy nhất ở overview; các lần GPS cập nhật sau chỉ dời mũi tên để không làm giật bản đồ
+        if (__s.autoFit && !__s.hasFitted) fit();
       };
       window.__onMode = function(m){
         if (m === 'overview'){
           setStreetTag(null);
           cameraEaseUntil = 0;
           __s.autoFit = true;
+          __s.hasFitted = false;
           if (!__s.following){ __s.following = true; post({ type:'follow', value:true }); }
           window.__apply();
         } else if (m === 'follow'){
@@ -342,6 +376,7 @@ export function buildNavMapHtml(lat: number, lng: number, options: NavMapOptions
         if (__s.person) pts.push(__s.person.at);
         if (__s.mode === 'watch' && pose) pts.push(anim ? [anim.lng1, anim.lat1] : [pose.lng, pose.lat]);
         if (pts.length === 0) return;
+        __s.hasFitted = true;
         if (pts.length === 1){ map.easeTo({ center:pts[0], zoom:15, pitch:0, bearing:0 }); return; }
         var b = new goongjs.LngLatBounds(pts[0], pts[0]);
         for (var i = 1; i < pts.length; i++) b.extend(pts[i]);

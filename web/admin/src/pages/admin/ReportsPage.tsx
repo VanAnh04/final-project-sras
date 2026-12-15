@@ -103,7 +103,7 @@ function LoadFailedNotice({ message, onRetry, disabled }: { message: string; onR
 
 export default function ReportsPage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('OPERATIONS');
-  const [timeRange, setTimeRange] = useState<TimeRangeFilter>('7_DAYS');
+  const [timeRange, setTimeRange] = useState<TimeRangeFilter>('30_DAYS');
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
 

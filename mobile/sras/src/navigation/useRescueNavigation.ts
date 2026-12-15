@@ -9,9 +9,20 @@ import { rescueApi } from '../api/rescueApi';
 const KEEP_AWAKE_TAG = 'rescue-navigation';
 const GPS_OPTIONS: Location.LocationOptions = {
   accuracy: Location.Accuracy.BestForNavigation,
-  timeInterval: 100,
-  distanceInterval: 0,
+  timeInterval: 1000,
+  distanceInterval: 2,
 };
+// Lọc nhiễu cảm biến la bàn: chỉ cập nhật khi xoay >= 6 độ và cách nhau tối thiểu 350ms
+const HEADING_MIN_INTERVAL_MS = 350;
+const HEADING_MIN_DELTA_DEG = 6;
+// Khi xe đang chạy >= 2 m/s (~7.2 km/h) dùng hướng GPS / tuyến đường sẽ ổn định hơn la bàn rung trên xe
+const COMPASS_MAX_SPEED_MPS = 2;
+// Đẩy tọa độ lên server tối đa mỗi 2 giây để vừa mượt cho khách vừa không nghẽn mạng
+const LOCATION_SYNC_INTERVAL_MS = 2000;
+
+function angleDeltaDeg(a: number, b: number) {
+  return Math.abs(((b - a + 540) % 360) - 180);
+}
 
 interface Options {
   webRef: RefObject<WebView | null>;
@@ -43,29 +54,38 @@ export function useRescueNavigation({ webRef, requestId, destination, origin, ve
     let sub: Location.LocationSubscription | null = null;
     let headingSub: Location.LocationSubscription | null = null;
     let latestHeading: number | null = null;
+    let lastHeadingSentAt = 0;
+    let lastHeadingSentDeg: number | null = null;
+    let lastSyncAt = 0;
     let lastFixRef: { lat: number; lng: number; speed?: number | null; accuracy?: number | null } | null = null;
     activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => { });
 
     const onHeading = (h: Location.LocationHeadingObject) => {
       if (cancelled) return;
       const deg = h.trueHeading >= 0 ? h.trueHeading : h.magHeading;
-      if (deg >= 0) {
-        latestHeading = deg;
-        if (lastFixRef) {
-          pushFix({
-            ...lastFixRef,
-            heading: deg,
-            timestamp: Date.now(),
-          });
-        }
-      }
+      if (deg < 0) return;
+      latestHeading = deg;
+      if (!lastFixRef) return;
+      // Khi đang chạy xe nhanh, bỏ qua rung lắc từ la bàn cầm tay để tránh camera xoay giật
+      if (lastFixRef.speed != null && lastFixRef.speed >= COMPASS_MAX_SPEED_MPS) return;
+      const now = Date.now();
+      if (now - lastHeadingSentAt < HEADING_MIN_INTERVAL_MS) return;
+      if (lastHeadingSentDeg != null && angleDeltaDeg(lastHeadingSentDeg, deg) < HEADING_MIN_DELTA_DEG) return;
+      lastHeadingSentAt = now;
+      lastHeadingSentDeg = deg;
+      pushFix({
+        ...lastFixRef,
+        heading: deg,
+        timestamp: now,
+      });
     };
 
     const onFix = (pos: Location.LocationObject) => {
       if (cancelled) return;
-      const heading = (pos.coords.heading != null && pos.coords.heading >= 0)
+      const useGpsHeading = pos.coords.heading != null && pos.coords.heading >= 0 && (pos.coords.speed ?? 0) >= 1;
+      const heading = useGpsHeading
         ? pos.coords.heading
-        : (latestHeading ?? null);
+        : (pos.coords.speed != null && pos.coords.speed >= COMPASS_MAX_SPEED_MPS ? null : latestHeading);
 
       lastFixRef = {
         lat: pos.coords.latitude,
@@ -82,7 +102,9 @@ export function useRescueNavigation({ webRef, requestId, destination, origin, ve
         accuracy: pos.coords.accuracy,
         timestamp: pos.timestamp,
       });
-      if (requestId) {
+      const now = Date.now();
+      if (requestId && now - lastSyncAt >= LOCATION_SYNC_INTERVAL_MS) {
+        lastSyncAt = now;
         rescueApi.updateLocation(requestId, pos.coords.latitude, pos.coords.longitude).catch(() => { });
       }
     };

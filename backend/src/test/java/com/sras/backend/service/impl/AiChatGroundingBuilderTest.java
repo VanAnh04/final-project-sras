@@ -227,6 +227,52 @@ class AiChatGroundingBuilderTest {
         verify(serviceRepository, never()).findActiveByCategoryIdsWithCategory(any());
     }
 
+    // ---------- Chính sách & biểu phí hệ thống SRAS ----------
+
+    @Test
+    void srasPolicyQuestionsIncludeVerifiedPolicySectionsAndLivePricing() {
+        when(garageService.getNearbyGarages(any(), any(), any(), any())).thenReturn(List.of());
+        when(pricing.getAllConfigs()).thenReturn(List.of(
+                com.sras.backend.dto.response.RescuePricingConfigResponse.builder()
+                        .vehicleType(VehicleType.MOTORBIKE)
+                        .baseKm(2.0).baseFareDay(30_000L).baseFareNight(40_000L)
+                        .kmTier2Limit(10.0).feePerKmTier2Day(10_000L).feePerKmTier2Night(13_000L)
+                        .feePerKmTier3Day(7_000L).feePerKmTier3Night(9_000L)
+                        .nightStartHour((short) 22).nightStartMinute((short) 0)
+                        .nightEndHour((short) 6).nightEndMinute((short) 0)
+                        .holidaySurgeEnabled(false).holidaySurchargePct((short) 0)
+                        .cancelCompensationRate(0.30).build()));
+
+        String depositG = builder.build(LAT, LNG, null, "Bom đơn bao nhiêu lần thì bị bắt đặt cọc 50.000đ?");
+        assertTrue(depositG.contains("2 lần bom đơn cộng dồn"), depositG);
+        assertTrue(depositG.contains("2 đơn cứu hộ có cọc"), depositG);
+        assertTrue(depositG.contains("bảo lưu vào số dư cọc"), depositG);
+        assertNoInternalCodes(depositG);
+
+        String quoteG = builder.build(LAT, LNG, null, "Sửa tại chỗ có phát sinh chi phí tại gara không? Nếu từ chối báo giá thì sao?");
+        assertTrue(quoteG.contains("500.000đ"), quoteG);
+        assertTrue(quoteG.contains("Từ chối báo giá"), quoteG);
+        assertNoInternalCodes(quoteG);
+
+        String nightG = builder.build(LAT, LNG, null, "Phí cứu hộ ban đêm tính từ mấy giờ? Ngày lễ tết có phụ thu không?");
+        assertTrue(nightG.contains("22:00 - 06:00"), nightG);
+        assertTrue(nightG.contains("30.000 đ"), nightG);
+        assertTrue(nightG.contains("40.000 đ"), nightG);
+        assertTrue(nightG.contains("Phụ phí ngày lễ/tết"), nightG);
+        assertNoInternalCodes(nightG);
+
+        String payG = builder.build(LAT, LNG, null, "SRAS có hỗ trợ chuyển khoản QR PayOS không?");
+        assertTrue(payG.contains("VietQR / PayOS"), payG);
+        assertTrue(payG.contains("Tiền mặt"), payG);
+        assertNoInternalCodes(payG);
+
+        String partnerG = builder.build(LAT, LNG, null, "Tôi muốn đăng ký làm đối tác Gara trên SRAS thì chiết khấu và ví tối thiểu bao nhiêu?");
+        assertTrue(partnerG.contains("15%"), partnerG);
+        assertTrue(partnerG.contains("500.000đ"), partnerG);
+        assertTrue(partnerG.contains("CCCD mặt trước"), partnerG);
+        assertNoInternalCodes(partnerG);
+    }
+
     // ---------- Transaction ----------
 
     @Test

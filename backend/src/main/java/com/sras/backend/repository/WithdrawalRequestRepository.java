@@ -32,10 +32,12 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
 
     List<WithdrawalRequest> findByIdIn(Collection<Long> ids);
 
-    /** Lệnh AUTO còn dở dang — job đối soát quét. */
-    @Query("select w.id from WithdrawalRequest w where w.payoutMode = :mode and w.status in :statuses order by w.id asc")
-    List<Long> findIdsByPayoutModeAndStatusIn(@Param("mode") PayoutMode mode,
-                                              @Param("statuses") Collection<WithdrawalStatus> statuses);
+    /** Lệnh AUTO còn dở dang, chưa gắn cờ chờ admin và chưa vượt giới hạn tự động đối soát. */
+    @Query("select w.id from WithdrawalRequest w where w.payoutMode = :mode and w.status in :statuses "
+            + "and coalesce(w.needsManualReview, false) = false and w.payoutAttemptCount < :maxAttempts order by w.id asc")
+    List<Long> findIdsToAutoReconcile(@Param("mode") PayoutMode mode,
+                                      @Param("statuses") Collection<WithdrawalStatus> statuses,
+                                      @Param("maxAttempts") short maxAttempts);
 
     /** Tổng tiền gara đã xin rút từ {@code from} (trừ các lệnh đã thất bại / bị từ chối). */
     @Query("select coalesce(sum(w.amount), 0) from WithdrawalRequest w where w.garage.id = :garageId "

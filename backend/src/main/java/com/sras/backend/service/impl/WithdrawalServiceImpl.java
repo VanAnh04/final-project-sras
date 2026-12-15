@@ -243,19 +243,24 @@ public class WithdrawalServiceImpl implements WithdrawalService {
                 "RÚT " + formatVnd(amount) + " về " + garage.getBankName() + " " + mask(garage.getBankAccountNumber()));
     }
 
+    private volatile Long cachedPayoutBalance;
+    private volatile long cachedPayoutBalanceAtMs;
+
     @Override
     public WithdrawalResponse withdraw(User owner, CreateWithdrawalRequest request, String ipAddress) {
         assertOwnerActive(owner);
         long amount = request.getAmount();
 
-        // (0) Tài khoản chi của nền tảng phải đủ tiền — thiếu thì từ chối luôn, KHÔNG giữ tiền của gara.
-        Long fund = gateway.balance();
-        if (fund != null && fund < amount) {
-            alertFundLow(fund);
-            throw new BadRequestException("Hệ thống chi trả đang tạm gián đoạn, vui lòng thử lại sau ít phút");
-        }
-        if (fund != null && fund - amount < props.getFundLowThreshold()) {
-            alertFundLow(fund - amount);
+        // (0) Kiểm tra số dư quỹ chi trước (chỉ gọi khi checkBalanceBeforePayout=true; tắt để tiết kiệm 1 request/lần rút).
+        if (props.isCheckBalanceBeforePayout()) {
+            Long fund = gateway.balance();
+            if (fund != null && fund < amount) {
+                alertFundLow(fund);
+                throw new BadRequestException("Hệ thống chi trả đang tạm gián đoạn, vui lòng thử lại sau ít phút");
+            }
+            if (fund != null && fund - amount < props.getFundLowThreshold()) {
+                alertFundLow(fund - amount);
+            }
         }
 
         // (1) TX-1: khoá gara → kiểm tra lại toàn bộ → tiêu OTP → tạo lệnh + giữ tiền + COMMIT idempotency key.
@@ -335,7 +340,11 @@ public class WithdrawalServiceImpl implements WithdrawalService {
 
     @Override
     public List<Long> findIdsToReconcile() {
-        return withdrawalRepository.findIdsByPayoutModeAndStatusIn(PayoutMode.AUTO, IN_FLIGHT);
+        if (!props.isAutoReconcileEnabled() || props.getMaxAutoReconcileAttempts() <= 0) {
+            return List.of();
+        }
+        short maxAttempts = (short) Math.min(Short.MAX_VALUE, props.getMaxAutoReconcileAttempts());
+        return withdrawalRepository.findIdsToAutoReconcile(PayoutMode.AUTO, IN_FLIGHT, maxAttempts);
     }
 
     @Override
@@ -489,7 +498,17 @@ public class WithdrawalServiceImpl implements WithdrawalService {
 
     @Override
     public Long payoutBalance() {
-        return gateway.balance();
+        int ttlSec = props.getBalanceCacheTtlSeconds();
+        long now = System.currentTimeMillis();
+        if (ttlSec > 0 && cachedPayoutBalance != null && (now - cachedPayoutBalanceAtMs) < ttlSec * 1000L) {
+            return cachedPayoutBalance;
+        }
+        Long fresh = gateway.balance();
+        if (ttlSec > 0 && fresh != null) {
+            cachedPayoutBalance = fresh;
+            cachedPayoutBalanceAtMs = now;
+        }
+        return fresh;
     }
 
     // ═══════════════════════════════ Chốt kết quả ═══════════════════════════════

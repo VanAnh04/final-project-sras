@@ -1,6 +1,7 @@
 package com.sras.backend.service.impl;
 
 import com.sras.backend.dto.response.NearbyGarageResponse;
+import com.sras.backend.dto.response.RescuePricingConfigResponse;
 import com.sras.backend.entity.Garage;
 import com.sras.backend.entity.GarageServicePrice;
 import com.sras.backend.entity.ServiceCategory;
@@ -71,6 +72,20 @@ public class AiChatGroundingBuilder {
         keyword("truyền động|láp|cầu xe", "truyền động");
     }
 
+    private static final Pattern POLICY_DEPOSIT_BOM_WORDS = Pattern.compile(
+            WORD_START + "cọc|đặt cọc|tiền cọc|gỡ cọc|bỏ cọc|50k|50\\.000|bom|boom|hủy đơn|huỷ đơn|hủy|huỷ|10 phút|3 phút|bồi hoàn|chống bom" + WORD_END);
+    private static final Pattern POLICY_QUOTE_WORDS = Pattern.compile(
+            WORD_START + "báo giá|phát sinh|sửa tại chỗ|tại xưởng|từ chối|không sửa|500k|500\\.000|kéo về" + WORD_END);
+    private static final Pattern POLICY_PRICING_TIER_WORDS = Pattern.compile(
+            WORD_START + "ban đêm|giờ đêm|đêm|22h|22:00|lễ|tết|phụ phí|phụ thu|bậc cước|cách tính|công thức|mở cửa|1km|1 km|mỗi km|biểu phí|cước cứu hộ" + WORD_END);
+    private static final Pattern POLICY_PAYMENT_WORDS = Pattern.compile(
+            WORD_START + "thanh toán|chuyển khoản|payos|vietqr|qr|tiền mặt|hóa đơn|hoá đơn|trả tiền" + WORD_END);
+    private static final Pattern POLICY_APP_FEATURE_WORDS = Pattern.compile(
+            WORD_START + "gọi miễn phí|voip|gọi trong app|gọi trên app|gọi cho thợ|khiếu nại|giải trình|tố oan|phản ánh|khẩn cấp|chọn gara|điều phối|khác gì|so sánh|tính năng" + WORD_END);
+    private static final Pattern POLICY_PARTNER_WORDS = Pattern.compile(
+            WORD_START + "đối tác|đăng ký|chiết khấu|hoa hồng|ví tối thiểu|ví tín dụng|mở gara|trở thành gara|hồ sơ gara" + WORD_END);
+    private static final Pattern POLICY_GENERAL_WORDS = Pattern.compile(
+            WORD_START + "chính sách|quy định|quy trình|điều khoản" + WORD_END);
     private static final Pattern CAR_WORDS = Pattern.compile(WORD_START + "ô tô|oto|xe hơi|xe con|bán tải|xe 4 bánh" + WORD_END);
     private static final Pattern MOTORBIKE_WORDS = Pattern.compile(WORD_START + "xe máy|xe ga|xe số|xe tay ga|xe côn|mô tô" + WORD_END);
     /** Từ quá chung, không dùng để khớp tên dịch vụ / dòng xe */
@@ -103,6 +118,7 @@ public class AiChatGroundingBuilder {
         appendTopRated(sb);
         List<NearbyGarageResponse> garages = appendNearbyGarages(sb, lat, lng, vt, text);
         appendPrices(sb, garages, vt, text);
+        appendPricingConfigAndPolicies(sb, text);
         return sb.toString();
     }
 
@@ -118,6 +134,14 @@ public class AiChatGroundingBuilder {
     /** Phí cứu hộ/di chuyển theo bảng giá cấu hình — cùng công thức app hiển thị */
     public long rescueFee(VehicleType vt, double roadDistanceKm) {
         return pricingConfigService.calculateRescueFee(vt, roadDistanceKm, OffsetDateTime.now());
+    }
+
+    /** Tóm tắt biểu phí cứu hộ theo bậc km, giờ đêm & phụ phí lễ lấy trực tiếp từ cấu hình DB */
+    @Transactional(readOnly = true)
+    public String buildLivePricingSummary() {
+        StringBuilder sb = new StringBuilder();
+        appendLivePricingConfig(sb);
+        return sb.toString().trim();
     }
 
     static String normalize(String s) {
@@ -270,6 +294,111 @@ public class AiChatGroundingBuilder {
                         .collect(Collectors.joining(", "));
                 sb.append(String.format(Locale.ROOT, "Giá niêm yết của gara \"%s\": %s\n", garageName, items));
             });
+        }
+    }
+
+    // ===== 4. Biểu phí cứu hộ (live DB) & Chính sách / Nghiệp vụ hệ thống SRAS (chọn lọc theo câu hỏi) =====
+    private void appendPricingConfigAndPolicies(StringBuilder sb, String text) {
+        boolean allPolicies = POLICY_GENERAL_WORDS.matcher(text).find();
+        boolean needDepositBom = allPolicies || POLICY_DEPOSIT_BOM_WORDS.matcher(text).find();
+        boolean needQuote = allPolicies || POLICY_QUOTE_WORDS.matcher(text).find();
+        boolean needPricingTier = allPolicies || POLICY_PRICING_TIER_WORDS.matcher(text).find();
+        boolean needPayment = allPolicies || POLICY_PAYMENT_WORDS.matcher(text).find();
+        boolean needAppFeatures = allPolicies || POLICY_APP_FEATURE_WORDS.matcher(text).find();
+        boolean needPartner = allPolicies || POLICY_PARTNER_WORDS.matcher(text).find();
+
+        if (!needDepositBom && !needQuote && !needPricingTier && !needPayment && !needAppFeatures && !needPartner) {
+            return;
+        }
+
+        if (needPricingTier) {
+            sb.append("\n=== BIỂU PHÍ CỨU HỘ HIỆN HÀNH (CẤU HÌNH LIVE TRONG HỆ THỐNG SRAS) ===\n");
+            appendLivePricingConfig(sb);
+        }
+
+        if (needDepositBom || needQuote || needPayment || needAppFeatures || needPartner) {
+            sb.append("\n=== CHÍNH SÁCH & NGHIỆP VỤ CHÍNH THỨC CỦA HỆ THỐNG SRAS ===\n");
+            if (needDepositBom) {
+                sb.append("1. ĐẶT CỌC 50.000đ & CHỐNG BOM ĐƠN:\n")
+                        .append("   - Mục đích: Bảo vệ kỹ thuật viên trước tình trạng đặt cứu hộ ảo / bom đơn.\n")
+                        .append("   - Điều kiện bắt cọc: Khi tài khoản HOẶC thiết bị/IP có đủ 2 lần bom đơn cộng dồn được Ban quản trị (Admin) duyệt (không phân biệt liên tiếp hay ngắt quãng, cùng gara hay khác gara), từ đơn thứ 3 trở đi hệ thống yêu cầu đặt cọc 50.000đ qua PayOS. Nếu khách đang có sẵn ≥ 50.000đ tiền cọc bảo lưu trong tài khoản thì hệ thống tự khấu trừ luôn, không cần nạp thêm.\n")
+                        .append("   - Điều kiện gỡ cọc: Hoàn thành thành công đủ 2 đơn cứu hộ có cọc (Đơn 3 và Đơn 4) → từ Đơn 5 hệ thống tự động gỡ yêu cầu đặt cọc. Nếu trong lúc đang gỡ cọc mà tiếp tục bị duyệt bom đơn, bộ đếm hoàn thành sẽ đặt lại về 0.\n")
+                        .append("   - Khi hoàn thành đơn: Tiền cọc 50.000đ do SRAS tạm giữ sẽ được TRỪ TRỰC TIẾP vào hóa đơn cuối cùng và chuyển đủ về cho Gara.\n")
+                        .append("   - Khi hủy đơn có cọc:\n")
+                        .append("     + Hủy TRƯỚC khi Gara xác nhận nhận đơn (đang tạo / đang tìm gara / chờ gara xác nhận), hoặc không tìm được gara / gara từ chối: KHÔNG mất tiền; 50.000đ được bảo lưu vào số dư cọc trên tài khoản khách để tự động dùng cho lần đặt cứu hộ tiếp theo.\n")
+                        .append("     + Hủy SAU khi Gara đã nhận đơn / gán thợ / thợ đang di chuyển: 50.000đ tiền cọc được chuyển bồi hoàn cho Gara đã nhận đơn.\n")
+                        .append("2. HỦY ĐƠN KHI THỢ ĐANG TỚI & XỬ LÝ BOM ĐƠN (CHỜ ≥ 10 PHÚT):\n")
+                        .append("   - Khi thợ đang di chuyển tới hiện trường: khách vẫn có thể hủy đơn. Với đơn không có cọc: nếu hủy dưới 3 phút kể từ lúc thợ xuất phát thì chưa tính bồi hoàn; nếu hủy từ 3 phút trở lên thì hệ thống ghi nhận đối soát và tự động hỗ trợ xăng xe cho Gara (tối đa 2 lượt/tháng theo tỷ lệ bồi hoàn cấu hình, mặc định 30% cước cứu hộ).\n")
+                        .append("   - Khi thợ ĐÃ CÓ MẶT tại hiện trường: khách KHÔNG thể tự hủy đơn trên app.\n")
+                        .append("   - Báo bom đơn: nếu khách không có mặt / không liên lạc được, thợ phải kiên nhẫn chờ và liên hệ tối thiểu 10 phút tại hiện trường mới được bấm Báo bom đơn kèm ảnh bằng chứng. Hồ sơ được gửi Admin đối soát 2 chiều; nếu Admin duyệt, Gara được bồi hoàn xăng xe (mặc định 30% cước cứu hộ, trích từ ngân sách hệ thống hoặc từ tiền cọc nếu đơn có cọc) và khách bị ghi nhận 1 lượt bom đơn.\n");
+            }
+            if (needQuote) {
+                sb.append("3. QUY TRÌNH BÁO GIÁ — SỬA TẠI CHỖ VS KÉO VỀ GARA:\n")
+                        .append("   - Sửa tại chỗ: Chỉ gồm phí cứu hộ/di chuyển + chi phí hạng mục sửa chữa tại chỗ khách đã duyệt; KHÔNG có phí kéo xe và KHÔNG phát sinh chi phí tại gara. (Nếu cần bổ sung hạng mục đơn lẻ ≥ 500.000đ tại chỗ thì vẫn phải chờ khách xác nhận trên app).\n")
+                        .append("   - Kéo xe về Gara: Gồm phí cứu hộ/di chuyển + phí kéo xe (nếu có) + chi phí sửa tại xưởng. Trong quá trình sửa tại xưởng, nếu tổng chi phí phát sinh tại gara đạt từ 500.000đ trở lên (hoặc gara yêu cầu duyệt), hệ thống BẮT BUỘC gửi thông báo chờ khách xác nhận trọn gói trên app trước khi hoàn thành đơn.\n")
+                        .append("   - Từ chối báo giá: Khách có quyền bấm Từ chối báo giá nếu không đồng ý sửa → toàn bộ phí sửa chữa và phí kéo xe về 0đ; khách CHỈ phải thanh toán phí cứu hộ/di chuyển đến hiện trường theo biểu phí niêm yết.\n");
+            }
+            if (needPayment) {
+                sb.append("4. THANH TOÁN TRÊN SRAS:\n")
+                        .append("   - Hỗ trợ 2 hình thức: (a) Tiền mặt trả trực tiếp cho kỹ thuật viên/gara (thợ hoặc chủ gara xác nhận đã thu trên app), và (b) Chuyển khoản ngân hàng qua mã QR động VietQR / PayOS tự động đối soát.\n")
+                        .append("   - Tiền cọc 50.000đ (nếu đơn có cọc) được tự động trừ thẳng vào tổng hóa đơn cuối cùng.\n");
+            }
+            if (needAppFeatures) {
+                sb.append("5. TÍNH NĂNG TRÊN ỨNG DỤNG SRAS:\n")
+                        .append("   - Gọi miễn phí trong app (VoIP): Mở màn hình Theo dõi đơn cứu hộ (từ lúc Gara đã nhận đơn đến khi thanh toán xong), dưới thông tin Chủ gara và Kỹ thuật viên có 3 nút Nhắn tin | Gọi miễn phí | Gọi → bấm 'Gọi miễn phí' để gọi thoại trực tiếp qua internet không tốn cước di động.\n")
+                        .append("   - Khiếu nại & giải trình bom đơn: Khi bị báo bom đơn, khách nhận thông báo và mở màn hình chi tiết/theo dõi đơn để gửi Giải trình (có thể đính kèm ảnh bằng chứng) cho Admin đối soát 2 chiều. Khi cần khiếu nại báo giá sai, chất lượng sửa chữa hoặc thái độ thợ, bấm nút 'Khiếu nại' ngay trên màn hình theo dõi/lịch sử đơn (đính kèm ảnh) và theo dõi tiến trình xử lý trực tiếp trên app.\n")
+                        .append("   - Cứu hộ khẩn cấp vs Chọn gara trực tiếp: Cứu hộ khẩn cấp là chế độ điều phối tự động — hệ thống quét gara đang Online quanh vị trí khách (mở rộng bán kính theo từng bước 10 km), lọc gara khớp loại xe, có thợ & xe cứu hộ rảnh, rồi chấm điểm tổng hợp theo cự ly đường bộ, đánh giá sao, tỷ lệ nhận đơn 30 ngày và số đơn trong ngày để chọn gara tối ưu nhất. Chọn gara trực tiếp là khách tự xem bản đồ/danh sách, so sánh khoảng cách, đánh giá, bảng giá niêm yết và chủ động gửi yêu cầu tới đúng gara mình muốn.\n");
+            }
+            if (needPartner) {
+                sb.append("6. ĐĂNG KÝ ĐỐI TÁC GARA TRÊN SRAS:\n")
+                        .append("   - Điều kiện & hồ sơ (mục Đăng ký đối tác Gara trên app): Tài khoản phải có Số điện thoại hợp lệ và Email đã xác thực OTP; khai báo tên gara, địa chỉ, vị trí tọa độ, năng lực phục vụ (Xe máy / Ô tô / Cả hai); tải lên đủ 4 giấy tờ/hình ảnh: CCCD mặt trước, CCCD mặt sau, Giấy phép ĐKKD và Ảnh mặt tiền gara (AI hỗ trợ kiểm tra hồ sơ trước khi Admin xét duyệt).\n")
+                        .append("   - Chiết khấu hoa hồng: Mặc định 15% trên tổng giá trị đơn hoàn thành (Admin có thể điều chỉnh mức riêng cho từng gara).\n")
+                        .append("   - Số dư ví tín dụng tối thiểu để nhận đơn: 500.000đ (duy trì trong ví tín dụng để đối soát chiết khấu các đơn thu tiền mặt; chỉ nêu thông tin này khi khách hỏi về đăng ký/điều kiện đối tác Gara, KHÔNG nêu lý do ví khi giải thích vì sao một gara cụ thể quanh khách tạm không nhận đơn).\n");
+            }
+        }
+    }
+
+    private void appendLivePricingConfig(StringBuilder sb) {
+        try {
+            List<RescuePricingConfigResponse> configs = pricingConfigService.getAllConfigs();
+            if (configs == null || configs.isEmpty()) {
+                sb.append("• Hiện chưa đọc được cấu hình biểu phí cứu hộ.\n");
+                return;
+            }
+            for (RescuePricingConfigResponse cfg : configs) {
+                if (cfg == null || cfg.getVehicleType() == null) continue;
+                String label = cfg.getVehicleType() == VehicleType.CAR ? "Ô tô" : "Xe máy";
+                double baseKm = cfg.getBaseKm() != null ? cfg.getBaseKm() : 2.0;
+                double tier2Km = cfg.getKmTier2Limit() != null ? cfg.getKmTier2Limit() : 10.0;
+                String nightRange = String.format(Locale.ROOT, "%02d:%02d - %02d:%02d",
+                        cfg.getNightStartHour() != null ? cfg.getNightStartHour() : 22,
+                        cfg.getNightStartMinute() != null ? cfg.getNightStartMinute() : 0,
+                        cfg.getNightEndHour() != null ? cfg.getNightEndHour() : 6,
+                        cfg.getNightEndMinute() != null ? cfg.getNightEndMinute() : 0);
+                boolean holidayOn = Boolean.TRUE.equals(cfg.getHolidaySurgeEnabled())
+                        && cfg.getHolidaySurchargePct() != null && cfg.getHolidaySurchargePct() > 0;
+                int cancelPct = cfg.getCancelCompensationRate() != null
+                        ? (int) Math.round(cfg.getCancelCompensationRate() * 100) : 30;
+
+                sb.append(String.format(Locale.ROOT,
+                        "• %s (cộng dồn 3 bậc km, làm tròn tới 1.000 đ; khung giờ đêm: %s):\n"
+                                + "  + Bậc 1 — Cước mở cửa (≤ %.0f km): Ban ngày %s | Ban đêm %s\n"
+                                + "  + Bậc 2 — Cự ly chuẩn (từ > %.0f km đến %.0f km): Ban ngày %s/km | Ban đêm %s/km\n"
+                                + "  + Bậc 3 — Cự ly xa (> %.0f km): Ban ngày %s/km | Ban đêm %s/km\n"
+                                + "  + Phụ phí ngày lễ/tết: %s\n"
+                                + "  + Tỷ lệ bồi hoàn hủy muộn / bom đơn: %d%% cước cứu hộ\n",
+                        label, nightRange,
+                        baseKm, vnd(cfg.getBaseFareDay()), vnd(cfg.getBaseFareNight()),
+                        baseKm, tier2Km, vnd(cfg.getFeePerKmTier2Day()), vnd(cfg.getFeePerKmTier2Night()),
+                        tier2Km, vnd(cfg.getFeePerKmTier3Day()), vnd(cfg.getFeePerKmTier3Night()),
+                        holidayOn
+                                ? String.format(Locale.ROOT, "ĐANG ÁP DỤNG (+%d%% trên tổng cước cứu hộ)", cfg.getHolidaySurchargePct())
+                                : "Hiện KHÔNG áp dụng (hệ thống chỉ cộng phụ phí lễ khi Ban quản trị bật chế độ phụ thu ngày lễ/tết)",
+                        cancelPct));
+            }
+        } catch (Exception ex) {
+            log.warn("[AiChatGroundingBuilder] Không đọc được cấu hình biểu phí cứu hộ: {}", ex.getMessage());
+            sb.append("• Biểu phí chuẩn tính theo 3 bậc km (≤ 2 km mở cửa, 2-10 km, > 10 km), có khung giờ đêm 22:00 - 06:00 và phụ phí lễ khi bật.\n");
         }
     }
 

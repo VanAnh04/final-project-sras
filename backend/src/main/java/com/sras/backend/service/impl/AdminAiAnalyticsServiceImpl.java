@@ -737,7 +737,7 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
                 .priority("OPTIMIZATION")
                 .category("WALLET")
                 .problemStatement("Khi khách trả tiền mặt, sàn tự động cấn trừ hoa hồng từ Ví Tín Dụng của Gara; cần tránh để số dư ví âm quá lâu.")
-                .proposedAction("Nhắc nhở push notification tự động khi Ví Tín Dụng còn dưới 200.000đ để Gara chủ động nạp thêm, bảo đảm quyền nhận đơn liên tục.")
+                .proposedAction("Nhắc nhở push notification tự động khi Ví Tín Dụng còn dưới 500.000 đ (mức tối thiểu nhận đơn) để Gara chủ động nạp thêm, bảo đảm quyền nhận đơn liên tục.")
                 .expectedImpact("Dòng tiền hoa hồng sàn luôn được bảo toàn 100% và Gara không bị gián đoạn nhận khách.")
                 .build());
 
@@ -1717,8 +1717,9 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
             long credit = g.getCreditBalance() != null ? g.getCreditBalance() : 0L;
             long cash = g.getCashBalance() != null ? g.getCashBalance() : 0L;
 
-            // Điều kiện vi phạm ví: Nợ tiền sàn (credit < 0), hết tiền (credit == 0), hoặc số dư quá thấp (< 200.000 đ)
-            if (credit < 200_000L) {
+            // Điều kiện vi phạm ví: Nợ tiền sàn (credit < 0), hết tiền (credit == 0), hoặc dưới ngưỡng nhận đơn (< 500.000 đ)
+            long minCreditBalance = RescueRequestServiceImpl.MIN_CREDIT_BALANCE_TO_RECEIVE_ORDERS;
+            if (credit < minCreditBalance) {
                 String issueType;
                 String issueSummary;
                 String draftTitle;
@@ -1730,19 +1731,19 @@ public class AdminAiAnalyticsServiceImpl implements AdminAiAnalyticsService {
                     debtAmount = Math.abs(credit);
                     issueSummary = "Đang nợ tiền sàn " + fmt.format(debtAmount);
                     draftTitle = String.format("[Cảnh báo tài chính] Yêu cầu thanh toán nợ phí hoa hồng sàn tại %s", g.getName());
-                    draftBody = String.format("Hệ thống SRAS ghi nhận Ví Tín Dụng của gara %s đang bị âm %s (nợ hoa hồng các ca cứu hộ thu tiền mặt). Để tránh bị tạm ngưng nhận cuốc cứu hộ mới, đề nghị Quý gara nạp tiền hoặc chuyển tiền từ Ví Tiền Mặt sang Ví Tín Dụng để thanh toán công nợ sớm nhất.",
+                    draftBody = String.format("Hệ thống SRAS ghi nhận Ví Tín Dụng của gara %s đang bị âm %s (nợ hoa hồng các ca cứu hộ thu tiền mặt). Để duy trì trạng thái nhận cuốc cứu hộ mới (tối thiểu 500.000 đ), đề nghị Quý gara nạp tiền hoặc chuyển tiền từ Ví Tiền Mặt sang Ví Tín Dụng để thanh toán công nợ sớm nhất.",
                             g.getName(), fmt.format(debtAmount));
                 } else if (credit == 0) {
                     issueType = "ZERO_BALANCE";
                     issueSummary = "Ví ký quỹ hết số dư (0 đ)";
                     draftTitle = String.format("[Cảnh báo tài chính] Ví ký quỹ đã hết số dư tại %s", g.getName());
-                    draftBody = String.format("Số dư Ví Tín Dụng của gara %s hiện tại là 0 đ, không đủ hạn mức khấu trừ hoa hồng để hệ thống phân bổ các đơn cứu hộ mới. Quý gara vui lòng nạp thêm tối thiểu 200.000 đ vào Ví Tín Dụng để duy trì trạng thái sẵn sàng nhận đơn.",
+                    draftBody = String.format("Số dư Ví Tín Dụng của gara %s hiện tại là 0 đ, không đủ hạn mức khấu trừ hoa hồng để hệ thống phân bổ các đơn cứu hộ mới. Quý gara vui lòng nạp thêm tối thiểu 500.000 đ vào Ví Tín Dụng để duy trì trạng thái sẵn sàng nhận đơn.",
                             g.getName());
                 } else {
                     issueType = "LOW_BALANCE";
-                    issueSummary = "Số dư ví sắp hết (" + fmt.format(credit) + " < 200.000 đ)";
-                    draftTitle = String.format("[Nhắc nhở tài chính] Số dư ví ký quỹ sắp hết tại %s", g.getName());
-                    draftBody = String.format("Số dư Ví Tín Dụng của gara %s hiện chỉ còn %s, thấp hơn mức tối thiểu duy trì nhận đơn (200.000 đ). Đề nghị Quý gara chủ động nạp thêm tiền vào ví để tránh bị gián đoạn khi nhận lệnh điều phối cứu hộ từ sàn.",
+                    issueSummary = "Số dư ví dưới ngưỡng nhận đơn (" + fmt.format(credit) + " < 500.000 đ)";
+                    draftTitle = String.format("[Nhắc nhở tài chính] Số dư ví ký quỹ dưới ngưỡng 500.000 đ tại %s", g.getName());
+                    draftBody = String.format("Số dư Ví Tín Dụng của gara %s hiện chỉ còn %s, thấp hơn mức tối thiểu duy trì nhận đơn (500.000 đ). Đề nghị Quý gara chủ động nạp thêm tiền vào ví để tránh bị gián đoạn khi nhận lệnh điều phối cứu hộ từ sàn.",
                             g.getName(), fmt.format(credit));
                 }
 

@@ -58,6 +58,7 @@ import { goongApi } from '../../api/goongApi';
 import { buildNavMapHtml, setPersonJs } from '../../navigation/navMapHtml';
 import { useRescueTarget } from '../../navigation/rescueTarget';
 import { useRescueNavigation } from '../../navigation/useRescueNavigation';
+import { distanceM } from '../../navigation/routeGeometry';
 import { GOONG_MAPTILES_KEY } from '../../config/goong';
 import axiosClient, { resolveFileUrl } from '../../api/axiosClient';
 import { formatVnd, resolveRescueFee } from '../../utils/rescueFee';
@@ -143,9 +144,30 @@ function buildIdleRealMapHtml(lat: number, lng: number) {
   <div id="map"></div>
   <script>
     var __coords = [${lng}, ${lat}];
+    var __animRaf = 0;
     window.setMe = function(la, ln){
-      __coords = [ln, la];
-      if(window.__marker) { window.__marker.setLngLat(__coords); }
+      var from = __coords;
+      var to = [ln, la];
+      if (!window.__marker) { __coords = to; return; }
+      var dLng = to[0] - from[0], dLat = to[1] - from[1];
+      if (Math.abs(dLng) < 1e-6 && Math.abs(dLat) < 1e-6) return;
+      if (__animRaf) { cancelAnimationFrame(__animRaf); __animRaf = 0; }
+      // Quãng xa > ~500m thì nhảy thẳng, còn lại trượt mượt 450ms để chấm không giật
+      if (Math.abs(dLng) > 0.005 || Math.abs(dLat) > 0.005) {
+        __coords = to;
+        window.__marker.setLngLat(to);
+        return;
+      }
+      var start = performance.now(), dur = 450;
+      function step(now) {
+        var t = Math.min(1, (now - start) / dur);
+        var cur = [from[0] + dLng * t, from[1] + dLat * t];
+        __coords = cur;
+        window.__marker.setLngLat(cur);
+        if (t < 1) __animRaf = requestAnimationFrame(step);
+        else __animRaf = 0;
+      }
+      __animRaf = requestAnimationFrame(step);
     };
     window.recenter = function(la, ln){
       if(window.__map) {
@@ -344,6 +366,13 @@ export default function GarageStaffHomeScreen() {
 
   // Vị trí GPS THẬT của thợ (KHÔNG dùng toạ độ mặc định hay toạ độ Gara)
   const [staffPos, setStaffPos] = useState<{ lat: number; lng: number } | null>(null);
+  // Tọa độ khởi tạo WebView bản đồ lúc rảnh (chỉ chốt 1 lần để WebView KHÔNG reload lại HTML khi GPS cập nhật)
+  const [idleMapOrigin, setIdleMapOrigin] = useState<{ lat: number; lng: number } | null>(null);
+  const idleMapOriginRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastStatePosRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastInjectedPosRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastGeocodeRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
+  const lastDbPushAtRef = useRef<number>(0);
   const [myCurrentAddress, setMyCurrentAddress] = useState<string>('Đang định vị vị trí hiện tại của bạn...');
 
   const [staffData, setStaffData] = useState<any>({
@@ -552,6 +581,18 @@ export default function GarageStaffHomeScreen() {
   }, [fetchDashboardData, router]);
 
   // ── 4. LẤY VÀ THEO DÕI VỊ TRÍ GPS THỰC TẾ (KHÔNG DÙNG MẶC ĐỊNH) ──
+  const applyInitialOrUpdatedOrigin = useCallback((lat: number, lng: number) => {
+    if (!idleMapOriginRef.current) {
+      idleMapOriginRef.current = { lat, lng };
+      setIdleMapOrigin({ lat, lng });
+    }
+    const prevState = lastStatePosRef.current;
+    if (!prevState || distanceM(prevState, { lat, lng }) >= 10) {
+      lastStatePosRef.current = { lat, lng };
+      setStaffPos({ lat, lng });
+    }
+  }, []);
+
   const initGpsLocation = useCallback(async () => {
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -566,12 +607,14 @@ export default function GarageStaffHomeScreen() {
       if (lastKnown?.coords) {
         const { latitude, longitude } = lastKnown.coords;
         staffPosRef.current = { lat: latitude, lng: longitude };
-        setStaffPos({ lat: latitude, lng: longitude });
+        applyInitialOrUpdatedOrigin(latitude, longitude);
 
         if (jobRef.current?.id && TRACKING_STATUSES.includes(jobRef.current.status)) {
+          lastDbPushAtRef.current = Date.now();
           rescueApi.updateLocation(jobRef.current.id, latitude, longitude).catch(() => {});
         }
 
+        lastGeocodeRef.current = { lat: latitude, lng: longitude, at: Date.now() };
         goongApi
           .reverseGeocode(latitude, longitude)
           .then((addr) => {
@@ -585,15 +628,18 @@ export default function GarageStaffHomeScreen() {
       if (current?.coords) {
         const { latitude, longitude } = current.coords;
         staffPosRef.current = { lat: latitude, lng: longitude };
-        setStaffPos({ lat: latitude, lng: longitude });
+        lastInjectedPosRef.current = { lat: latitude, lng: longitude };
+        applyInitialOrUpdatedOrigin(latitude, longitude);
 
         if (jobRef.current?.id && TRACKING_STATUSES.includes(jobRef.current.status)) {
+          lastDbPushAtRef.current = Date.now();
           rescueApi.updateLocation(jobRef.current.id, latitude, longitude).catch(() => {});
         }
 
         idleWebRef.current?.injectJavaScript(`window.setMe && window.setMe(${latitude}, ${longitude}); true;`);
         idleWebRef.current?.injectJavaScript(`window.recenter && window.recenter(${latitude}, ${longitude}); true;`);
 
+        lastGeocodeRef.current = { lat: latitude, lng: longitude, at: Date.now() };
         goongApi
           .reverseGeocode(latitude, longitude)
           .then((addr) => {
@@ -604,7 +650,7 @@ export default function GarageStaffHomeScreen() {
     } catch (e: any) {
       console.log('Error getting initial GPS:', e.message);
     }
-  }, []);
+  }, [applyInitialOrUpdatedOrigin]);
 
   useEffect(() => {
     let sub: Location.LocationSubscription | null = null;
@@ -613,36 +659,51 @@ export default function GarageStaffHomeScreen() {
     (async () => {
       await initGpsLocation();
 
-      // Bắt đầu theo dõi di chuyển thời gian thực (liên tục cập nhật từng mét di chuyển)
+      // Theo dõi di chuyển thời gian thực với ngưỡng giãn cách hợp lý (tránh spam re-render & giật bản đồ)
       try {
         sub = await Location.watchPositionAsync(
-          { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 100, distanceInterval: 0 },
+          { accuracy: Location.Accuracy.High, timeInterval: 1500, distanceInterval: 3 },
           (pos) => {
             if (cancelled) return;
             const { latitude, longitude } = pos.coords;
-            staffPosRef.current = { lat: latitude, lng: longitude };
-            setStaffPos({ lat: latitude, lng: longitude });
+            const nextPos = { lat: latitude, lng: longitude };
+            staffPosRef.current = nextPos;
 
-            // Cập nhật vị trí lên webview map (chỉ setMe khi chưa bật dẫn đường bám xe)
+            // Chỉ re-render state khi dịch chuyển >= 10m (hoặc lần đầu) để không làm giật cả màn hình
+            applyInitialOrUpdatedOrigin(latitude, longitude);
+
+            // Chỉ đẩy marker vào WebView khi lệch >= 2m để tránh rung chấm khi đứng yên
+            const prevInjected = lastInjectedPosRef.current;
+            const movedEnoughForPin = !prevInjected || distanceM(prevInjected, nextPos) >= 2;
             const activeJob = jobRef.current;
             const isNavigatingNow = activeJob && (activeJob.status === 'EN_ROUTE' || activeJob.status === 'TOWING');
-            if (!isNavigatingNow) {
-              jobWebRef.current?.injectJavaScript(`window.setMe && window.setMe(${latitude}, ${longitude}); true;`);
-            }
-            idleWebRef.current?.injectJavaScript(`window.setMe && window.setMe(${latitude}, ${longitude}); true;`);
 
-            // Đẩy ngay vị trí GPS mới nhất của nhân viên lên Database (rescue_requests.rescuer_lat/rescuer_lng)
-            if (activeJob?.id && TRACKING_STATUSES.includes(activeJob.status)) {
+            if (movedEnoughForPin) {
+              lastInjectedPosRef.current = nextPos;
+              if (!isNavigatingNow) {
+                jobWebRef.current?.injectJavaScript(`window.setMe && window.setMe(${latitude}, ${longitude}); true;`);
+              }
+              idleWebRef.current?.injectJavaScript(`window.setMe && window.setMe(${latitude}, ${longitude}); true;`);
+            }
+
+            // Đẩy vị trí GPS lên Database tối đa 1 lần mỗi 2.5 giây (khi không dẫn đường; lúc dẫn đường hook nav tự đẩy)
+            const now = Date.now();
+            if (!isNavigatingNow && activeJob?.id && TRACKING_STATUSES.includes(activeJob.status) && now - lastDbPushAtRef.current >= 2500) {
+              lastDbPushAtRef.current = now;
               rescueApi.updateLocation(activeJob.id, latitude, longitude).catch(() => {});
             }
 
-            // Giải mã tên đường thực tế nơi thợ đang đứng
-            goongApi
-              .reverseGeocode(latitude, longitude)
-              .then((addr) => {
-                if (addr && !cancelled) setMyCurrentAddress(addr);
-              })
-              .catch(() => {});
+            // Chỉ giải mã tên đường lại khi đã di chuyển >= 30m và cách lần trước >= 15 giây
+            const lastGeo = lastGeocodeRef.current;
+            if (!lastGeo || (now - lastGeo.at >= 15000 && distanceM(lastGeo, nextPos) >= 30)) {
+              lastGeocodeRef.current = { lat: latitude, lng: longitude, at: now };
+              goongApi
+                .reverseGeocode(latitude, longitude)
+                .then((addr) => {
+                  if (addr && !cancelled) setMyCurrentAddress(addr);
+                })
+                .catch(() => {});
+            }
           }
         );
       } catch {}
@@ -652,9 +713,9 @@ export default function GarageStaffHomeScreen() {
       cancelled = true;
       sub?.remove();
     };
-  }, [initGpsLocation]);
+  }, [initGpsLocation, applyInitialOrUpdatedOrigin]);
 
-  // ── 4.1. ĐỒNG BỘ LIÊN TỤC VỊ TRÍ GPS THỰC TẾ CỦA NHÂN VIÊN LÊN DATABASE KHI CÓ ĐƠN ACTIVE ──
+  // ── 4.1. ĐỒNG BỘ ĐỊNH KỲ VỊ TRÍ GPS THỰC TẾ CỦA NHÂN VIÊN LÊN DATABASE KHI CÓ ĐƠN ACTIVE ──
   const syncingLocationRef = useRef(false);
   useEffect(() => {
     if (!job?.id || !TRACKING_STATUSES.includes(job.status)) return;
@@ -664,7 +725,10 @@ export default function GarageStaffHomeScreen() {
       if (!alive || syncingLocationRef.current) return;
       const pos = staffPosRef.current;
       if (!pos) return;
+      const now = Date.now();
+      if (now - lastDbPushAtRef.current < 2000) return;
       syncingLocationRef.current = true;
+      lastDbPushAtRef.current = now;
       try {
         await rescueApi.updateLocation(job.id, pos.lat, pos.lng);
       } catch {
@@ -674,16 +738,16 @@ export default function GarageStaffHomeScreen() {
       }
     };
 
-    // Đẩy ngay lập tức khi nhận đơn / đổi trạng thái đơn / có toạ độ GPS mới
+    // Đẩy ngay khi nhận đơn / đổi trạng thái đơn
     void pushCurrentGpsToDb();
 
-    // Heartbeat liên tục mỗi 200ms để cập nhật vị trí và thời gian thực (rescuer_lat, rescuer_lng, rescuer_location_at) trên DB
-    const timer = setInterval(pushCurrentGpsToDb, 200);
+    // Heartbeat mỗi 3 giây (đủ real-time cho khách theo dõi mà không nghẽn mạng / lag UI)
+    const timer = setInterval(pushCurrentGpsToDb, 3000);
     return () => {
       alive = false;
       clearInterval(timer);
     };
-  }, [job?.id, job?.status, staffPos?.lat, staffPos?.lng]);
+  }, [job?.id, job?.status]);
 
   // Định vị lại vị trí hiện tại của tôi trên bản đồ
   const handleLocateMe = async () => {
@@ -692,7 +756,8 @@ export default function GarageStaffHomeScreen() {
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
       const { latitude, longitude } = pos.coords;
       staffPosRef.current = { lat: latitude, lng: longitude };
-      setStaffPos({ lat: latitude, lng: longitude });
+      lastInjectedPosRef.current = { lat: latitude, lng: longitude };
+      applyInitialOrUpdatedOrigin(latitude, longitude);
 
       idleWebRef.current?.injectJavaScript(`window.setMe && window.setMe(${latitude}, ${longitude}); true;`);
       idleWebRef.current?.injectJavaScript(`window.recenter && window.recenter(${latitude}, ${longitude}); true;`);
@@ -749,10 +814,10 @@ export default function GarageStaffHomeScreen() {
   const pickupLat = job?.pickupLat;
   const pickupLng = job?.pickupLng;
 
-  // Bản đồ khi có đơn cứu hộ
-  const jobMapHtml = useMemo(() => {
+  // Bản đồ khi có đơn cứu hộ (memo luôn object source để WebView không bị re-evaluate khi state khác đổi)
+  const jobMapSource = useMemo(() => {
     if (pickupLat == null || pickupLng == null) return null;
-    return buildNavMapHtml(pickupLat, pickupLng);
+    return { html: buildNavMapHtml(pickupLat, pickupLng), baseUrl: 'https://cdn.jsdelivr.net/' };
   }, [pickupLat, pickupLng]);
 
   const target = useRescueTarget(job);
@@ -775,11 +840,11 @@ export default function GarageStaffHomeScreen() {
     jobWebRef.current?.injectJavaScript(personJs);
   }, [personJs]);
 
-  // Bản đồ thật khi rảnh: CHỈ TẠO KHI ĐÃ CÓ TOẠ ĐỘ GPS THẬT CỦA THIẾT BỊ
-  const idleMapHtml = useMemo(() => {
-    if (!staffPos) return null;
-    return buildIdleRealMapHtml(staffPos.lat, staffPos.lng);
-  }, [staffPos?.lat, staffPos?.lng]);
+  // Bản đồ thật khi rảnh: CHỈ TẠO HTML 1 LẦN theo tọa độ GPS đầu tiên; mọi cập nhật sau chỉ đẩy qua window.setMe() để không reload WebView
+  const idleMapSource = useMemo(() => {
+    if (!idleMapOrigin) return null;
+    return { html: buildIdleRealMapHtml(idleMapOrigin.lat, idleMapOrigin.lng), baseUrl: 'https://cdn.jsdelivr.net/' };
+  }, [idleMapOrigin]);
 
   // ── 6. LỘ TRÌNH VÀ DẪN ĐƯỜNG TỚI KHÁCH, HOẶC VỀ GARAGE KHI KÉO XE ──
   const navigating = job?.status === 'EN_ROUTE' || target.towing;
@@ -964,11 +1029,11 @@ export default function GarageStaffHomeScreen() {
 
         {/* Bản đồ Goong thật dẫn đường */}
         <View style={styles.mapRegion}>
-          {jobMapHtml ? (
+          {jobMapSource ? (
             <RNWebView
               ref={jobWebRef}
               originWhitelist={['*']}
-              source={{ html: jobMapHtml, baseUrl: 'https://cdn.jsdelivr.net/' }}
+              source={jobMapSource}
               style={styles.map}
               javaScriptEnabled
               domStorageEnabled
@@ -2236,12 +2301,12 @@ export default function GarageStaffHomeScreen() {
 
       {/* ── 3. KHU VỰC BẢN ĐỒ THẬT GOONG MAP (VỊ TRÍ THỰC TẾ) ── */}
       <View style={styles.mapContainer}>
-        {staffPos && idleMapHtml ? (
+        {staffPos && idleMapSource ? (
           <>
             <RNWebView
               ref={idleWebRef}
               originWhitelist={['*']}
-              source={{ html: idleMapHtml, baseUrl: 'https://cdn.jsdelivr.net/' }}
+              source={idleMapSource}
               style={styles.idleMap}
               javaScriptEnabled
               domStorageEnabled

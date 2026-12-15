@@ -679,10 +679,10 @@ export default function CreateQuoteScreen() {
 
   const totalRepairPrice = totalCatalogPrice + customPriceNum;
 
-  // Phí kéo xe về garage (nếu nhân viên đề xuất kéo về garage)
+  // Phí kéo xe về garage (chỉ tính khi nhân viên chọn đề xuất kéo về garage; sửa tại chỗ luôn = 0)
   const towingFeeNum = isTowing
     ? (parseInt(towingFeeInput.replace(/\D/g, ''), 10) || 0)
-    : (job?.towingFee ?? 0);
+    : 0;
 
   // Phí kiểm tra / cứu hộ ban đầu và tổng chi phí dự kiến
   const baseRescueFee = job?.rescueFee ?? (job?.vehicleType === 'CAR' ? 50000 : 30000);
@@ -1487,7 +1487,9 @@ export default function CreateQuoteScreen() {
 
         {/* 6. BẢNG TÍNH CHI PHÍ TỔNG THỂ */}
         <View style={styles.quoteSummaryCard}>
-          <Text style={styles.quoteSummaryTitle}>BẢNG TÍNH CHI PHÍ DỰ KIẾN</Text>
+          <Text style={styles.quoteSummaryTitle}>
+            {isTowing ? 'BẢNG TÍNH CHI PHÍ DỰ KIẾN' : 'BẢNG TÍNH CHI PHÍ SỬA TẠI CHỖ'}
+          </Text>
 
           <View style={styles.quoteSummaryRow}>
             <Text style={styles.quoteSummaryLabel}>1. Phí di chuyển đến (Cố định):</Text>
@@ -1508,7 +1510,7 @@ export default function CreateQuoteScreen() {
           {totalCatalogPrice > 0 && (
             <View style={styles.quoteSummaryRow}>
               <Text style={styles.quoteSummaryLabel}>
-                {towingFeeNum > 0 ? '3.' : '2.'} Dịch vụ sửa chữa (Dự kiến):
+                {towingFeeNum > 0 ? '3.' : '2.'} {isTowing ? 'Dịch vụ sửa chữa (Dự kiến):' : 'Dịch vụ sửa chữa tại chỗ:'}
               </Text>
               <Text style={styles.quoteSummaryVal}>{formatVnd(totalCatalogPrice)}</Text>
             </View>
@@ -1517,7 +1519,7 @@ export default function CreateQuoteScreen() {
           {customPriceNum > 0 && (
             <View style={styles.quoteSummaryRow}>
               <Text style={[styles.quoteSummaryLabel, { color: '#EA580C', fontWeight: '600' }]}>
-                {totalCatalogPrice > 0 ? (towingFeeNum > 0 ? '4.' : '3.') : (towingFeeNum > 0 ? '3.' : '2.')} {customName.trim() || 'Xử lý tại chỗ (Dự kiến)'}:
+                {totalCatalogPrice > 0 ? (towingFeeNum > 0 ? '4.' : '3.') : (towingFeeNum > 0 ? '3.' : '2.')} {customName.trim() || (isTowing ? 'Hạng mục bổ sung (Dự kiến)' : 'Xử lý tại chỗ')}:
               </Text>
               <Text style={[styles.quoteSummaryVal, { color: '#EA580C' }]}>
                 {formatVnd(customPriceNum)}
@@ -1525,7 +1527,7 @@ export default function CreateQuoteScreen() {
             </View>
           )}
 
-          {totalRepairPrice > 0 && (
+          {isTowing && totalRepairPrice > 0 && (
             <View style={{ backgroundColor: '#FFF7ED', padding: 8, borderRadius: 8, marginTop: 6, marginBottom: 4 }}>
               <Text style={{ fontSize: 11, color: '#C2410C', fontStyle: 'italic', lineHeight: 16 }}>
                 ⚠️ Lưu ý: Phí sửa xe mang tính chất DỰ KIẾN vì khi về garage kiểm tra chi tiết có thể phát hiện thêm hư hỏng để thông báo bổ sung cho khách.
@@ -1580,9 +1582,11 @@ export default function CreateQuoteScreen() {
           ) : (
             <View style={styles.quoteSummaryTotalRow}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.quoteSummaryTotalLabel}>TỔNG DỰ KIẾN KHÁCH TRẢ</Text>
+                <Text style={styles.quoteSummaryTotalLabel}>
+                  {isTowing ? 'TỔNG DỰ KIẾN KHÁCH TRẢ' : 'TỔNG CHI PHÍ KHÁCH TRẢ'}
+                </Text>
                 <Text style={styles.quoteSummaryTotalSub}>
-                  (Phí di chuyển + {towingFeeNum > 0 ? 'Kéo xe + ' : ''}Sửa chữa dự kiến)
+                  (Phí di chuyển + {towingFeeNum > 0 ? 'Kéo xe + ' : ''}{isTowing ? 'Sửa chữa dự kiến' : 'Sửa chữa tại chỗ'})
                 </Text>
               </View>
               <Text style={styles.quoteSummaryTotalVal}>{formatVnd(grandTotal)}</Text>
@@ -1658,7 +1662,7 @@ export default function CreateQuoteScreen() {
               ) : null}
               <View style={styles.quoteModalSummaryRow}>
                 <Text style={styles.quoteModalLabel}>
-                  Phí sửa chữa & phụ tùng (Dự kiến):
+                  {isTowing ? 'Phí sửa chữa & phụ tùng (Dự kiến):' : 'Phí sửa chữa & phụ tùng tại chỗ:'}
                 </Text>
                 <Text style={[styles.quoteModalVal, { color: preparedItems.length === 0 ? '#64748B' : '#0F172A' }]}>
                   {formatVnd(totalRepairPrice)}
@@ -1692,7 +1696,9 @@ export default function CreateQuoteScreen() {
                 </>
               ) : (
                 <View style={styles.quoteModalSummaryRow}>
-                  <Text style={styles.quoteModalGrandLabel}>TỔNG DỰ KIẾN:</Text>
+                  <Text style={styles.quoteModalGrandLabel}>
+                    {isTowing ? 'TỔNG DỰ KIẾN:' : 'TỔNG CHI PHÍ:'}
+                  </Text>
                   <Text style={styles.quoteModalGrandVal}>{formatVnd(grandTotal)}</Text>
                 </View>
               )}
@@ -1700,7 +1706,13 @@ export default function CreateQuoteScreen() {
 
             <View style={{ backgroundColor: '#FFFBEB', padding: 10, borderRadius: 10, marginVertical: 6 }}>
               <Text style={{ fontSize: 11, color: '#B45309', lineHeight: 16 }}>
-                💡 Chi phí sửa chữa là <Text style={{ fontWeight: '800' }}>dự kiến</Text>. Khi đưa xe về garage kiểm tra chi tiết, nếu có phát sinh thêm hư hỏng, nhân viên có thể bổ sung và thông báo cho khách hàng.
+                {isTowing ? (
+                  <>
+                    💡 Chi phí sửa chữa là <Text style={{ fontWeight: '800' }}>dự kiến</Text>. Khi đưa xe về garage kiểm tra chi tiết, nếu có phát sinh thêm hư hỏng, nhân viên có thể bổ sung và thông báo cho khách hàng.
+                  </>
+                ) : (
+                  '💡 Phiếu báo giá sửa chữa trực tiếp tại hiện trường (không kéo về garage). Khách hàng duyệt xong bạn sẽ tiến hành sửa ngay.'
+                )}
               </Text>
             </View>
 

@@ -762,21 +762,17 @@ public class RescueRequestServiceImpl implements RescueRequestService {
 
                 if (autoCompCount < 2) {
                     double compRate = 0.30;
-                    long minComp = 20000L;
                     if (req.getVehicleType() != null) {
                         RescuePricingConfig cfg = rescuePricingConfigRepository
                                 .findByVehicleTypeAndIsDeletedFalse(req.getVehicleType()).orElse(null);
-                        if (cfg != null) {
-                            if (cfg.getCancelCompensationRate() != null)
-                                compRate = cfg.getCancelCompensationRate();
-                            if (cfg.getMinCancelCompensation() != null)
-                                minComp = cfg.getMinCancelCompensation();
+                        if (cfg != null && cfg.getCancelCompensationRate() != null) {
+                            compRate = cfg.getCancelCompensationRate();
                         }
                     }
                     long baseFee = req.getRescueFee() != null && req.getRescueFee() > 0 ? req.getRescueFee()
                             : (req.getTotalAmount() != null && req.getTotalAmount() > 0 ? req.getTotalAmount()
                                     : 50000L);
-                    long compensationAmount = Math.max(minComp, Math.round(baseFee * compRate));
+                    long compensationAmount = Math.round(baseFee * compRate);
 
                     long currentCash = g.getCashBalance() != null ? g.getCashBalance() : 0L;
                     long newCash = currentCash + compensationAmount;
@@ -984,20 +980,16 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         }
 
         double compRate = 0.30;
-        long minComp = 20000L;
         if (req.getVehicleType() != null) {
             RescuePricingConfig cfg = rescuePricingConfigRepository
                     .findByVehicleTypeAndIsDeletedFalse(req.getVehicleType()).orElse(null);
-            if (cfg != null) {
-                if (cfg.getCancelCompensationRate() != null)
-                    compRate = cfg.getCancelCompensationRate();
-                if (cfg.getMinCancelCompensation() != null)
-                    minComp = cfg.getMinCancelCompensation();
+            if (cfg != null && cfg.getCancelCompensationRate() != null) {
+                compRate = cfg.getCancelCompensationRate();
             }
         }
         long baseFee = req.getRescueFee() != null && req.getRescueFee() > 0 ? req.getRescueFee()
                 : (req.getTotalAmount() != null && req.getTotalAmount() > 0 ? req.getTotalAmount() : 50000L);
-        long suggestedCompAmount = Math.max(minComp, Math.round(baseFee * compRate));
+        long suggestedCompAmount = Math.round(baseFee * compRate);
 
         req.setStatus(RescueStatus.CANCELLED);
         req.setCancelledBy(CancelledBy.GARAGE);
@@ -2014,10 +2006,10 @@ public class RescueRequestServiceImpl implements RescueRequestService {
                 req.setRescueFee(inspectionFeeNum.longValue());
             }
         }
-        if (towingFeeNum != null && towingFeeNum.longValue() > 0) {
-            req.setTowingFee(towingFeeNum.longValue());
-        } else if (!isTowing) {
+        if (!isTowing) {
             req.setTowingFee(0L);
+        } else if (towingFeeNum != null && towingFeeNum.longValue() > 0) {
+            req.setTowingFee(towingFeeNum.longValue());
         }
 
         req.setServiceFee(repairSum);

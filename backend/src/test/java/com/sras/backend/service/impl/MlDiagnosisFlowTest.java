@@ -356,7 +356,7 @@ class MlDiagnosisFlowTest {
 
         assertTrue(res.getInvalidImage());
         assertEquals("OTHER", res.getSuggestedIssueType());
-        assertTrue(res.getDiagnosedIssue().startsWith("Ảnh không hợp lệ"), res.getDiagnosedIssue());
+        assertEquals("Chỉ gửi ảnh của phương tiện gặp vấn đề, không gửi ảnh khác", res.getDiagnosedIssue());
         verify(geminiApiKeyProvider, never()).executeWithFailover(any());
     }
 
@@ -388,7 +388,9 @@ class MlDiagnosisFlowTest {
         AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("CAR", "Toyota Vios", "thủng lốp"));
 
         assertTrue(res.getInvalidImage());
-        assertTrue(res.getDiagnosedIssue().contains("ảnh là xe máy"), res.getDiagnosedIssue());
+        assertFalse(res.getInvalidDescription());
+        assertEquals("Ảnh và mô tả không khớp trên 1 loại phương tiện", res.getDiagnosedIssue());
+        assertTrue(res.getEmergencyAdvice().contains("hình ảnh gửi lên lại là xe máy"), res.getEmergencyAdvice());
     }
 
     @Test
@@ -399,8 +401,8 @@ class MlDiagnosisFlowTest {
 
         assertTrue(res.getInvalidImage());
         assertEquals("CAR", res.getImageVehicleType());
-        assertTrue(res.getDiagnosedIssue().contains("ảnh là ô tô"), res.getDiagnosedIssue());
-        assertTrue(res.getEmergencyAdvice().contains("đổi loại xe thành ô tô"), res.getEmergencyAdvice());
+        assertEquals("Ảnh và mô tả không khớp trên 1 loại phương tiện", res.getDiagnosedIssue());
+        assertTrue(res.getEmergencyAdvice().contains("hình ảnh gửi lên lại là ô tô"), res.getEmergencyAdvice());
         verify(geminiApiKeyProvider, never()).executeWithFailover(any());
     }
 
@@ -425,8 +427,8 @@ class MlDiagnosisFlowTest {
 
         assertTrue(res.getInvalidDescription());
         assertFalse(res.getInvalidImage());
-        assertTrue(res.getDiagnosedIssue().contains("mô tả nói về ô tô"), res.getDiagnosedIssue());
-        assertTrue(res.getEmergencyAdvice().contains("đổi loại xe thành ô tô"), res.getEmergencyAdvice());
+        assertEquals("Ảnh và mô tả không khớp trên 1 loại phương tiện", res.getDiagnosedIssue());
+        assertTrue(res.getEmergencyAdvice().contains("lại nói về ô tô"), res.getEmergencyAdvice());
         verify(geminiApiKeyProvider, never()).executeWithFailover(any());
     }
 
@@ -439,7 +441,8 @@ class MlDiagnosisFlowTest {
 
         assertTrue(res.getInvalidImage());
         assertFalse(res.getInvalidDescription());
-        assertTrue(res.getDiagnosedIssue().contains("ảnh là xe máy"), res.getDiagnosedIssue());
+        assertEquals("Ảnh và mô tả không khớp trên 1 loại phương tiện", res.getDiagnosedIssue());
+        assertTrue(res.getEmergencyAdvice().contains("hình ảnh gửi lên lại là xe máy"), res.getEmergencyAdvice());
         verify(geminiApiKeyProvider, never()).executeWithFailover(any());
     }
 
@@ -534,6 +537,18 @@ class MlDiagnosisFlowTest {
         assertEquals("DEAD_BATTERY", res.getSuggestedIssueType());
         assertFalse(res.getSuggestedService().toLowerCase().contains("xăng"), res.getSuggestedService());
         assertTrue(res.getTroubleshootingSteps().get(0).contains("Xe điện không dùng xăng"));
+    }
+
+    @Test
+    void electricVehicleWithExplicitPetrolBikeDescriptionIsStillInvalid() throws Exception {
+        // "hết xăng" chỉ được hiểu là hết pin; mô tả nói rõ xe máy xăng thì vẫn chặn như trước
+        mlReturns(mlv("OUT_OF_FUEL", 0.98, false, "TEXT", "NO_PHOTO", "NOT_MENTIONED"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("MOTORBIKE", "VinFast Evo200", "xe máy xăng của tôi hết xăng"));
+
+        assertTrue(res.getInvalidDescription());
+        assertEquals("OTHER", res.getSuggestedIssueType());
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
     }
 
     @Test
