@@ -65,8 +65,9 @@ luận cuối + `imageVehicleType` + `symptomVehicleType`).
 
 Kèm theo kết luận: `imageVehicleType` — gộp loại xe các ảnh mô hình loại xe chắc chắn (≥ ngưỡng trong
 `vehicle_v1.json`; lẫn ô tô và xe máy ⇒ `UNCLEAR`; có cả ảnh xe lẫn ảnh không phải xe ⇒ lấy loại xe; chưa có mô hình
-⇒ `UNCLEAR`; "không phải ảnh xe" cần cả mô hình sự cố cũng chắc `INVALID` — ảnh cận vết xước ô tô bị chặn nhầm
-7/300 → 1/300, ảnh không phải xe vẫn bắt 297/300) và `symptomVehicleType` — luật `detect_vehicle()` (bỏ qua xe của bên kia: "bị ô tô quẹt", "tránh xe máy";
+⇒ `UNCLEAR`; "không phải ảnh xe" cần mô hình sự cố không phản bác: nghiêng về `INVALID`, hoặc mô hình loại xe chắc
+≥ 0,7 và mô hình sự cố không thấy va chạm / lốp xẹp — ảnh cận vết xước ô tô không bị chặn; đo 2026-12-15 trên 250
+ảnh/lớp: chặn nhầm ảnh xe 0/1.500, ảnh máy tính / màn hình thật 5/6, luật cũ "cả 2 cùng chắc" chỉ 1/6) và `symptomVehicleType` — luật `detect_vehicle()` (bỏ qua xe của bên kia: "bị ô tô quẹt", "tránh xe máy";
 "xe máy dầu" là ô tô diesel). Backend dùng 2 trường này để báo ảnh / mô tả không hợp lệ giống Gemini.
 
 Bảo mật: chỉ chạy nội bộ (không mở cổng ra Internet), khóa `X-ML-Key` so bằng `hmac.compare_digest`, giới hạn

@@ -1061,6 +1061,41 @@ export default function CustomerHome() {
           </View>
         </LinearGradient>
 
+        {/* CHẨN ĐOÁN CỨU HỘ BẰNG AI — chụp ảnh + chọn loại xe + mô tả ⇒ AI chẩn đoán (màn ai-diagnose) */}
+        <LinearGradient
+          colors={['#fdba74', '#f97316', '#ea580c']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={[styles.hero, styles.aiHero]}
+        >
+          <View style={styles.heroTextCol}>
+            <View style={styles.heroBadge}>
+              <Sparkles size={13} color="#ffffff" strokeWidth={2.6} />
+              <Text style={styles.heroBadgeText}>Trợ lý AI</Text>
+            </View>
+            <Text style={styles.heroTitle}>Chưa rõ xe bị gì?{'\n'}Để AI chẩn đoán giúp bạn!</Text>
+            <Text style={styles.heroSub}>Chụp ảnh · Chọn loại xe · Mô tả sự cố</Text>
+
+            <TouchableOpacity
+              style={styles.heroCta}
+              onPress={() => router.push('/customer/ai-diagnose' as any)}
+              activeOpacity={0.9}
+            >
+              <Text style={[styles.heroCtaText, styles.aiHeroCtaText]}>Chẩn đoán cứu hộ bằng AI</Text>
+              <ArrowRight size={16} color="#ea580c" strokeWidth={2.8} />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.heroArt}>
+            <View style={styles.heroPin}>
+              <Camera size={20} color="#ffffff" strokeWidth={2.6} />
+            </View>
+            <View style={styles.heroTruckCircle}>
+              <Cpu size={50} color="#ffffff" strokeWidth={1.7} />
+            </View>
+          </View>
+        </LinearGradient>
+
         {/* BẢN ĐỒ GARA GẦN ĐÂY (ONLINE) */}
         <NearbyGaragesMap />
 
@@ -1745,6 +1780,9 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   heroCtaText: { fontSize: 13.5, fontWeight: '900', color: '#ea580c' },
+  // Cùng tông cam với banner "Gọi cứu hộ ngay", sáng hơn một chút để phân biệt 2 card
+  aiHero: { marginTop: 14 },
+  aiHeroCtaText: { color: '#ea580c' },
   heroArt: { width: 96, height: 110, alignItems: 'center', justifyContent: 'center' },
   heroPin: { position: 'absolute', top: 0, right: 14, zIndex: 2 },
   heroTruckCircle: {

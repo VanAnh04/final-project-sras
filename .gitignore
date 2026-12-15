@@ -63,3 +63,6 @@ ml/.venv/
 ml/data/
 ml/.pytest_cache/
 **/.ipynb_checkpoints/
+
+# File làm việc của taste-skill (bảng hướng thiết kế, ảnh chụp kiểm tra)
+.taste-skill/

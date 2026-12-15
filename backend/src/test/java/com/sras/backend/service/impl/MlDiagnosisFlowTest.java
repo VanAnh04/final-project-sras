@@ -417,7 +417,35 @@ class MlDiagnosisFlowTest {
     }
 
     @Test
-    void unclearPhotoAndMatchingVehicleAreDiagnosedNormally() {
+    void motorbikePhotoButCarDescriptionWhenMotorbikeIsChosenIsInvalidDescription() throws Exception {
+        // Ảnh đúng xe máy đã chọn, nhưng mô tả lại nói về ô tô ⇒ chặn ở mô tả
+        mlReturns(mlv("FLAT_TIRE", 0.9, false, "TEXT", "MOTORBIKE", "CAR"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("MOTORBIKE", "Honda Vision", "ô tô của tôi bị thủng lốp"));
+
+        assertTrue(res.getInvalidDescription());
+        assertFalse(res.getInvalidImage());
+        assertTrue(res.getDiagnosedIssue().contains("mô tả nói về ô tô"), res.getDiagnosedIssue());
+        assertTrue(res.getEmergencyAdvice().contains("đổi loại xe thành ô tô"), res.getEmergencyAdvice());
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
+    }
+
+    @Test
+    void motorbikePhotoAndCarDescriptionWhenCarIsChosenIsInvalidImage() throws Exception {
+        // Mô tả đúng ô tô đã chọn, nhưng ảnh là xe máy ⇒ chặn ở ảnh (ảnh được kiểm tra trước)
+        mlReturns(mlv("FLAT_TIRE", 0.9, false, "TEXT", "MOTORBIKE", "CAR"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("CAR", "Toyota Vios", "ô tô của tôi bị thủng lốp"));
+
+        assertTrue(res.getInvalidImage());
+        assertFalse(res.getInvalidDescription());
+        assertTrue(res.getDiagnosedIssue().contains("ảnh là xe máy"), res.getDiagnosedIssue());
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
+    }
+
+    @Test
+    void unclearPhotoKeepsMlResultWhenGeminiUnavailable() {
+        // Gemini không trả lời (không có key / lỗi) ⇒ ảnh chưa xác minh vẫn không bị chặn, dùng kết quả ML
         mlReturns(mlv("FLAT_TIRE", 0.9, false, "TEXT", "UNCLEAR", "CAR"));
 
         AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("CAR", "Mazda 3", "ô tô bị thủng lốp"));
@@ -426,6 +454,29 @@ class MlDiagnosisFlowTest {
         assertFalse(res.getInvalidDescription());
         assertEquals("FLAT_TIRE", res.getSuggestedIssueType());
         assertEquals(GeminiAiDiagnosisServiceImpl.SOURCE_ML, res.getDiagnosisSource());
+    }
+
+    @Test
+    void unclearPhotoWithTextOnlyConclusionAsksGeminiToCheckPhoto() throws Exception {
+        // vd. ảnh chụp màn hình máy tính: mô hình loại xe không nhận ra xe, kết luận chỉ dựa vào chữ "xe không nổ máy"
+        mlReturns(mlv("ENGINE_FAILURE", 0.92, false, "TEXT", "UNCLEAR", "NOT_MENTIONED"));
+        geminiReturns("OTHER");
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("MOTORBIKE", "Honda Vision", "xe không nổ máy"));
+
+        verify(geminiApiKeyProvider).executeWithFailover(any());
+        assertEquals(GeminiAiDiagnosisServiceImpl.SOURCE_GEMINI, res.getDiagnosisSource());
+        assertTrue(res.getAiFlags().contains(GeminiAiDiagnosisServiceImpl.FLAG_ESCALATED));
+    }
+
+    @Test
+    void recognisedVehiclePhotoWithConfidentTextDoesNotAskGemini() throws Exception {
+        mlReturns(mlv("ENGINE_FAILURE", 0.92, false, "TEXT", "MOTORBIKE", "NOT_MENTIONED"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("MOTORBIKE", "Honda Vision", "xe không nổ máy"));
+
+        assertEquals(GeminiAiDiagnosisServiceImpl.SOURCE_ML, res.getDiagnosisSource());
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
     }
 
     @Test

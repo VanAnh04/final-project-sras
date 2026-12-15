@@ -32,6 +32,7 @@ log = logging.getLogger("ml-service")
 TEXT_THRESHOLD = 0.4   # notebook 01: trên ngưỡng này test đúng ~96% (bao phủ 83%)
 IMAGE_THRESHOLD = 0.7  # notebook 02: trên ngưỡng này test đúng ~99% (bao phủ 92%)
 VEHICLE_THRESHOLD = 0.85  # mặc định khi vehicle_v1.json chưa ghi ngưỡng (notebook 03 chọn theo precision ≥ 98%)
+NOT_VEHICLE_SURE = 0.7  # mô hình loại xe chắc tới mức này thì chặn "không phải xe" dù mô hình sự cố chưa chắc INVALID
 
 # Lớp ảnh nào là bằng chứng cho nhãn sự cố nào
 IMAGE_EVIDENCE = {"FLAT_TIRE": "FLAT_TIRE", "ACCIDENT": "ACCIDENT"}
@@ -81,20 +82,32 @@ def _prediction(probs: np.ndarray, classes: list[str], names_vi: dict, threshold
     )
 
 
+def _confirms_not_vehicle(vehicle: Prediction, damage: Prediction) -> bool:
+    """Mô hình sự cố có xác nhận "ảnh này không phải xe" của mô hình loại xe không (xem vehicle_type())."""
+    if vehicle.uncertain:
+        return False
+    if damage.label == "INVALID":
+        return True
+    return vehicle.confidence >= NOT_VEHICLE_SURE and damage.label not in IMAGE_EVIDENCE
+
+
 def vehicle_type(preds: list[Prediction], image_count: int, damages: list[Prediction] | None = None) -> str:
     """
     Gộp loại xe của nhiều ảnh. Chỉ tính ảnh mô hình chắc chắn; còn lẫn ô tô với xe máy thì UNCLEAR (không chặn).
     Có cả ảnh xe lẫn ảnh không phải xe thì lấy loại xe (khách lỡ gửi thêm 1 ảnh linh tinh không bị từ chối).
 
-    "Không phải ảnh xe" cần CẢ HAI mô hình đồng ý (damages = kết quả mô hình sự cố của cùng các ảnh): ảnh chụp rất cận
-    vết xước ô tô bị mô hình loại xe coi là "không phải xe" 7/300 ảnh, cả 2 cùng đồng ý chỉ còn 1/300; ảnh không
-    phải xe thật vẫn bắt được 297/300.
+    "Không phải ảnh xe" cần mô hình sự cố (damages, cùng thứ tự ảnh) không phản bác: ảnh chụp rất cận vết xước ô tô bị
+    mô hình loại xe coi là "không phải xe" 7/300 ảnh, nên chỉ chặn khi (a) mô hình sự cố cũng nghiêng về INVALID
+    (nhãn cao nhất, không cần vượt ngưỡng), hoặc (b) mô hình loại xe chắc >= NOT_VEHICLE_SURE và mô hình sự cố không
+    thấy va chạm / lốp xẹp. Trước đây đòi INVALID vượt ngưỡng 0.7 ⇒ ảnh chụp màn hình / máy tính (INVALID chỉ
+    0.39-0.69) lọt qua thành UNCLEAR rồi vẫn được chẩn đoán. Đo lại 250 ảnh mỗi lớp: chặn nhầm ảnh xe 0/1500,
+    bắt ảnh không phải xe 500/500, ảnh máy tính thật 5/6 (luật cũ 1/6).
     """
     if image_count == 0:
         return NO_PHOTO
     if damages is not None:
-        preds = [p if p.label != "NOT_VEHICLE" or (d.label == "INVALID" and not d.uncertain)
-                 else Prediction(p.label, p.label_vi, p.confidence, True, p.top)  # 1 mô hình nói ⇒ coi như chưa chắc
+        preds = [p if p.label != "NOT_VEHICLE" or _confirms_not_vehicle(p, d)
+                 else Prediction(p.label, p.label_vi, p.confidence, True, p.top)  # mô hình sự cố phản bác ⇒ chưa chắc
                  for p, d in zip(preds, damages)]
     sure = {p.label for p in preds if not p.uncertain and p.label != "UNCLEAR"}
     kinds = sure - {"NOT_VEHICLE"}

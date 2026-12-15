@@ -116,11 +116,24 @@ def test_vehicle_type_unsure_or_closeup_is_unclear():
     assert vehicle_type([vehicle("CAR", 0.6), vehicle("UNCLEAR", 0.99)], 2) == "UNCLEAR"
 
 
-def test_not_vehicle_needs_both_models_to_agree():
-    # Mô hình sự cố thấy va chạm (ảnh cận vết xước ô tô) ⇒ không kết luận "không phải xe"
+def test_not_vehicle_blocked_unless_damage_model_objects():
+    # Mô hình sự cố thấy va chạm / lốp xẹp (ảnh cận vết xước ô tô) ⇒ không kết luận "không phải xe"
     assert vehicle_type([vehicle("NOT_VEHICLE", 0.9)], 1, [image("ACCIDENT", 0.86)]) == "UNCLEAR"
-    assert vehicle_type([vehicle("NOT_VEHICLE", 0.9)], 1, [image("INVALID", 0.6)]) == "UNCLEAR"
+    assert vehicle_type([vehicle("NOT_VEHICLE", 0.9)], 1, [image("FLAT_TIRE", 0.5)]) == "UNCLEAR"
     assert vehicle_type([vehicle("NOT_VEHICLE", 0.9)], 1, [image("INVALID", 0.84)]) == "NOT_VEHICLE"
+
+
+def test_screen_photo_is_not_vehicle_even_when_damage_model_unsure():
+    # Ngưỡng thật của vehicle_v1 là 0.5 (models/vehicle_v1.json), không phải 0.85 mặc định
+    def vehicle_v1(label: str, confidence: float) -> Prediction:
+        return pred(label, confidence, 0.5)
+
+    # Ảnh chụp máy tính / màn hình: mô hình sự cố chỉ nghiêng về INVALID dưới ngưỡng — trước đây lọt qua thành UNCLEAR
+    assert vehicle_type([vehicle_v1("NOT_VEHICLE", 0.6)], 1, [image("INVALID", 0.39)]) == "NOT_VEHICLE"
+    # Mô hình loại xe chắc >= 0.7, mô hình sự cố chỉ thấy "xe bình thường" (không phải bằng chứng xe) ⇒ vẫn chặn
+    assert vehicle_type([vehicle_v1("NOT_VEHICLE", 0.75)], 1, [image("NO_VISIBLE_DAMAGE", 0.44)]) == "NOT_VEHICLE"
+    # Mô hình loại xe chưa đủ chắc và mô hình sự cố không nói INVALID ⇒ không chặn
+    assert vehicle_type([vehicle_v1("NOT_VEHICLE", 0.6)], 1, [image("NO_VISIBLE_DAMAGE", 0.44)]) == "UNCLEAR"
 
 
 def test_vehicle_kind_does_not_need_damage_model():

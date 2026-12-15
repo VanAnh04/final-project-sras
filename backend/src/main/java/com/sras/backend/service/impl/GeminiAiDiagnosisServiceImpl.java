@@ -508,12 +508,14 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             return withMlSource(checked, ml);
         }
 
-        // 2. ML chắc chắn
-        if (!ml.uncertain() && !ml.hasFlag(MlServiceClient.FLAG_CONFLICT)) {
+        // 2. ML chắc chắn — trừ khi có ảnh mà ML không nhận ra xe trong ảnh và ảnh cũng không góp vào kết luận
+        //    (kết luận chỉ dựa vào chữ): ảnh có thể không phải xe (chụp màn hình, đồ vật...) ⇒ để Gemini xem ảnh
+        boolean photoUnverified = photosSent && !imageEvidence && !"CAR".equals(imageType) && !"MOTORBIKE".equals(imageType);
+        if (!ml.uncertain() && !ml.hasFlag(MlServiceClient.FLAG_CONFLICT) && !photoUnverified) {
             return checked;
         }
 
-        // 3. ML không chắc / mâu thuẫn ⇒ hỏi Gemini
+        // 3. ML không chắc / mâu thuẫn / ảnh chưa xác minh được ⇒ hỏi Gemini
         if (mlServiceClient.isEscalateToGemini()) {
             Optional<AiDiagnosisResponse> reviewed = gemini.get();
             if (reviewed.isPresent()) {

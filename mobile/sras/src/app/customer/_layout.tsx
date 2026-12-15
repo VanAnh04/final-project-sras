@@ -191,6 +191,7 @@ export default function CustomerTabsLayout() {
       <Tabs.Screen name="change-password" options={{ tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="wallet" options={{ title: 'Ví SRAS Pay', tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="ai-chat" options={{ tabBarStyle: { display: 'none' } }} />
+      <Tabs.Screen name="ai-diagnose" options={{ tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="garage-detail" options={{ tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="notifications" options={{ title: 'Thông báo', tabBarStyle: { display: 'none' } }} />
     </Tabs>
