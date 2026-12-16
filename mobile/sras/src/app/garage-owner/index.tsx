@@ -15,17 +15,14 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
+const RNWebView = WebView as any;
 import { Image } from "expo-image";
 import * as Location from "expo-location";
-import { useRouter, useFocusEffect } from "expo-router";
+import { useRouter, useFocusEffect, useLocalSearchParams } from "expo-router";
 import axiosClient from "../../api/axiosClient";
 import { garageApi } from "../../api/garageApi";
 import { notificationApi, NotificationDto } from "../../api/notificationApi";
-import GarageSystemAlertsModal, {
-  isGarageWarningNotification,
-  formatRelativeTime,
-  getWarningCategoryInfo,
-} from "../../components/GarageSystemAlertsModal";
+import GarageSystemAlertsModal from "../../components/GarageSystemAlertsModal";
 import { GOONG_MAPTILES_KEY } from "../../config/goong";
 import {
   Power,
@@ -45,7 +42,6 @@ import {
   AlertTriangle,
   ChevronRight,
   Bell,
-  ShieldAlert,
   X,
 } from "lucide-react-native";
 
@@ -138,6 +134,28 @@ export default function GarageOwnerHomeScreen() {
   const [showAlertsModal, setShowAlertsModal] = useState(false);
   const [selectedAlertNotif, setSelectedAlertNotif] = useState<NotificationDto | null>(null);
 
+  const homeParams = useLocalSearchParams<{ openNotif?: string; notifId?: string }>();
+
+  useEffect(() => {
+    if (homeParams.openNotif === '1') {
+      const targetNotifId = homeParams.notifId ? Number(homeParams.notifId) : null;
+      (async () => {
+        try {
+          const list = await notificationApi.getRecent();
+          if (Array.isArray(list)) {
+            setNotifications(list);
+            if (targetNotifId) {
+              const matched = list.find((n) => Number(n.id) === targetNotifId) || null;
+              setSelectedAlertNotif(matched);
+            }
+          }
+        } catch {}
+        setShowAlertsModal(true);
+      })();
+      router.setParams({ openNotif: undefined, notifId: undefined });
+    }
+  }, [homeParams.openNotif, homeParams.notifId]);
+
   const mapHtml = useMemo(() => buildHomeMapHtml(DEFAULT.lat, DEFAULT.lng), []);
 
   const fetchNotifications = async () => {
@@ -167,19 +185,9 @@ export default function GarageOwnerHomeScreen() {
     } catch {}
   };
 
-  const garageWarnings = useMemo(
-    () => notifications.filter((n) => isGarageWarningNotification(n)),
-    [notifications]
-  );
-
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.isRead).length,
     [notifications]
-  );
-
-  const featuredWarning = useMemo(
-    () => garageWarnings.find((n) => !n.isRead) || null,
-    [garageWarnings]
   );
 
   const fetchDashboard = async () => {
@@ -397,7 +405,7 @@ export default function GarageOwnerHomeScreen() {
       label: "Nhân viên",
       Icon: Users,
       badge: 0,
-      onPress: () => router.push("/garage-owner/staff"),
+      onPress: () => router.push({ pathname: "/garage-owner/staff", params: { from: "index" } }),
     },
     {
       key: "wallet",
@@ -469,7 +477,7 @@ export default function GarageOwnerHomeScreen() {
       <View style={{ flex: 1 }}>
         {/* MAP */}
         <View style={[styles.mapWrap, { height: mapH }]}>
-          <WebView
+          <RNWebView
             ref={webRef}
             originWhitelist={["*"]}
             source={{ html: mapHtml, baseUrl: "https://cdn.jsdelivr.net/" }}
@@ -479,7 +487,7 @@ export default function GarageOwnerHomeScreen() {
             startInLoadingState
             mixedContentMode="always"
             setSupportMultipleWindows={false}
-            onMessage={(e) => {
+            onMessage={(e: any) => {
               try {
                 const d = JSON.parse(e.nativeEvent.data);
                 if (d?.type === "log") console.log("[home-map]", d.message);
@@ -556,81 +564,6 @@ export default function GarageOwnerHomeScreen() {
               />
             }
           >
-            {/* Đề xuất phân tích & Cảnh báo khắc phục từ Quản trị viên hệ thống */}
-            {featuredWarning && (
-              <View style={styles.systemWarningCard}>
-                <View style={styles.systemWarningTop}>
-                  <View style={styles.systemWarningBadgeRow}>
-                    <View style={styles.systemWarningBadge}>
-                      <ShieldAlert size={13} color="#dc2626" strokeWidth={2.5} />
-                      <Text style={styles.systemWarningBadgeText}>
-                        {getWarningCategoryInfo(featuredWarning).badgeLabel}
-                      </Text>
-                    </View>
-                    {!featuredWarning.isRead && (
-                      <View style={styles.systemWarningNewPill}>
-                        <Text style={styles.systemWarningNewText}>CẦN KHẮC PHỤC</Text>
-                      </View>
-                    )}
-                  </View>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <Text style={styles.systemWarningTime}>
-                      {formatRelativeTime(featuredWarning.createdAt)}
-                    </Text>
-                    <TouchableOpacity
-                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                      onPress={() => handleMarkNotificationRead(featuredWarning.id)}
-                      style={{ padding: 2 }}
-                    >
-                      <X size={16} color="#94a3b8" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-
-                <Text style={styles.systemWarningTitle}>
-                  {featuredWarning.title}
-                </Text>
-
-                <Text style={styles.systemWarningBody} numberOfLines={4}>
-                  {featuredWarning.body}
-                </Text>
-
-                <View style={styles.systemWarningActions}>
-                  <TouchableOpacity
-                    style={styles.systemWarningPrimaryBtn}
-                    activeOpacity={0.88}
-                    onPress={() => {
-                      setSelectedAlertNotif(featuredWarning);
-                      setShowAlertsModal(true);
-                      if (!featuredWarning.isRead) {
-                        handleMarkNotificationRead(featuredWarning.id);
-                      }
-                    }}
-                  >
-                    <Text style={styles.systemWarningPrimaryText}>
-                      Xem chi tiết & Hướng khắc phục
-                    </Text>
-                    <ChevronRight size={15} color="#ffffff" />
-                  </TouchableOpacity>
-
-                  {garageWarnings.length > 1 && (
-                    <TouchableOpacity
-                      style={styles.systemWarningAllBtn}
-                      activeOpacity={0.85}
-                      onPress={() => {
-                        setSelectedAlertNotif(null);
-                        setShowAlertsModal(true);
-                      }}
-                    >
-                      <Text style={styles.systemWarningAllText}>
-                        Tất cả ({garageWarnings.length})
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              </View>
-            )}
-
             {/* Cảnh báo số dư ví chưa đủ điều kiện nhận đơn (chỉ hiển thị sau khi đã load xong dữ liệu và số dư < 500.000 VND) */}
             {dashboardLoaded &&
               (dashboardData as any)?.creditBalance !== null &&
@@ -915,6 +848,7 @@ export default function GarageOwnerHomeScreen() {
 
       <GarageSystemAlertsModal
         visible={showAlertsModal}
+        from="index"
         onClose={() => {
           setShowAlertsModal(false);
           setSelectedAlertNotif(null);

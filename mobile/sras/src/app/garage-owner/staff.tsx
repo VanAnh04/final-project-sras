@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,9 +13,11 @@ import {
   Modal,
   TextInput,
   Platform,
+  BackHandler,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import * as Notifications from 'expo-notifications';
 import {
   Plus,
   Star,
@@ -36,6 +38,7 @@ import * as Clipboard from 'expo-clipboard';
 import { garageApi, GarageStaffDto, RescueVehicleDto } from '../../api/garageApi';
 import axiosClient, { resolveFileUrl } from '../../api/axiosClient';
 import StaffReviewsModal from '../../components/StaffReviewsModal';
+import StaffActionConfirmModal from '../../components/StaffActionConfirmModal';
 
 const BRAND = '#ea580c';
 const INK = '#0f172a';
@@ -54,15 +57,29 @@ const initials = (name?: string) => {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 };
 
+const formatVnd = (amount?: number) => {
+  if (amount === undefined || amount === null) return '0đ';
+  return amount.toLocaleString('vi-VN') + 'đ';
+};
+
 export default function GarageStaffScreen() {
   const router = useRouter();
-  const [tab, setTab] = useState<'staff' | 'vehicle'>('staff');
+  const staffParams = useLocalSearchParams<{ from?: string; tab?: string }>();
+  const [tab, setTab] = useState<'staff' | 'vehicle'>(staffParams.tab === 'vehicle' ? 'vehicle' : 'staff');
   const [staff, setStaff] = useState<GarageStaffDto[]>([]);
   const [vehicles, setVehicles] = useState<RescueVehicleDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
   const [selectedReviewStaff, setSelectedReviewStaff] = useState<GarageStaffDto | null>(null);
+
+  useEffect(() => {
+    if (staffParams.tab === 'vehicle') {
+      setTab('vehicle');
+    } else if (staffParams.tab === 'staff') {
+      setTab('staff');
+    }
+  }, [staffParams.tab]);
 
   // Modal Thêm nhân viên (AddGarageStaffRequest)
   const [addModalVisible, setAddModalVisible] = useState(false);
@@ -81,11 +98,62 @@ export default function GarageStaffScreen() {
   } | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Modal đẹp xác nhận Thôi việc / Thu hồi lời mời
+  const [removeStaffModal, setRemoveStaffModal] = useState<{
+    visible: boolean;
+    staff: GarageStaffDto | null;
+    loading: boolean;
+  }>({ visible: false, staff: null, loading: false });
+
+  // Modal xác nhận xóa xe cứu hộ
+  const [removeVehicleModal, setRemoveVehicleModal] = useState<{
+    visible: boolean;
+    vehicle: RescueVehicleDto | null;
+    loading: boolean;
+    error: string | null;
+  }>({ visible: false, vehicle: null, loading: false, error: null });
+
+  // Chống race condition giữa polling 3s và thao tác xóa (tránh xe/thợ vừa xóa bị hiện lại 1 lần rồi mới mất)
+  const loadVersionRef = useRef(0);
+  const deletedVehicleIdsRef = useRef<Set<number>>(new Set());
+  const deletedStaffIdsRef = useRef<Set<number>>(new Set());
+
+  const handleBack = useCallback(() => {
+    if (staffParams.from === 'notifications' || staffParams.from === 'index_notif') {
+      router.replace({ pathname: '/garage-owner', params: { openNotif: '1' } });
+      return;
+    }
+    if (staffParams.from === 'settings_notif') {
+      router.replace({ pathname: '/garage-owner/settings', params: { openNotif: '1' } });
+      return;
+    }
+    if (staffParams.from === 'settings') {
+      router.replace('/garage-owner/settings');
+      return;
+    }
+    if (staffParams.from === 'index' || staffParams.from === 'home') {
+      router.replace('/garage-owner');
+      return;
+    }
+    router.replace('/garage-owner/settings');
+  }, [staffParams.from, router]);
+
+  useEffect(() => {
+    const onBackPress = () => {
+      handleBack();
+      return true;
+    };
+    const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+    return () => sub.remove();
+  }, [handleBack]);
+
   const load = useCallback(async () => {
+    const reqVer = ++loadVersionRef.current;
     try {
       const [s, v] = await Promise.all([garageApi.listStaff(), garageApi.listVehicles()]);
-      setStaff(s || []);
-      setVehicles(v || []);
+      if (reqVer !== loadVersionRef.current) return;
+      setStaff((s || []).filter((item) => !deletedStaffIdsRef.current.has(item.id)));
+      setVehicles((v || []).filter((item) => !deletedVehicleIdsRef.current.has(item.id)));
     } catch (e: any) {
       console.warn('Lỗi khi tải danh sách:', e?.message);
     } finally {
@@ -96,8 +164,29 @@ export default function GarageStaffScreen() {
   useFocusEffect(
     useCallback(() => {
       load();
+      // Tự động kiểm tra và làm mới danh sách mỗi 3 giây khi màn hình đang mở (tự biến mất khi thợ từ chối/đồng ý)
+      const timer = setInterval(() => {
+        load();
+      }, 3000);
+      return () => clearInterval(timer);
     }, [load])
   );
+
+  useEffect(() => {
+    // Lắng nghe push notification khi thợ phản hồi lời mời để cập nhật tức thì
+    const sub = Notifications.addNotificationReceivedListener((notification) => {
+      const data = notification.request?.content?.data;
+      if (
+        data?.refType === 'GARAGE_STAFF' ||
+        data?.refType === 'STAFF_INVITATION' ||
+        data?.type === 'STAFF_INVITATION' ||
+        data?.type === 'STAFF_ASSIGNED'
+      ) {
+        load();
+      }
+    });
+    return () => sub.remove();
+  }, [load]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -130,7 +219,7 @@ export default function GarageStaffScreen() {
     } else {
       router.push({
         pathname: '/garage-owner/add-vehicle',
-        params: { t: String(Date.now()) },
+        params: { t: String(Date.now()), from: staffParams.from || 'settings' },
       } as any);
     }
   };
@@ -207,6 +296,11 @@ export default function GarageStaffScreen() {
 
   // Bật / Tắt trạng thái hoạt động của thợ (Toggle Active)
   const handleToggleActive = async (s: GarageStaffDto) => {
+    if (s.invitationStatus === 'PENDING') {
+      Alert.alert('Chờ xác nhận', 'Nhân viên này chưa đồng ý lời mời tham gia Gara nên chưa thể chuyển trạng thái làm việc.');
+      return;
+    }
+
     if (s.status === 'BUSY') {
       Alert.alert('Không thể tạm ngưng', 'Nhân viên đang trong ca cứu hộ, không thể tạm ngưng lúc này.');
       return;
@@ -230,74 +324,70 @@ export default function GarageStaffScreen() {
     }
   };
 
-  // Cho nhân viên thôi việc (Delete)
+  // Mở modal đẹp xác nhận Cho thôi việc hoặc Thu hồi lời mời
   const handleRemoveStaff = (s: GarageStaffDto) => {
     if (s.status === 'BUSY') {
       Alert.alert('Không thể thôi việc', 'Nhân viên đang trong ca cứu hộ, không thể thôi việc lúc này.');
       return;
     }
-
-    Alert.alert(
-      'Xác nhận thôi việc',
-      `Bạn có chắc chắn muốn cho nhân viên "${s.fullName || s.name}" thôi việc và xóa khỏi Gara?`,
-      [
-        { text: 'Hủy', style: 'cancel' },
-        {
-          text: 'Xác nhận xóa',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              setActionLoadingId(s.id);
-              await axiosClient.delete(`/garages/me/staff/${s.id}`);
-              setStaff((prev) => prev.filter((item) => item.id !== s.id));
-              Alert.alert('Thành công', `Đã cho nhân viên "${s.fullName || s.name}" thôi việc.`);
-            } catch (e: any) {
-              Alert.alert('Lỗi', e?.response?.data?.message || 'Không thể xóa nhân viên');
-            } finally {
-              setActionLoadingId(null);
-            }
-          },
-        },
-      ]
-    );
+    setRemoveStaffModal({ visible: true, staff: s, loading: false });
   };
 
-  // Xóa xe cứu hộ
+  // Xác nhận xử lý thôi việc / thu hồi lời mời
+  const confirmRemoveStaff = async () => {
+    const s = removeStaffModal.staff;
+    if (!s) return;
+    try {
+      setRemoveStaffModal((prev) => ({ ...prev, loading: true }));
+      loadVersionRef.current += 1;
+      await axiosClient.delete(`/garages/me/staff/${s.id}`);
+      loadVersionRef.current += 1;
+      deletedStaffIdsRef.current.add(s.id);
+      setStaff((prev) => prev.filter((item) => item.id !== s.id));
+      setRemoveStaffModal({ visible: false, staff: null, loading: false });
+    } catch (e: any) {
+      setRemoveStaffModal((prev) => ({ ...prev, loading: false }));
+      Alert.alert('Lỗi', e?.response?.data?.message || 'Không thể xóa nhân viên');
+    }
+  };
+
+  // Mở modal xác nhận xóa xe cứu hộ
   const handleRemoveVehicle = (v: RescueVehicleDto) => {
     if (v.status === 'BUSY') {
       Alert.alert('Không thể xóa', 'Xe cứu hộ đang trong ca cứu hộ, không thể xóa lúc này.');
       return;
     }
-
-    Alert.alert(
-      'Xác nhận xóa xe cứu hộ',
-      `Bạn có chắc chắn muốn xóa xe cứu hộ biển số "${v.licensePlate}" khỏi Gara?`,
-      [
-        { text: 'Hủy', style: 'cancel' },
-        {
-          text: 'Xác nhận xóa',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              setActionLoadingId(v.id);
-              await garageApi.deleteVehicle(v.id);
-              setVehicles((prev) => prev.filter((item) => item.id !== v.id));
-              Alert.alert('Thành công', `Đã xóa xe cứu hộ "${v.licensePlate}".`);
-            } catch (e: any) {
-              Alert.alert('Lỗi', e?.response?.data?.message || 'Không thể xóa xe cứu hộ');
-            } finally {
-              setActionLoadingId(null);
-            }
-          },
-        },
-      ]
-    );
+    setRemoveVehicleModal({ visible: true, vehicle: v, loading: false, error: null });
   };
 
-  // Thống kê nhanh số liệu thợ
-  const readyCount = staff.filter((s) => s.isActive !== false && s.status !== 'BUSY').length;
-  const busyCount = staff.filter((s) => s.isActive !== false && s.status === 'BUSY').length;
-  const offCount = staff.filter((s) => s.isActive === false).length;
+  const confirmRemoveVehicle = async () => {
+    const v = removeVehicleModal.vehicle;
+    if (!v || removeVehicleModal.loading) return;
+    try {
+      setRemoveVehicleModal((prev) => ({ ...prev, loading: true, error: null }));
+      setActionLoadingId(v.id);
+      // Vô hiệu hóa các request polling đang bay trước đó để tránh xe vừa xóa bật hiện lại
+      loadVersionRef.current += 1;
+      await garageApi.deleteVehicle(v.id);
+      loadVersionRef.current += 1;
+      deletedVehicleIdsRef.current.add(v.id);
+      setVehicles((prev) => prev.filter((item) => item.id !== v.id));
+      setRemoveVehicleModal({ visible: false, vehicle: null, loading: false, error: null });
+    } catch (e: any) {
+      setRemoveVehicleModal((prev) => ({
+        ...prev,
+        loading: false,
+        error: e?.response?.data?.message || 'Không thể xóa xe cứu hộ lúc này.',
+      }));
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  // Thống kê nhanh số liệu thợ (chỉ tính thợ đã chính thức gia nhập)
+  const readyCount = staff.filter((s) => s.invitationStatus !== 'PENDING' && s.isActive !== false && s.status !== 'BUSY').length;
+  const busyCount = staff.filter((s) => s.invitationStatus !== 'PENDING' && s.isActive !== false && s.status === 'BUSY').length;
+  const offCount = staff.filter((s) => s.invitationStatus !== 'PENDING' && s.isActive === false).length;
 
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
@@ -308,7 +398,7 @@ export default function GarageStaffScreen() {
         <View style={styles.headerTopRow}>
           <TouchableOpacity
             style={styles.backBtn}
-            onPress={() => router.back()}
+            onPress={handleBack}
             activeOpacity={0.7}
           >
             <ArrowLeft size={22} color={INK} strokeWidth={2.4} />
@@ -380,8 +470,9 @@ export default function GarageStaffScreen() {
             </View>
           ) : (
             staff.map((s, i) => {
+              const isPending = s.invitationStatus === 'PENDING';
               const b = isBusy(s.status);
-              const off = s.isActive === false;
+              const off = s.isActive === false && !isPending;
               const photo = s.avatarUrl && s.avatarUrl.trim() ? resolveFileUrl(s.avatarUrl) : null;
               const nameDisplay = s.fullName || s.name || 'Kỹ thuật viên';
               const isActioning = actionLoadingId === s.id;
@@ -404,7 +495,9 @@ export default function GarageStaffScreen() {
                       <View
                         style={[
                           styles.badge,
-                          off
+                          isPending
+                            ? { backgroundColor: '#fffbeb', borderColor: '#fde68a' }
+                            : off
                             ? styles.badgeOff
                             : b
                             ? styles.badgeBusy
@@ -414,14 +507,16 @@ export default function GarageStaffScreen() {
                         <Text
                           style={[
                             styles.badgeText,
-                            off
+                            isPending
+                              ? { color: '#b45309' }
+                              : off
                               ? styles.badgeTextOff
                               : b
                               ? styles.badgeTextBusy
                               : styles.badgeTextFree,
                           ]}
                         >
-                          {off ? 'Nghỉ ca' : b ? 'Đang bận' : 'Sẵn sàng'}
+                          {isPending ? 'Chờ xác nhận' : off ? 'Nghỉ ca' : b ? 'Đang bận' : 'Sẵn sàng'}
                         </Text>
                       </View>
                     </View>
@@ -509,9 +604,17 @@ export default function GarageStaffScreen() {
                       </Text>
                     </View>
                   </View>
-                  <Text style={styles.sub} numberOfLines={1}>
-                    {KIND_LABEL[v.vehicleKind || ''] || 'Xe cứu hộ'}
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                    <Text style={styles.sub} numberOfLines={1}>
+                      {KIND_LABEL[v.vehicleKind || ''] || 'Xe cứu hộ'}
+                    </Text>
+                    {v.aiVerificationStatus === 'VERIFIED' && (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: '#f0fdf4', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 6, borderWidth: 1, borderColor: '#bbf7d0' }}>
+                        <Check size={10} color="#16a34a" strokeWidth={3} />
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: '#16a34a' }}>AI Xác minh</Text>
+                      </View>
+                    )}
+                  </View>
                 </View>
 
                 {/* Actions: Xóa xe cứu hộ */}
@@ -645,17 +748,27 @@ export default function GarageStaffScreen() {
         </View>
       </Modal>
 
-      {/* ── MODAL 2: THÔNG BÁO THÀNH CÔNG & SAO CHÉP MẬT KHẨU ── */}
+      {/* ── MODAL 2: THÔNG BÁO THÀNH CÔNG & SAO CHÉP MẬT KHẨU / LỜI MỜI ── */}
       <Modal visible={successModalVisible} transparent animationType="fade" onRequestClose={() => setSuccessModalVisible(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { borderTopWidth: 4, borderTopColor: '#16a34a' }]}>
-            <View style={styles.successIconWrap}>
-              <CheckCircle2 size={46} color="#16a34a" />
+          <View style={[styles.modalCard, { borderTopWidth: 4, borderTopColor: newStaffInfo?.tempPassword ? '#16a34a' : '#2563eb' }]}>
+            <View style={[styles.successIconWrap, !newStaffInfo?.tempPassword && { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
+              <CheckCircle2 size={46} color={newStaffInfo?.tempPassword ? '#16a34a' : '#2563eb'} />
             </View>
 
-            <Text style={styles.successTitle}>Thêm nhân viên thành công!</Text>
+            <Text style={styles.successTitle}>
+              {newStaffInfo?.tempPassword ? 'Đã cấp tài khoản thợ mới!' : 'Đã gửi lời mời gia nhập!'}
+            </Text>
             <Text style={styles.successDesc}>
-              Đã liên kết thợ <Text style={{ fontWeight: '800', color: INK }}>{newStaffInfo?.fullName}</Text> vào Gara. Vui lòng gửi thông tin đăng nhập bên dưới cho nhân viên:
+              {newStaffInfo?.tempPassword ? (
+                <>
+                  Đã tạo tài khoản cho thợ <Text style={{ fontWeight: '800', color: INK }}>{newStaffInfo?.fullName}</Text>. Vui lòng gửi thông tin đăng nhập bên dưới cho nhân viên. Nhân viên cần đăng nhập lần đầu để đổi mật khẩu và xác nhận gia nhập Gara.
+                </>
+              ) : (
+                <>
+                  Tài khoản <Text style={{ fontWeight: '800', color: INK }}>{newStaffInfo?.fullName}</Text> ({newStaffInfo?.phone}) đã tồn tại trên SRAS. Hệ thống đã gửi lời mời gia nhập đến ứng dụng của nhân viên. Khi thợ xác nhận đồng ý, họ sẽ chính thức tham gia vào Gara.
+                </>
+              )}
             </Text>
 
             {/* Thông tin tài khoản */}
@@ -672,33 +785,48 @@ export default function GarageStaffScreen() {
                 </View>
               ) : null}
 
-              <View style={[styles.credentialRow, { borderTopWidth: 1, borderTopColor: LINE, paddingTop: 10 }]}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <KeyRound size={15} color={BRAND} />
-                  <Text style={styles.credentialLabel}>Mật khẩu khởi tạo:</Text>
-                </View>
-                <Text style={styles.credentialPassword}>{newStaffInfo?.tempPassword || '123456@'}</Text>
-              </View>
-            </View>
-
-            {/* Nút Sao chép mật khẩu */}
-            <TouchableOpacity
-              style={[styles.copyBtn, copied && styles.copyBtnSuccess]}
-              onPress={handleCopyPassword}
-              activeOpacity={0.85}
-            >
-              {copied ? (
+              {newStaffInfo?.tempPassword ? (
                 <>
-                  <Check size={18} color="#ffffff" strokeWidth={2.5} />
-                  <Text style={styles.copyBtnText}>Đã sao chép mật khẩu!</Text>
+                  <View style={[styles.credentialRow, { borderTopWidth: 1, borderTopColor: LINE, paddingTop: 10 }]}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <KeyRound size={15} color={BRAND} />
+                      <Text style={styles.credentialLabel}>Mật khẩu khởi tạo:</Text>
+                    </View>
+                    <Text style={styles.credentialPassword}>{newStaffInfo?.tempPassword}</Text>
+                  </View>
+                  <View style={[styles.credentialRow, { borderTopWidth: 1, borderTopColor: LINE, paddingTop: 10 }]}>
+                    <Text style={styles.credentialLabel}>Trạng thái:</Text>
+                    <Text style={[styles.credentialValue, { color: '#d97706', fontWeight: '800' }]}>Chờ nhân viên đăng nhập xác nhận</Text>
+                  </View>
                 </>
               ) : (
-                <>
-                  <Copy size={18} color="#ffffff" />
-                  <Text style={styles.copyBtnText}>Sao chép mật khẩu gửi thợ</Text>
-                </>
+                <View style={[styles.credentialRow, { borderTopWidth: 1, borderTopColor: LINE, paddingTop: 10 }]}>
+                  <Text style={styles.credentialLabel}>Trạng thái:</Text>
+                  <Text style={[styles.credentialValue, { color: '#d97706', fontWeight: '800' }]}>Chờ nhân viên xác nhận</Text>
+                </View>
               )}
-            </TouchableOpacity>
+            </View>
+
+            {/* Nút Sao chép mật khẩu (chỉ hiển thị khi có mật khẩu khởi tạo cho tài khoản mới) */}
+            {newStaffInfo?.tempPassword ? (
+              <TouchableOpacity
+                style={[styles.copyBtn, copied && styles.copyBtnSuccess]}
+                onPress={handleCopyPassword}
+                activeOpacity={0.85}
+              >
+                {copied ? (
+                  <>
+                    <Check size={18} color="#ffffff" strokeWidth={2.5} />
+                    <Text style={styles.copyBtnText}>Đã sao chép mật khẩu!</Text>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={18} color="#ffffff" />
+                    <Text style={styles.copyBtnText}>Sao chép mật khẩu gửi thợ</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            ) : null}
 
             <TouchableOpacity
               style={styles.doneBtn}
@@ -720,6 +848,81 @@ export default function GarageStaffScreen() {
         ratingCount={selectedReviewStaff?.ratingCount}
         onClose={() => setSelectedReviewStaff(null)}
       />
+
+      {/* Modal đẹp xác nhận Thôi việc / Thu hồi lời mời */}
+      {removeStaffModal.staff && (
+        <StaffActionConfirmModal
+          visible={removeStaffModal.visible}
+          type={removeStaffModal.staff.invitationStatus === 'PENDING' ? 'CANCEL_INVITATION' : 'REMOVE_STAFF'}
+          staffName={removeStaffModal.staff.fullName || removeStaffModal.staff.name}
+          staffPhone={removeStaffModal.staff.phone}
+          staffCode={removeStaffModal.staff.staffCode}
+          loading={removeStaffModal.loading}
+          onClose={() => setRemoveStaffModal({ visible: false, staff: null, loading: false })}
+          onConfirm={confirmRemoveStaff}
+        />
+      )}
+
+      {/* Modal xác nhận xóa xe cứu hộ */}
+      <Modal
+        visible={removeVehicleModal.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!removeVehicleModal.loading) {
+            setRemoveVehicleModal({ visible: false, vehicle: null, loading: false, error: null });
+          }
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+          <View style={{ width: '100%', maxWidth: 340, backgroundColor: '#ffffff', borderRadius: 22, padding: 22, alignItems: 'center' }}>
+            <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: '#fef2f2', borderWidth: 1.5, borderColor: '#fecaca', alignItems: 'center', justifyContent: 'center', marginBottom: 14 }}>
+              <Trash2 size={28} color="#dc2626" strokeWidth={2.2} />
+            </View>
+            <Text style={{ fontSize: 17, fontWeight: '800', color: '#0f172a', textAlign: 'center', marginBottom: 6 }}>
+              Xóa xe cứu hộ này?
+            </Text>
+            <Text style={{ fontSize: 13.5, color: '#64748b', textAlign: 'center', lineHeight: 20, marginBottom: 14 }}>
+              Bạn có chắc chắn muốn xóa xe biển số{' '}
+              <Text style={{ fontWeight: '800', color: '#0f172a' }}>
+                {removeVehicleModal.vehicle?.licensePlate}
+              </Text>{' '}
+              khỏi danh sách xe của Gara?
+            </Text>
+
+            {!!removeVehicleModal.error && (
+              <View style={{ width: '100%', backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca', borderRadius: 10, padding: 10, marginBottom: 14 }}>
+                <Text style={{ fontSize: 12.5, color: '#dc2626', fontWeight: '600', textAlign: 'center' }}>
+                  {removeVehicleModal.error}
+                </Text>
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 10, width: '100%' }}>
+              <TouchableOpacity
+                style={{ flex: 1, height: 44, borderRadius: 12, backgroundColor: '#f1f5f9', alignItems: 'center', justifyContent: 'center' }}
+                onPress={() => setRemoveVehicleModal({ visible: false, vehicle: null, loading: false, error: null })}
+                disabled={removeVehicleModal.loading}
+                activeOpacity={0.8}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '700', color: '#475569' }}>Hủy</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{ flex: 1.25, height: 44, borderRadius: 12, backgroundColor: '#dc2626', alignItems: 'center', justifyContent: 'center', opacity: removeVehicleModal.loading ? 0.7 : 1 }}
+                onPress={confirmRemoveVehicle}
+                disabled={removeVehicleModal.loading}
+                activeOpacity={0.85}
+              >
+                {removeVehicleModal.loading ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#ffffff' }}>Xóa xe</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

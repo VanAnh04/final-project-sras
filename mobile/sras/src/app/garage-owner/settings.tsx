@@ -13,7 +13,8 @@ import {
   Platform 
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useUser } from '@clerk/expo';
 import { useAuth } from '../../contexts/AuthContext';
 import { useGarageSettings } from '../../contexts/GarageSettingsContext';
 import { authApi } from '../../api/authApi';
@@ -23,6 +24,7 @@ import { notificationApi, NotificationDto } from '../../api/notificationApi';
 import GarageSystemAlertsModal, { isGarageWarningNotification } from '../../components/GarageSystemAlertsModal';
 import CustomAlert, { AlertType } from '../../components/ui/CustomAlert';
 import AvatarPickerModal from '../../components/ui/AvatarPickerModal';
+import DeleteAccountConfirmModal from '../../components/ui/DeleteAccountConfirmModal';
 import { resolveUserAvatar } from '../../utils/avatar';
 import { 
   Building2, 
@@ -31,7 +33,6 @@ import {
   ChevronRight, 
   ShieldCheck, 
   ShieldAlert,
-  HelpCircle, 
   Pencil, 
   Camera, 
   X, 
@@ -44,19 +45,33 @@ import {
   ArrowLeft,
   Lock,
   Tag,
-  Landmark
+  Landmark,
+  Trash2,
+  Package
 } from 'lucide-react-native';
 
 export default function GarageSettingsScreen() {
   const router = useRouter();
   const { user, logout, updateUser } = useAuth();
+  const { user: clerkUser } = useUser();
   const { autoAccept, setAutoAccept } = useGarageSettings();
 
   const [showAvatarMenu, setShowAvatarMenu] = useState(false);
   const [showAvatarPicker, setShowAvatarPicker] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [showAlertsModal, setShowAlertsModal] = useState(false);
   const isReceivingOrders = autoAccept;
+
+  const settingsParams = useLocalSearchParams<{ openNotif?: string }>();
+
+  useEffect(() => {
+    if (settingsParams.openNotif === '1') {
+      setShowAlertsModal(true);
+      router.setParams({ openNotif: undefined });
+    }
+  }, [settingsParams.openNotif]);
 
   const [garageInfo, setGarageInfo] = useState<{
     name: string;
@@ -174,6 +189,36 @@ export default function GarageSettingsScreen() {
         await logout();
       }
     );
+  };
+
+  const handleDeleteAccount = () => {
+    setShowDeleteModal(true);
+  };
+
+  const executeDeleteAccount = async () => {
+    try {
+      setDeletingAccount(true);
+      try {
+        await garageApi.setOnline(false);
+      } catch {}
+      await authApi.deleteAccount();
+      if (clerkUser) {
+        try {
+          await clerkUser.delete();
+        } catch (clerkErr) {
+          console.warn('[Clerk] Delete user warning:', clerkErr);
+        }
+      }
+      setShowDeleteModal(false);
+      await logout();
+      router.replace('/auth/login' as any);
+    } catch (err: any) {
+      setShowDeleteModal(false);
+      const msg = err?.response?.data?.message || err?.message || 'Không thể xóa tài khoản. Vui lòng kiểm tra các đơn cứu hộ đang xử lý.';
+      showAlert('Lỗi', msg, 'error');
+    } finally {
+      setDeletingAccount(false);
+    }
   };
 
   const handleUpdateAvatar = async (newAvatarUrl: string) => {
@@ -361,10 +406,26 @@ export default function GarageSettingsScreen() {
               <Building2 size={19} color="#ea580c" strokeWidth={2.2} />
             </View>
             <View style={styles.menuTextWrap}>
-              <Text style={styles.menuLabel}>Hồ sơ & Cấu hình dịch vụ</Text>
+              <Text style={styles.menuLabel}>Hồ sơ Gara</Text>
               <Text style={styles.menuSubLabel} numberOfLines={1}>
                 {garageInfo.name} • {garageInfo.address}
               </Text>
+            </View>
+            <ChevronRight size={18} color="#cbd5e1" />
+          </TouchableOpacity>
+
+          {/* Dịch vụ & Kho Phụ tùng */}
+          <TouchableOpacity 
+            style={styles.menuRow} 
+            activeOpacity={0.7}
+            onPress={() => router.push('/garage-owner/inventory')}
+          >
+            <View style={[styles.iconWrap, { backgroundColor: '#f0fdf4' }]}>
+              <Package size={19} color="#16a34a" strokeWidth={2.2} />
+            </View>
+            <View style={styles.menuTextWrap}>
+              <Text style={styles.menuLabel}>Dịch vụ & Kho Phụ tùng</Text>
+              <Text style={styles.menuSubLabel}>Bảng giá dịch vụ, định mức tồn kho & phụ tùng</Text>
             </View>
             <ChevronRight size={18} color="#cbd5e1" />
           </TouchableOpacity>
@@ -389,7 +450,7 @@ export default function GarageSettingsScreen() {
           <TouchableOpacity 
             style={styles.menuRow} 
             activeOpacity={0.7}
-            onPress={() => router.push('/garage-owner/staff')}
+            onPress={() => router.push({ pathname: '/garage-owner/staff', params: { from: 'settings' } })}
           >
             <View style={[styles.iconWrap, { backgroundColor: '#eff6ff' }]}>
               <Users size={19} color="#2563eb" strokeWidth={2.2} />
@@ -498,29 +559,13 @@ export default function GarageSettingsScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Group 3: Hệ thống & Trợ giúp */}
+        {/* Group 3: Hệ thống & Tài khoản */}
         <View style={styles.menuCard}>
-          <Text style={styles.groupTitle}>Hệ thống & Hỗ trợ</Text>
-
-          {/* Hỗ trợ đối tác */}
-          <TouchableOpacity 
-            style={styles.menuRow} 
-            activeOpacity={0.7}
-            onPress={() => showAlert('Tổng đài hỗ trợ 24/7', 'Hotline hỗ trợ kỹ thuật và vận hành dành riêng cho Đối tác Gara SRAS:\n📞 1900 6868 (Phím 2)\n✉️ Email: support-garage@sras.vn', 'info')}
-          >
-            <View style={[styles.iconWrap, { backgroundColor: '#eff6ff' }]}>
-              <HelpCircle size={19} color="#2563eb" strokeWidth={2.2} />
-            </View>
-            <View style={styles.menuTextWrap}>
-              <Text style={styles.menuLabel}>Tổng đài Hỗ trợ Đối tác 24/7</Text>
-              <Text style={styles.menuSubLabel}>Hotline: 1900 6868 (Phím 2)</Text>
-            </View>
-            <ChevronRight size={18} color="#cbd5e1" />
-          </TouchableOpacity>
+          <Text style={styles.groupTitle}>Hệ thống & Tài khoản</Text>
 
           {/* Đăng xuất */}
           <TouchableOpacity 
-            style={[styles.menuRow, styles.lastMenuRow]} 
+            style={styles.menuRow} 
             activeOpacity={0.7}
             onPress={handleLogout}
           >
@@ -530,6 +575,22 @@ export default function GarageSettingsScreen() {
             <View style={styles.menuTextWrap}>
               <Text style={[styles.menuLabel, { color: '#dc2626' }]}>Đăng xuất tài khoản</Text>
               <Text style={styles.menuSubLabel}>Thoát phiên đăng nhập trên thiết bị này</Text>
+            </View>
+            <ChevronRight size={18} color="#fca5a5" />
+          </TouchableOpacity>
+
+          {/* Xóa tài khoản */}
+          <TouchableOpacity 
+            style={[styles.menuRow, styles.lastMenuRow]} 
+            activeOpacity={0.7}
+            onPress={handleDeleteAccount}
+          >
+            <View style={[styles.iconWrap, { backgroundColor: '#fef2f2' }]}>
+              <Trash2 size={19} color="#b91c1c" strokeWidth={2.2} />
+            </View>
+            <View style={styles.menuTextWrap}>
+              <Text style={[styles.menuLabel, { color: '#b91c1c', fontWeight: '800' }]}>Xóa tài khoản</Text>
+              <Text style={[styles.menuSubLabel, { color: '#ef4444' }]}>Xóa vĩnh viễn tài khoản gara và toàn bộ dữ liệu</Text>
             </View>
             <ChevronRight size={18} color="#fca5a5" />
           </TouchableOpacity>
@@ -622,11 +683,19 @@ export default function GarageSettingsScreen() {
 
       <GarageSystemAlertsModal
         visible={showAlertsModal}
+        from="settings"
         onClose={() => setShowAlertsModal(false)}
         notifications={notifications}
         onMarkRead={handleMarkNotificationRead}
         onMarkAllRead={handleMarkAllNotificationsRead}
         onRefresh={fetchNotifications}
+      />
+
+      <DeleteAccountConfirmModal
+        visible={showDeleteModal}
+        loading={deletingAccount}
+        onCancel={() => setShowDeleteModal(false)}
+        onConfirm={executeDeleteAccount}
       />
 
     </SafeAreaView>

@@ -22,4 +22,6 @@ public class AddRepairItemRequest {
     private Short quantity = 1;
 
     private String note;
+
+    private Boolean requiresApproval;
 }

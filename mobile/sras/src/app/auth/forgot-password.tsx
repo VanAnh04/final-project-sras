@@ -193,7 +193,7 @@ export default function ForgotPasswordScreen() {
           <TouchableOpacity
             style={styles.submitButton}
             activeOpacity={0.88}
-            onPress={handleSubmit(onSubmit)}
+            onPress={() => handleSubmit(onSubmit)()}
             disabled={isLoading}
           >
             {isLoading ? (

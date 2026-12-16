@@ -53,7 +53,7 @@ public class AdminRescuePricingController {
             @AuthenticationPrincipal String principal) {
         Long userId = null;
         if (principal != null) {
-            userId = userRepository.findByPhone(principal).map(User::getId).orElse(null);
+            userId = userRepository.findByIdentifier(principal).map(User::getId).orElse(null);
         }
         RescuePricingConfigResponse updated = pricingConfigService.updateConfig(vehicleType, request, userId);
         return ResponseEntity.ok(ApiResponse.success("Cập nhật biểu phí thành công", updated));

@@ -1,5 +1,9 @@
 package com.sras.backend.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sras.backend.dto.request.GarageDossierAnalysisRequest;
+import com.sras.backend.dto.response.GarageDossierAnalysisResponse;
+import com.sras.backend.service.AiImageVerificationService;
 import com.sras.backend.dto.request.GarageRegistrationRequest;
 import com.sras.backend.dto.request.GarageReviewRequest;
 import com.sras.backend.dto.response.GarageDashboardResponse;
@@ -18,6 +22,7 @@ import com.sras.backend.entity.Service;
 import com.sras.backend.entity.ServiceCategory;
 import com.sras.backend.entity.User;
 import com.sras.backend.entity.enums.Capability;
+import com.sras.backend.entity.enums.AiVerificationStatus;
 import com.sras.backend.entity.enums.GarageDocType;
 import com.sras.backend.entity.enums.GarageStatus;
 import com.sras.backend.entity.enums.NotificationType;
@@ -81,6 +86,11 @@ public class GarageServiceImpl implements GarageService {
     private final com.sras.backend.service.RescuePricingConfigService pricingConfigService;
     private final com.sras.backend.service.RoutingService routingService;
     private final com.sras.backend.service.DispatchScoringService dispatchScoringService;
+    private final AiImageVerificationService aiImageVerificationService;
+    private final ObjectMapper objectMapper;
+    private final com.sras.backend.service.FileStorageService fileStorageService;
+    private final com.sras.backend.repository.GarageInventoryItemRepository garageInventoryItemRepository;
+    private final com.sras.backend.service.InventoryService inventoryService;
 
     @Override
     @Transactional
@@ -100,13 +110,21 @@ public class GarageServiceImpl implements GarageService {
             garage.setOwner(user);
         }
 
+        if (!StringUtils.hasText(user.getPhone())) {
+            throw new BadRequestException("Tài khoản chưa có số điện thoại hợp lệ. Vui lòng cập nhật trong Cài đặt tài khoản.");
+        }
+        if (!StringUtils.hasText(user.getEmail())) {
+            throw new BadRequestException("Tài khoản chưa liên kết Email. Vui lòng thêm và xác thực Email qua OTP trong Cài đặt tài khoản trước khi đăng ký đối tác.");
+        }
+
         garage.setName(request.getName().trim());
-        garage.setPhone(request.getPhone().trim());
+        garage.setPhone(user.getPhone().trim());
         garage.setAddress(request.getAddress().trim());
         garage.setLat(request.getLat() != null ? request.getLat() : 10.7769);
         garage.setLng(request.getLng() != null ? request.getLng() : 106.7009);
         garage.setCapability(request.getCapability() != null ? request.getCapability() : Capability.BOTH);
         garage.setStatus(GarageStatus.PENDING);
+        garage.setRejectionReason(null); // Xoá lý do từ chối cũ khi nộp lại / kháng cáo
         garage.setIsOnline(false);
         if (garage.getCommissionRate() == null) {
             garage.setCommissionRate(BigDecimal.valueOf(15.0));
@@ -116,6 +134,20 @@ public class GarageServiceImpl implements GarageService {
 
         List<GarageDocument> oldDocs = garageDocumentRepository.findByGarage(savedGarage);
         if (!oldDocs.isEmpty()) {
+            for (GarageDocument oldDoc : oldDocs) {
+                // Nếu file cũ đã được thay thế bằng URL mới -> dọn dẹp file vật lý trên server tránh lãng phí dung lượng
+                if (oldDoc.getFileUrl() != null &&
+                        !oldDoc.getFileUrl().equals(request.getIdCardFrontUrl()) &&
+                        !oldDoc.getFileUrl().equals(request.getIdCardBackUrl()) &&
+                        !oldDoc.getFileUrl().equals(request.getBusinessLicenseUrl()) &&
+                        !oldDoc.getFileUrl().equals(request.getFacadePhotoUrl())) {
+                    try {
+                        fileStorageService.deleteFile(oldDoc.getFileUrl());
+                    } catch (Exception ex) {
+                        log.warn("[GarageService] Lỗi dọn dẹp file ảnh cũ mồ côi: {}", ex.getMessage());
+                    }
+                }
+            }
             garageDocumentRepository.deleteAll(oldDocs);
         }
 
@@ -132,6 +164,67 @@ public class GarageServiceImpl implements GarageService {
         if (request.getFacadePhotoUrl() != null && !request.getFacadePhotoUrl().isBlank()) {
             docs.add(createDoc(savedGarage, GarageDocType.GARAGE_PHOTO, request.getFacadePhotoUrl(), "Ảnh mặt tiền gara"));
         }
+
+        // AI Verification of Garage Dossier
+        try {
+            GarageDossierAnalysisResponse dossier = aiImageVerificationService.verifyGarageDossier(
+                    GarageDossierAnalysisRequest.builder()
+                            .garageName(savedGarage.getName())
+                            .ownerName(user.getFullName())
+                            .phone(user.getPhone().trim())
+                            .email(user.getEmail().trim())
+                            .address(savedGarage.getAddress())
+                            .idCardFrontUrl(request.getIdCardFrontUrl())
+                            .idCardBackUrl(request.getIdCardBackUrl())
+                            .businessLicenseUrl(request.getBusinessLicenseUrl())
+                            .facadePhotoUrl(request.getFacadePhotoUrl())
+                            .build()
+            );
+            if (dossier != null) {
+                savedGarage.setAiVerificationScore(dossier.getOverallScore());
+                savedGarage.setAiCrossCheckSummary(objectMapper.writeValueAsString(dossier));
+                savedGarage = garageRepository.save(savedGarage);
+
+                for (GarageDocument doc : docs) {
+                    if (doc.getDocType() == GarageDocType.OWNER_ID_CARD_FRONT && dossier.getIdCardFront() != null) {
+                        boolean isVerified = dossier.getIdCardFront().isValidDocument()
+                                && dossier.getIdCardFront().getStatus() == AiVerificationStatus.VERIFIED;
+                        doc.setAiVerified(isVerified);
+                        doc.setAiWarning(dossier.getIdCardFront().getMessage());
+                        if (dossier.getIdCardFront().getExtractedData() != null) {
+                            doc.setAiOcrData(objectMapper.writeValueAsString(dossier.getIdCardFront().getExtractedData()));
+                        }
+                    } else if (doc.getDocType() == GarageDocType.OWNER_ID_CARD_BACK && dossier.getIdCardBack() != null) {
+                        boolean isVerified = dossier.getIdCardBack().isValidDocument()
+                                && dossier.getIdCardBack().getStatus() == AiVerificationStatus.VERIFIED;
+                        doc.setAiVerified(isVerified);
+                        doc.setAiWarning(dossier.getIdCardBack().getMessage());
+                        if (dossier.getIdCardBack().getExtractedData() != null) {
+                            doc.setAiOcrData(objectMapper.writeValueAsString(dossier.getIdCardBack().getExtractedData()));
+                        }
+                    } else if (doc.getDocType() == GarageDocType.BUSINESS_LICENSE && dossier.getBusinessLicense() != null) {
+                        boolean isVerified = dossier.getBusinessLicense().isValidDocument()
+                                && dossier.getBusinessLicense().getStatus() == AiVerificationStatus.VERIFIED;
+                        doc.setAiVerified(isVerified);
+                        doc.setAiWarning(dossier.getBusinessLicense().getMessage());
+                        if (dossier.getBusinessLicense().getExtractedData() != null) {
+                            doc.setAiOcrData(objectMapper.writeValueAsString(dossier.getBusinessLicense().getExtractedData()));
+                        }
+                    } else if (doc.getDocType() == GarageDocType.GARAGE_PHOTO && dossier.getFacadePhoto() != null) {
+                        boolean isVerified = dossier.getFacadePhoto().isValidDocument()
+                                && dossier.getFacadePhoto().getStatus() == AiVerificationStatus.VERIFIED;
+                        doc.setAiVerified(isVerified);
+                        doc.setAiWarning(dossier.getFacadePhoto().getMessage());
+                        if (dossier.getFacadePhoto().getExtractedData() != null) {
+                            doc.setAiOcrData(objectMapper.writeValueAsString(dossier.getFacadePhoto().getExtractedData()));
+                        }
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("[GarageService] Lỗi chạy AI phân tích hồ sơ gara khi đăng ký: {}", ex.getMessage());
+        }
+
         garageDocumentRepository.saveAll(docs);
 
         notificationService.createNotification(
@@ -340,10 +433,20 @@ public class GarageServiceImpl implements GarageService {
         LocalDate yesterday = today.minusDays(1);
         for (RescueRequest r : all) {
             RescueStatus st = r.getStatus();
-            if (st == RescueStatus.ACCEPTED || st == RescueStatus.ASSIGNED
-                    || st == RescueStatus.EN_ROUTE || st == RescueStatus.ARRIVED) {
+            boolean isActive = st == RescueStatus.ACCEPTED
+                    || st == RescueStatus.ASSIGNED
+                    || st == RescueStatus.EN_ROUTE
+                    || st == RescueStatus.ARRIVED
+                    || st == RescueStatus.DIAGNOSED
+                    || st == RescueStatus.REPAIRING_ONSITE
+                    || st == RescueStatus.TOWING
+                    || st == RescueStatus.TOW_TO_GARAGE
+                    || st == RescueStatus.COMPLETED
+                    || st == RescueStatus.AWAITING_PAYMENT;
+
+            if (isActive) {
                 activeCount++;
-            } else if (st == RescueStatus.COMPLETED) {
+            } else if (st == RescueStatus.PAID || st == RescueStatus.RATED) {
                 completedCount++;
                 if (recentServices.size() < 5) {
                     recentServices.add(GarageDashboardResponse.RecentServiceItem.builder()
@@ -356,10 +459,15 @@ public class GarageServiceImpl implements GarageService {
                             .status("Hoàn thành")
                             .build());
                 }
-                if (r.getCompletedAt() != null && r.getTotalAmount() != null) {
-                    LocalDate d = r.getCompletedAt().atZoneSameInstant(ZoneId.systemDefault()).toLocalDate();
-                    if (d.equals(today)) todayRevenue += r.getTotalAmount();
-                    else if (d.equals(yesterday)) yesterdayRevenue += r.getTotalAmount();
+                long orderRevenue = r.getTotalAmount() != null && r.getTotalAmount() > 0 ? r.getTotalAmount()
+                        : (r.getRescueFee() != null ? r.getRescueFee() : 0L);
+                OffsetDateTime paidTime = r.getPaidAt() != null ? r.getPaidAt()
+                        : (r.getCompletedAt() != null ? r.getCompletedAt()
+                        : (r.getUpdatedAt() != null ? r.getUpdatedAt() : r.getCreatedAt()));
+                if (paidTime != null && orderRevenue > 0) {
+                    LocalDate d = paidTime.atZoneSameInstant(ZoneId.systemDefault()).toLocalDate();
+                    if (d.equals(today)) todayRevenue += orderRevenue;
+                    else if (d.equals(yesterday)) yesterdayRevenue += orderRevenue;
                 }
             } else if (r.getStatus() == RescueStatus.CANCELLED && r.getGasCompensationAmount() != null && r.getGasCompensationAmount() > 0) {
                 completedCount++;
@@ -426,6 +534,9 @@ public class GarageServiceImpl implements GarageService {
                         .docType(d.getDocType())
                         .fileUrl(d.getFileUrl())
                         .note(d.getNote())
+                        .aiVerified(d.getAiVerified())
+                        .aiOcrData(d.getAiOcrData())
+                        .aiWarning(d.getAiWarning())
                         .build())
                 .toList() : List.of();
 
@@ -435,7 +546,7 @@ public class GarageServiceImpl implements GarageService {
                 .id(g.getId())
                 .code(String.format("GR-%04d", g.getId()))
                 .name(g.getName())
-                .phone(StringUtils.hasText(g.getPhone()) ? g.getPhone() : (owner != null && StringUtils.hasText(owner.getPhone()) ? owner.getPhone().trim() : null))
+                .phone(owner != null && StringUtils.hasText(owner.getPhone()) ? owner.getPhone().trim() : (StringUtils.hasText(g.getPhone()) ? g.getPhone().trim() : null))
                 .email(owner != null ? owner.getEmail() : null)
                 .address(g.getAddress())
                 .lat(g.getLat())
@@ -455,16 +566,60 @@ public class GarageServiceImpl implements GarageService {
                 .ownerId(owner != null ? owner.getId() : null)
                 .ownerName(owner != null ? owner.getFullName() : null)
                 .ownerPhone(owner != null ? owner.getPhone() : null)
+                .aiVerificationScore(g.getAiVerificationScore())
+                .aiCrossCheckSummary(g.getAiCrossCheckSummary())
                 .documents(docResponses)
                 .build();
     }
 
     private GarageServicePriceResponse toGarageServicePriceResponse(Service svc, GarageServicePrice customPrice) {
+        com.sras.backend.entity.GarageInventoryItem invItem = null;
+        if (customPrice != null && customPrice.getGarage() != null && svc != null) {
+            invItem = garageInventoryItemRepository
+                    .findFirstByGarageIdAndServiceIdAndIsDeletedFalse(customPrice.getGarage().getId(), svc.getId())
+                    .orElse(null);
+        }
+        return toGarageServicePriceResponse(svc, customPrice, invItem);
+    }
+
+    private GarageServicePriceResponse toGarageServicePriceResponse(
+            Service svc,
+            GarageServicePrice customPrice,
+            com.sras.backend.entity.GarageInventoryItem invItem
+    ) {
         ServiceCategory cat = svc.getCategory();
         Long catId = cat != null ? cat.getId() : null;
         String catName = cat != null ? cat.getName() : null;
         String catCode = cat != null ? cat.getCode() : null;
         String catVehType = cat != null && cat.getVehicleType() != null ? cat.getVehicleType().name() : null;
+
+        boolean isPart = inventoryService != null
+                ? inventoryService.isPhysicalPart(svc, svc.getName())
+                : (svc.getItemType() == com.sras.backend.entity.enums.InventoryItemType.PART);
+        String itemType = isPart ? "PART" : "LABOR";
+        String unitLabel = invItem != null && StringUtils.hasText(invItem.getUnitLabel())
+                ? invItem.getUnitLabel()
+                : (inventoryService != null ? inventoryService.resolveUnitLabel(svc) : "Cái");
+        Long invId = invItem != null ? invItem.getId() : null;
+        Integer onHand = null;
+        Integer reserved = null;
+        Integer available = null;
+        Integer minStock = null;
+
+        if (invItem != null) {
+            onHand = invItem.getOnHandQty();
+            reserved = invItem.getReservedQty();
+            available = invItem.getAvailableQty();
+            minStock = invItem.getMinStockQty();
+        } else if (isPart) {
+            onHand = 0;
+            reserved = 0;
+            available = 0;
+            minStock = 3;
+        }
+
+        Boolean outOfStock = isPart && (available == null || available <= 0);
+        Boolean lowStock = isPart && !outOfStock && minStock != null && available <= minStock;
 
         if (customPrice != null) {
             return GarageServicePriceResponse.builder()
@@ -488,8 +643,18 @@ public class GarageServiceImpl implements GarageService {
                     .holidaySurgeEnabled(customPrice.getHolidaySurgeEnabled())
                     .holidaySurgePercent(customPrice.getHolidaySurgePercent())
                     .isConfigured(true)
+                    .itemType(itemType)
+                    .unitLabel(unitLabel)
+                    .inventoryItemId(invId)
+                    .onHandQty(onHand)
+                    .reservedQty(reserved)
+                    .availableQty(available)
+                    .minStockQty(minStock)
+                    .lowStock(lowStock)
+                    .outOfStock(outOfStock)
                     .build();
         } else {
+            boolean activeInInventory = invItem != null && Boolean.TRUE.equals(invItem.getIsActive());
             return GarageServicePriceResponse.builder()
                     .serviceId(svc.getId())
                     .serviceCode(svc.getCode())
@@ -502,13 +667,24 @@ public class GarageServiceImpl implements GarageService {
                     .unit(svc.getUnit())
                     .minPrice(svc.getMinPrice())
                     .maxPrice(svc.getMaxPrice())
-                    .price(svc.getMinPrice())
-                    .isActive(false)
+                    .price(invItem != null && invItem.getSellingPrice() != null && invItem.getSellingPrice() > 0
+                            ? invItem.getSellingPrice()
+                            : svc.getMinPrice())
+                    .isActive(activeInInventory)
                     .nightSurgeEnabled(false)
                     .nightSurgePercent(0)
                     .holidaySurgeEnabled(false)
                     .holidaySurgePercent(0)
-                    .isConfigured(false)
+                    .isConfigured(activeInInventory)
+                    .itemType(itemType)
+                    .unitLabel(unitLabel)
+                    .inventoryItemId(invId)
+                    .onHandQty(onHand)
+                    .reservedQty(reserved)
+                    .availableQty(available)
+                    .minStockQty(minStock)
+                    .lowStock(lowStock)
+                    .outOfStock(outOfStock)
                     .build();
         }
     }
@@ -517,14 +693,25 @@ public class GarageServiceImpl implements GarageService {
     @Transactional(readOnly = true)
     public List<GarageServicePriceResponse> getGarageServices(User user) {
         Garage garage = garageRepository.findByOwner(user)
-                .orElseThrow(() -> new BadRequestException("Bạn chưa sở hữu Gara nào"));
+                .orElseGet(() -> garageStaffRepository.findByUserAndIsActiveTrue(user)
+                        .map(GarageStaff::getGarage)
+                        .orElseThrow(() -> new BadRequestException("Bạn chưa sở hữu hoặc thuộc về Gara nào")));
 
-        List<Service> catalogServices = serviceRepository.findAll();
+        List<Service> catalogServices = serviceRepository.findAll().stream()
+                .filter(s -> !Boolean.FALSE.equals(s.getIsActive()))
+                .toList();
         List<GarageServicePrice> existingPrices = garageServicePriceRepository.findByGarage(garage);
         Map<Long, GarageServicePrice> priceMap = existingPrices.stream()
                 .collect(Collectors.toMap(p -> p.getService().getId(), p -> p, (a, b) -> a));
 
-        return catalogServices.stream().map(svc -> toGarageServicePriceResponse(svc, priceMap.get(svc.getId()))).toList();
+        Map<Long, com.sras.backend.entity.GarageInventoryItem> invMap = garageInventoryItemRepository
+                .findByGarageIdAndIsDeletedFalse(garage.getId()).stream()
+                .filter(gi -> gi.getService() != null && gi.getService().getId() != null)
+                .collect(Collectors.toMap(gi -> gi.getService().getId(), gi -> gi, (a, b) -> a));
+
+        return catalogServices.stream()
+                .map(svc -> toGarageServicePriceResponse(svc, priceMap.get(svc.getId()), invMap.get(svc.getId())))
+                .toList();
     }
 
     @Override
@@ -533,12 +720,21 @@ public class GarageServiceImpl implements GarageService {
         Garage garage = garageRepository.findById(garageId)
                 .orElseThrow(() -> new BadRequestException("Không tìm thấy Gara với id: " + garageId));
 
-        List<Service> catalogServices = serviceRepository.findAll();
+        List<Service> catalogServices = serviceRepository.findAll().stream()
+                .filter(s -> !Boolean.FALSE.equals(s.getIsActive()))
+                .toList();
         List<GarageServicePrice> existingPrices = garageServicePriceRepository.findByGarage(garage);
         Map<Long, GarageServicePrice> priceMap = existingPrices.stream()
                 .collect(Collectors.toMap(p -> p.getService().getId(), p -> p, (a, b) -> a));
 
-        return catalogServices.stream().map(svc -> toGarageServicePriceResponse(svc, priceMap.get(svc.getId()))).toList();
+        Map<Long, com.sras.backend.entity.GarageInventoryItem> invMap = garageInventoryItemRepository
+                .findByGarageIdAndIsDeletedFalse(garage.getId()).stream()
+                .filter(gi -> gi.getService() != null && gi.getService().getId() != null)
+                .collect(Collectors.toMap(gi -> gi.getService().getId(), gi -> gi, (a, b) -> a));
+
+        return catalogServices.stream()
+                .map(svc -> toGarageServicePriceResponse(svc, priceMap.get(svc.getId()), invMap.get(svc.getId())))
+                .toList();
     }
 
     @Override
@@ -549,6 +745,10 @@ public class GarageServiceImpl implements GarageService {
 
         Service svc = serviceRepository.findById(serviceId)
                 .orElseThrow(() -> new BadRequestException("Không tìm thấy dịch vụ với id: " + serviceId));
+
+        if (Boolean.TRUE.equals(request.getIsActive()) && Boolean.FALSE.equals(svc.getIsActive())) {
+            throw new BadRequestException("Dịch vụ này đang bị Ban Quản Trị tạm ngưng cung cấp trên toàn hệ thống");
+        }
 
         if (request.getPrice() != null) {
             if (svc.getMinPrice() != null && request.getPrice() < svc.getMinPrice()) {
@@ -579,7 +779,39 @@ public class GarageServiceImpl implements GarageService {
 
         GarageServicePrice saved = garageServicePriceRepository.save(priceObj);
 
-        return toGarageServicePriceResponse(svc, saved);
+        // Đồng bộ selling price và cost price với GarageInventoryItem nếu có
+        com.sras.backend.entity.GarageInventoryItem invItem = garageInventoryItemRepository
+                .findFirstByGarageIdAndServiceIdAndIsDeletedFalse(garage.getId(), svc.getId())
+                .orElse(null);
+        if (invItem != null) {
+            if (saved.getPrice() != null) {
+                invItem.setSellingPrice(saved.getPrice());
+            }
+            if (request.getCostPrice() != null && request.getCostPrice() >= 0) {
+                invItem.setCostPrice(request.getCostPrice());
+            }
+            invItem = garageInventoryItemRepository.save(invItem);
+        } else if (Boolean.TRUE.equals(saved.getIsActive())) {
+            invItem = new com.sras.backend.entity.GarageInventoryItem();
+            invItem.setGarage(garage);
+            invItem.setService(svc);
+            invItem.setName(svc.getName());
+            invItem.setSkuCode(String.format("PT-%04d", svc.getId()));
+            invItem.setCategoryName(svc.getCategory() != null ? svc.getCategory().getName() : "Phụ tùng cứu hộ");
+            invItem.setVehicleType(svc.getCategory() != null && svc.getCategory().getVehicleType() != null
+                    ? svc.getCategory().getVehicleType() : Capability.BOTH);
+            invItem.setUnitLabel(inventoryService != null ? inventoryService.resolveUnitLabel(svc) : "Cái");
+            invItem.setOnHandQty(0);
+            invItem.setReservedQty(0);
+            invItem.setMinStockQty(svc.getRecommendedMinStock() != null ? svc.getRecommendedMinStock() : 5);
+            invItem.setSellingPrice(saved.getPrice());
+            invItem.setCostPrice(request.getCostPrice() != null ? request.getCostPrice() : 0L);
+            invItem.setSupplierName("Kho Gara");
+            invItem.setIsActive(true);
+            invItem = garageInventoryItemRepository.save(invItem);
+        }
+
+        return toGarageServicePriceResponse(svc, saved, invItem);
     }
 
     @Override
@@ -590,6 +822,10 @@ public class GarageServiceImpl implements GarageService {
 
         Service svc = serviceRepository.findById(serviceId)
                 .orElseThrow(() -> new BadRequestException("Không tìm thấy dịch vụ với id: " + serviceId));
+
+        if (Boolean.TRUE.equals(isActive) && Boolean.FALSE.equals(svc.getIsActive())) {
+            throw new BadRequestException("Dịch vụ này đang bị Ban Quản Trị tạm ngưng cung cấp trên toàn hệ thống");
+        }
 
         GarageServicePrice priceObj = garageServicePriceRepository.findByGarageAndService(garage, svc)
                 .orElseGet(() -> {
@@ -617,7 +853,42 @@ public class GarageServiceImpl implements GarageService {
         priceObj.setIsActive(Boolean.TRUE.equals(isActive));
         GarageServicePrice saved = garageServicePriceRepository.save(priceObj);
 
-        return toGarageServicePriceResponse(svc, saved);
+        // Đồng bộ với GarageInventoryItem: Khi bật lên thì bên kho phụ tùng sẽ hiện dịch vụ vừa bật
+        com.sras.backend.entity.GarageInventoryItem invItem = garageInventoryItemRepository
+                .findFirstByGarageIdAndServiceIdAndIsDeletedFalse(garage.getId(), svc.getId())
+                .orElse(null);
+        if (Boolean.TRUE.equals(isActive)) {
+            if (invItem == null) {
+                invItem = new com.sras.backend.entity.GarageInventoryItem();
+                invItem.setGarage(garage);
+                invItem.setService(svc);
+                invItem.setName(svc.getName());
+                invItem.setSkuCode(String.format("PT-%04d", svc.getId()));
+                invItem.setCategoryName(svc.getCategory() != null ? svc.getCategory().getName() : "Phụ tùng cứu hộ");
+                invItem.setVehicleType(svc.getCategory() != null && svc.getCategory().getVehicleType() != null
+                        ? svc.getCategory().getVehicleType() : Capability.BOTH);
+                invItem.setUnitLabel(inventoryService != null ? inventoryService.resolveUnitLabel(svc) : "Cái");
+                invItem.setOnHandQty(0);
+                invItem.setReservedQty(0);
+                invItem.setMinStockQty(svc.getRecommendedMinStock() != null ? svc.getRecommendedMinStock() : 5);
+                invItem.setSellingPrice(saved.getPrice());
+                invItem.setCostPrice(0L);
+                invItem.setSupplierName("Kho Gara");
+                invItem.setIsActive(true);
+                invItem = garageInventoryItemRepository.save(invItem);
+            } else {
+                invItem.setIsActive(true);
+                if (saved.getPrice() != null && saved.getPrice() > 0) {
+                    invItem.setSellingPrice(saved.getPrice());
+                }
+                invItem = garageInventoryItemRepository.save(invItem);
+            }
+        } else if (invItem != null) {
+            invItem.setIsActive(false);
+            invItem = garageInventoryItemRepository.save(invItem);
+        }
+
+        return toGarageServicePriceResponse(svc, saved, invItem);
     }
 
         @Override
@@ -768,12 +1039,9 @@ public class GarageServiceImpl implements GarageService {
             if (available) badges.add("READY_NOW");
             if (avgRating != null && avgRating.doubleValue() >= 4.5 && ratingCount >= 2) badges.add("TOP_RATED");
 
-            String garagePhone = g.getPhone();
-            if (!StringUtils.hasText(garagePhone) && g.getOwner() != null && StringUtils.hasText(g.getOwner().getPhone())) {
-                garagePhone = g.getOwner().getPhone().trim();
-            } else if (garagePhone != null) {
-                garagePhone = garagePhone.trim();
-            }
+            String garagePhone = StringUtils.hasText(g.getPhone())
+                    ? g.getPhone().trim()
+                    : (g.getOwner() != null && StringUtils.hasText(g.getOwner().getPhone()) ? g.getOwner().getPhone().trim() : null);
 
             result.add(com.sras.backend.dto.response.NearbyGarageResponse.builder()
                     .id(g.getId())
@@ -937,12 +1205,9 @@ public class GarageServiceImpl implements GarageService {
         if (available) badges.add("READY_NOW");
         if (avgRating != null && avgRating.doubleValue() >= 4.5 && ratingCount >= 2) badges.add("TOP_RATED");
 
-        String garagePhone = g.getPhone();
-        if (!StringUtils.hasText(garagePhone) && g.getOwner() != null && StringUtils.hasText(g.getOwner().getPhone())) {
-            garagePhone = g.getOwner().getPhone().trim();
-        } else if (garagePhone != null) {
-            garagePhone = garagePhone.trim();
-        }
+        String garagePhone = StringUtils.hasText(g.getPhone())
+                ? g.getPhone().trim()
+                : (g.getOwner() != null && StringUtils.hasText(g.getOwner().getPhone()) ? g.getOwner().getPhone().trim() : null);
 
         long completedOrders = rescueRequestRepository.countCompletedByGarageId(g.getId());
         int effectiveTotalOrders = (int) Math.max(g.getTotalOrders() != null ? g.getTotalOrders() : 0, completedOrders);
@@ -1002,5 +1267,24 @@ private double haversineKm(double lat1, double lng1, double lat2, double lng2) {
 
     private String formatVnd(long amount) {
         return String.format("%,dđ", amount).replace(',', '.');
+    }
+
+    @Override
+    @Transactional
+    public void cancelRegistration(User user) {
+        Garage garage = garageRepository.findByOwner(user)
+                .orElseThrow(() -> new BadRequestException("Bạn chưa nộp hồ sơ Gara nào"));
+
+        if (garage.getStatus() == GarageStatus.APPROVED) {
+            throw new BadRequestException("Gara đã được phê duyệt hoạt động, không thể tự huỷ hồ sơ.");
+        }
+
+        List<GarageDocument> docs = garageDocumentRepository.findByGarage(garage);
+        if (!docs.isEmpty()) {
+            garageDocumentRepository.deleteAll(docs);
+        }
+
+        garageRepository.delete(garage);
+        log.info("User {} da rut lai ho so dang ky Gara {}", user.getPhone(), garage.getName());
     }
 }

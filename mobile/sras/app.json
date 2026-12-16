@@ -1,23 +1,48 @@
 {
   "expo": {
-    "name": "customer",
+    "name": "SRAS - Cứu Hộ Thông Minh",
     "slug": "customer",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "customer",
     "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./assets/images/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFFFFF"
+    },
     "ios": {
-      "icon": "./assets/expo.icon"
+      "bundleIdentifier": "com.sras.customer.app",
+      "supportsTablet": false,
+      "icon": "./assets/images/icon.png",
+      "splash": {
+        "image": "./assets/images/splash-icon.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#FFFFFF"
+      },
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "SRAS cần truy cập vị trí của bạn để xác định chính xác vị trí xe gặp sự cố trên bản đồ, tìm kiếm trạm gara gần nhất và điều phối cứu hộ viên đến hỗ trợ kịp thời.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "SRAS cần quyền vị trí để liên tục cập nhật hành trình di chuyển và hỗ trợ cứu hộ viên dẫn đường tới hiện trường chính xác theo thời gian thực.",
+        "NSLocationAlwaysUsageDescription": "SRAS cần quyền vị trí để liên tục cập nhật hành trình di chuyển và hỗ trợ cứu hộ viên dẫn đường tới hiện trường chính xác theo thời gian thực.",
+        "NSCameraUsageDescription": "SRAS cần truy cập máy ảnh để bạn chụp ảnh tình trạng hư hỏng của xe tại hiện trường gửi cho kỹ thuật viên chẩn đoán và cập nhật ảnh đại diện.",
+        "NSPhotoLibraryUsageDescription": "SRAS cần truy cập thư viện ảnh để bạn tải lên hình ảnh sự cố phương tiện và cập nhật ảnh đại diện.",
+        "NSMicrophoneUsageDescription": "SRAS cần truy cập micro để bạn thực hiện cuộc gọi khẩn cấp miễn phí trực tiếp với gara và kỹ thuật viên cứu hộ qua ứng dụng."
+      }
     },
     "android": {
       "package": "com.sras.customer.app",
+      "splash": {
+        "image": "./assets/images/splash-icon.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#FFFFFF"
+      },
       "permissions": [
         "RECORD_AUDIO",
         "MODIFY_AUDIO_SETTINGS"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -33,23 +58,25 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
+          "backgroundColor": "#FFFFFF",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "imageWidth": 160
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Ứng dụng cần quyền truy cập thư viện ảnh để bạn có thể chọn ảnh đại diện.",
-          "cameraPermission": "Ứng dụng cần quyền truy cập máy ảnh để bạn có thể chụp ảnh đại diện.",
-          "microphonePermission": "Ứng dụng cần micro để bạn gọi thoại miễn phí với gara và nhân viên cứu hộ."
+          "photosPermission": "SRAS cần truy cập thư viện ảnh để bạn tải lên hình ảnh sự cố phương tiện và cập nhật ảnh đại diện.",
+          "cameraPermission": "SRAS cần truy cập máy ảnh để bạn chụp ảnh tình trạng hư hỏng của xe tại hiện trường gửi cho kỹ thuật viên chẩn đoán và cập nhật ảnh đại diện.",
+          "microphonePermission": "SRAS cần truy cập micro để bạn thực hiện cuộc gọi khẩn cấp miễn phí trực tiếp với gara và kỹ thuật viên cứu hộ qua ứng dụng."
         }
       ],
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "Ứng dụng cần vị trí để chia sẻ toạ độ xe cứu hộ cho khách theo dõi hành trình."
+          "locationWhenInUsePermission": "SRAS cần truy cập vị trí của bạn để xác định chính xác vị trí xe gặp sự cố trên bản đồ, tìm kiếm trạm gara gần nhất và điều phối cứu hộ viên đến hỗ trợ kịp thời.",
+          "locationAlwaysAndWhenInUsePermission": "SRAS cần quyền vị trí để liên tục cập nhật hành trình di chuyển và hỗ trợ cứu hộ viên dẫn đường tới hiện trường chính xác theo thời gian thực.",
+          "locationAlwaysPermission": "SRAS cần quyền vị trí để liên tục cập nhật hành trình di chuyển và hỗ trợ cứu hộ viên dẫn đường tới hiện trường chính xác theo thời gian thực."
         }
       ],
       "@clerk/expo",
@@ -63,7 +90,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Ứng dụng cần micro để bạn gọi thoại miễn phí với gara và nhân viên cứu hộ.",
+          "microphonePermission": "SRAS cần truy cập micro để bạn thực hiện cuộc gọi khẩn cấp miễn phí trực tiếp với gara và kỹ thuật viên cứu hộ qua ứng dụng.",
           "enableBackgroundPlayback": false
         }
       ],

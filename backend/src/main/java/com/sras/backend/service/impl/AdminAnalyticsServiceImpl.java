@@ -1,9 +1,17 @@
 package com.sras.backend.service.impl;
 
+import com.sras.backend.dto.response.IncidentAnalyticsResponse;
 import com.sras.backend.dto.response.RescueOperationsMetricsResponse;
 import com.sras.backend.dto.response.RescueOperationsMetricsResponse.*;
+import com.sras.backend.entity.GarageInventoryItem;
+import com.sras.backend.entity.RescueRequestItem;
+import com.sras.backend.entity.enums.GarageStatus;
+import com.sras.backend.entity.enums.InventoryItemType;
+import com.sras.backend.repository.GarageInventoryItemRepository;
+import com.sras.backend.repository.RescueRequestItemRepository;
 import com.sras.backend.repository.RescueRequestRepository;
 import com.sras.backend.service.AdminAnalyticsService;
+import com.sras.backend.service.InventoryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -14,8 +22,16 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
@@ -24,7 +40,15 @@ import java.util.List;
 public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
 
     private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    static final int MAX_CUSTOM_RANGE_DAYS = 366;
+    private static final Pattern LEADING_HOUSE_NUMBER = Pattern.compile(
+            "^(?i)(số\\s+|lô\\s+|tổ\\s+\\d+[\\w/-]*\\s+|k\\d+[\\w/-]*\\s+|hẻm\\s+[\\w/-]+\\s+|ngõ\\s+[\\w/-]+\\s+|kiệt\\s+[\\w/-]+\\s+)?\\d+[\\w/-]*\\s+"
+    );
+
     private final RescueRequestRepository rescueRequestRepository;
+    private final RescueRequestItemRepository rescueRequestItemRepository;
+    private final GarageInventoryItemRepository garageInventoryItemRepository;
+    private final InventoryService inventoryService;
     private final com.sras.backend.repository.GarageRepository garageRepository;
     private final com.sras.backend.repository.GarageStaffRepository garageStaffRepository;
 
@@ -130,16 +154,16 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
 
         // 5. Xu hướng theo ngày
         List<DailyOperationsTrend> dailyTrends = new ArrayList<>();
-        List<Object[]> trendList = rescueRequestRepository.getDailyOperationsTrends(fromDateTime, toDateTime);
-        if (trendList != null) {
-            for (Object[] r : trendList) {
-                dailyTrends.add(DailyOperationsTrend.builder()
-                        .date(String.valueOf(r[0]))
-                        .total(parseLong(r[1]))
-                        .completed(parseLong(r[2]))
-                        .cancelled(parseLong(r[3]))
-                        .build());
-            }
+        Map<String, Object[]> trendByDay = indexByDay(
+                rescueRequestRepository.getDailyOperationsTrends(fromDateTime, toDateTime));
+        for (String day : daysInRange(fromDateTime, toDateTime)) {
+            Object[] r = trendByDay.get(day);
+            dailyTrends.add(DailyOperationsTrend.builder()
+                    .date(day)
+                    .total(r != null ? parseLong(r[1]) : 0L)
+                    .completed(r != null ? parseLong(r[2]) : 0L)
+                    .cancelled(r != null ? parseLong(r[3]) : 0L)
+                    .build());
         }
 
         return RescueOperationsMetricsResponse.builder()
@@ -245,16 +269,16 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
 
         // 4. Xu hướng doanh thu theo ngày
         List<com.sras.backend.dto.response.FinancialAnalyticsResponse.DailyFinancialTrend> dailyTrends = new ArrayList<>();
-        List<Object[]> trendList = rescueRequestRepository.getDailyFinancialTrends(fromDateTime, toDateTime);
-        if (trendList != null) {
-            for (Object[] r : trendList) {
-                dailyTrends.add(com.sras.backend.dto.response.FinancialAnalyticsResponse.DailyFinancialTrend.builder()
-                        .date(String.valueOf(r[0]))
-                        .gmv(parseLong(r[1]))
-                        .commission(parseLong(r[2]))
-                        .orderCount(parseLong(r[3]))
-                        .build());
-            }
+        Map<String, Object[]> trendByDay = indexByDay(
+                rescueRequestRepository.getDailyFinancialTrends(fromDateTime, toDateTime));
+        for (String day : daysInRange(fromDateTime, toDateTime)) {
+            Object[] r = trendByDay.get(day);
+            dailyTrends.add(com.sras.backend.dto.response.FinancialAnalyticsResponse.DailyFinancialTrend.builder()
+                    .date(day)
+                    .gmv(r != null ? parseLong(r[1]) : 0L)
+                    .commission(r != null ? parseLong(r[2]) : 0L)
+                    .orderCount(r != null ? parseLong(r[3]) : 0L)
+                    .build());
         }
 
         return com.sras.backend.dto.response.FinancialAnalyticsResponse.builder()
@@ -400,8 +424,293 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
             }
         }
 
-        // 6. Tọa độ các điểm sự cố hiển thị bản đồ trực quan
-        List<com.sras.backend.dto.response.IncidentAnalyticsResponse.IncidentMapPoint> mapPoints = new ArrayList<>();
+        // 6. Thống kê Phụ tùng & Dịch vụ hay được sử dụng nhất (từ rescue_request_items đã duyệt)
+        List<RescueRequestItem> approvedItems = rescueRequestItemRepository.findApprovedItemsInDateRange(fromDateTime, toDateTime);
+        List<GarageInventoryItem> allInventoryItems = garageInventoryItemRepository.findAllActiveWithGarageAndService();
+
+        // Lọc kho của các gara đang hoạt động (APPROVED, chưa xoá)
+        List<GarageInventoryItem> activeGarageInv = allInventoryItems.stream()
+                .filter(gi -> gi.getGarage() != null
+                        && !Boolean.TRUE.equals(gi.getGarage().getIsDeleted())
+                        && gi.getGarage().getStatus() == GarageStatus.APPROVED
+                        && !Boolean.FALSE.equals(gi.getIsActive()))
+                .toList();
+
+        // Map lưu phụ tùng tiêu thụ theo từng requestId (để ghép với tuyến đường)
+        Map<Long, List<RescueRequestItem>> partsByRequestId = new HashMap<>();
+
+        // Gom nhóm phụ tùng (PART) & dịch vụ công thợ (LABOR)
+        class PartAgg {
+            Long serviceId;
+            String partName;
+            String unitLabel;
+            long totalQty = 0;
+            Set<Long> orderIds = new HashSet<>();
+            long totalRevenue = 0;
+        }
+        class ServiceAgg {
+            Long serviceId;
+            String serviceName;
+            String vehicleType;
+            long usageCount = 0;
+            long totalRevenue = 0;
+        }
+
+        Map<String, PartAgg> partAggMap = new HashMap<>();
+        Map<String, ServiceAgg> serviceAggMap = new HashMap<>();
+        long grandTotalPartsQty = 0;
+        long grandTotalServicesCount = 0;
+
+        for (RescueRequestItem item : approvedItems) {
+            if (item == null || item.getRequest() == null) continue;
+            com.sras.backend.entity.Service svc = item.getService();
+            String itemName = item.getNameSnapshot() != null && !item.getNameSnapshot().isBlank()
+                    ? item.getNameSnapshot().trim()
+                    : (svc != null ? svc.getName() : "Hạng mục sửa chữa");
+            long qty = item.getQuantity() != null && item.getQuantity() > 0 ? item.getQuantity() : 1L;
+            long amount = item.getAmount() != null ? item.getAmount() : 0L;
+
+            boolean isPart = item.getInventoryItem() != null
+                    || (svc != null && svc.getItemType() == InventoryItemType.PART)
+                    || (inventoryService != null && inventoryService.isPhysicalPart(svc, itemName));
+
+            if (isPart) {
+                grandTotalPartsQty += qty;
+                partsByRequestId.computeIfAbsent(item.getRequest().getId(), k -> new ArrayList<>()).add(item);
+
+                String key = svc != null && svc.getId() != null
+                        ? "SVC:" + svc.getId()
+                        : "NAME:" + itemName.toLowerCase(Locale.ROOT);
+                PartAgg agg = partAggMap.computeIfAbsent(key, k -> {
+                    PartAgg p = new PartAgg();
+                    p.serviceId = svc != null ? svc.getId() : null;
+                    p.partName = svc != null && svc.getName() != null ? svc.getName() : itemName;
+                    if (item.getInventoryItem() != null && item.getInventoryItem().getUnitLabel() != null) {
+                        p.unitLabel = item.getInventoryItem().getUnitLabel();
+                    } else if (inventoryService != null) {
+                        p.unitLabel = inventoryService.resolveUnitLabel(svc);
+                    } else {
+                        p.unitLabel = "Cái";
+                    }
+                    return p;
+                });
+                agg.totalQty += qty;
+                agg.orderIds.add(item.getRequest().getId());
+                agg.totalRevenue += amount;
+            } else {
+                grandTotalServicesCount += qty;
+                String key = svc != null && svc.getId() != null
+                        ? "SVC:" + svc.getId()
+                        : "NAME:" + itemName.toLowerCase(Locale.ROOT);
+                ServiceAgg agg = serviceAggMap.computeIfAbsent(key, k -> {
+                    ServiceAgg s = new ServiceAgg();
+                    s.serviceId = svc != null ? svc.getId() : null;
+                    s.serviceName = svc != null && svc.getName() != null ? svc.getName() : itemName;
+                    if (svc != null && svc.getCategory() != null && svc.getCategory().getVehicleType() != null) {
+                        s.vehicleType = svc.getCategory().getVehicleType().name();
+                    } else {
+                        s.vehicleType = item.getRequest().getVehicleType() != null
+                                ? item.getRequest().getVehicleType().name()
+                                : "BOTH";
+                    }
+                    return s;
+                });
+                agg.usageCount += qty;
+                agg.totalRevenue += amount;
+            }
+        }
+
+        // Xây dựng Top Phụ tùng (tối đa 10) kèm đối chiếu tồn kho toàn sàn
+        final long finalTotalPartsQty = grandTotalPartsQty;
+        List<IncidentAnalyticsResponse.PartUsageStat> topUsedParts = partAggMap.values().stream()
+                .sorted(Comparator.comparingLong((PartAgg a) -> a.totalQty).reversed()
+                        .thenComparing(Comparator.comparingLong((PartAgg a) -> a.totalRevenue).reversed()))
+                .limit(10)
+                .map(agg -> {
+                    long totalAvail = 0;
+                    int lowCount = 0;
+                    int outCount = 0;
+                    String aggNameLower = agg.partName != null ? agg.partName.toLowerCase(Locale.ROOT) : "";
+
+                    for (GarageInventoryItem gi : activeGarageInv) {
+                        boolean matched = (agg.serviceId != null && gi.getService() != null && agg.serviceId.equals(gi.getService().getId()))
+                                || (gi.getName() != null && gi.getName().trim().toLowerCase(Locale.ROOT).equals(aggNameLower));
+                        if (!matched) continue;
+                        int avail = gi.getAvailableQty();
+                        int minStock = gi.getMinStockQty() != null ? gi.getMinStockQty() : 3;
+                        totalAvail += avail;
+                        if (avail <= 0) {
+                            outCount++;
+                        } else if (avail <= minStock) {
+                            lowCount++;
+                        }
+                    }
+
+                    double sharePct = finalTotalPartsQty > 0 ? roundDouble((agg.totalQty * 100.0) / finalTotalPartsQty) : 0.0;
+                    return IncidentAnalyticsResponse.PartUsageStat.builder()
+                            .serviceId(agg.serviceId)
+                            .partName(agg.partName)
+                            .unitLabel(agg.unitLabel)
+                            .totalQuantityUsed(agg.totalQty)
+                            .usageOrdersCount(agg.orderIds.size())
+                            .totalRevenue(agg.totalRevenue)
+                            .usageSharePct(sharePct)
+                            .totalAvailableAcrossGarages(totalAvail)
+                            .lowStockGarageCount(lowCount)
+                            .outOfStockGarageCount(outCount)
+                            .build();
+                })
+                .toList();
+
+        // Xây dựng Top Dịch vụ công thợ (tối đa 10)
+        final long finalTotalServicesCount = grandTotalServicesCount;
+        List<IncidentAnalyticsResponse.ServiceUsageStat> topUsedServices = serviceAggMap.values().stream()
+                .sorted(Comparator.comparingLong((ServiceAgg a) -> a.usageCount).reversed()
+                        .thenComparing(Comparator.comparingLong((ServiceAgg a) -> a.totalRevenue).reversed()))
+                .limit(10)
+                .map(agg -> {
+                    double sharePct = finalTotalServicesCount > 0 ? roundDouble((agg.usageCount * 100.0) / finalTotalServicesCount) : 0.0;
+                    return IncidentAnalyticsResponse.ServiceUsageStat.builder()
+                            .serviceId(agg.serviceId)
+                            .serviceName(agg.serviceName)
+                            .vehicleType(agg.vehicleType)
+                            .usageCount(agg.usageCount)
+                            .totalRevenue(agg.totalRevenue)
+                            .usageSharePct(sharePct)
+                            .build();
+                })
+                .toList();
+
+        // 7. Phân tích các Tuyến đường hay gặp sự cố nhất (chuẩn hóa tên đường + sự cố & phụ tùng chủ đạo trên tuyến)
+        class RouteAgg {
+            String displayName;
+            Map<String, Long> areaCounts = new HashMap<>();
+            long incidentCount = 0;
+            long carCount = 0;
+            long motorbikeCount = 0;
+            Map<String, Long> issueCounts = new HashMap<>();
+            Map<String, Long> partQtyCounts = new HashMap<>();
+            double latSum = 0.0;
+            double lngSum = 0.0;
+            long coordCount = 0;
+        }
+
+        Map<String, RouteAgg> routeAggMap = new HashMap<>();
+        List<Object[]> rawRoutes = rescueRequestRepository.findIncidentRoutesRaw(fromDateTime, toDateTime);
+        long totalRoutesIncidents = 0;
+        if (rawRoutes != null) {
+            for (Object[] r : rawRoutes) {
+                Long reqId = parseLong(r[0]);
+                String rawAddr = r[1] != null ? String.valueOf(r[1]) : "";
+                String vType = r[2] != null ? String.valueOf(r[2]) : "MOTORBIKE";
+                String issueCode = r[3] != null ? String.valueOf(r[3]) : "OTHER";
+                Double pLat = r.length > 5 && r[5] != null ? parseDouble(r[5]) : null;
+                Double pLng = r.length > 6 && r[6] != null ? parseDouble(r[6]) : null;
+
+                String[] parsed = extractRouteAndArea(rawAddr);
+                String routeName = parsed[0];
+                String areaName = parsed[1];
+                String routeKey = routeName.toLowerCase(Locale.ROOT);
+
+                totalRoutesIncidents++;
+                RouteAgg agg = routeAggMap.computeIfAbsent(routeKey, k -> {
+                    RouteAgg ra = new RouteAgg();
+                    ra.displayName = routeName;
+                    return ra;
+                });
+                agg.incidentCount++;
+                if (pLat != null && pLng != null && pLat != 0.0 && pLng != 0.0) {
+                    agg.latSum += pLat;
+                    agg.lngSum += pLng;
+                    agg.coordCount++;
+                }
+                if (areaName != null && !areaName.isBlank()) {
+                    agg.areaCounts.merge(areaName, 1L, Long::sum);
+                }
+                if ("CAR".equalsIgnoreCase(vType)) {
+                    agg.carCount++;
+                } else {
+                    agg.motorbikeCount++;
+                }
+                String translatedIssue = translateIssueName(issueCode);
+                agg.issueCounts.merge(translatedIssue, 1L, Long::sum);
+
+                List<RescueRequestItem> reqParts = partsByRequestId.get(reqId);
+                if (reqParts != null) {
+                    for (RescueRequestItem pi : reqParts) {
+                        String pName = pi.getService() != null && pi.getService().getName() != null
+                                ? pi.getService().getName()
+                                : (pi.getNameSnapshot() != null ? pi.getNameSnapshot().trim() : "Phụ tùng");
+                        long pQty = pi.getQuantity() != null && pi.getQuantity() > 0 ? pi.getQuantity() : 1L;
+                        agg.partQtyCounts.merge(pName, pQty, Long::sum);
+                    }
+                }
+            }
+        }
+
+        final long finalTotalRouteIncidents = totalRoutesIncidents > 0 ? totalRoutesIncidents : totalHourIncidents;
+        List<IncidentAnalyticsResponse.RouteHotspotStat> topRoutes = routeAggMap.values().stream()
+                .sorted(Comparator.comparingLong((RouteAgg a) -> a.incidentCount).reversed())
+                .limit(10)
+                .map(agg -> {
+                    String bestArea = agg.areaCounts.entrySet().stream()
+                            .max(Map.Entry.comparingByValue())
+                            .map(Map.Entry::getKey)
+                            .orElse("Nội thành");
+                    Map.Entry<String, Long> bestIssue = agg.issueCounts.entrySet().stream()
+                            .max(Map.Entry.comparingByValue())
+                            .orElse(null);
+                    Map.Entry<String, Long> bestPart = agg.partQtyCounts.entrySet().stream()
+                            .max(Map.Entry.comparingByValue())
+                            .orElse(null);
+                    double pct = finalTotalRouteIncidents > 0
+                            ? roundDouble((agg.incidentCount * 100.0) / finalTotalRouteIncidents)
+                            : 0.0;
+                    return IncidentAnalyticsResponse.RouteHotspotStat.builder()
+                            .routeName(agg.displayName)
+                            .areaName(bestArea)
+                            .incidentCount(agg.incidentCount)
+                            .percentage(pct)
+                            .carCount(agg.carCount)
+                            .motorbikeCount(agg.motorbikeCount)
+                            .topIssueName(bestIssue != null ? bestIssue.getKey() : "Chưa phân loại")
+                            .topIssueCount(bestIssue != null ? bestIssue.getValue() : 0L)
+                            .topPartName(bestPart != null ? bestPart.getKey() : null)
+                            .topPartQuantity(bestPart != null ? bestPart.getValue() : 0L)
+                            .centerLat(agg.coordCount > 0 ? agg.latSum / agg.coordCount : null)
+                            .centerLng(agg.coordCount > 0 ? agg.lngSum / agg.coordCount : null)
+                            .build();
+                })
+                .toList();
+
+        // 8. Tóm tắt rủi ro tồn kho toàn sàn
+        Set<Long> garagesAtRisk = new HashSet<>();
+        int criticalSkuCount = 0;
+        int lowStockSkuCount = 0;
+        for (GarageInventoryItem gi : activeGarageInv) {
+            int avail = gi.getAvailableQty();
+            int minStock = gi.getMinStockQty() != null ? gi.getMinStockQty() : 3;
+            if (avail <= 0) {
+                criticalSkuCount++;
+                garagesAtRisk.add(gi.getGarage().getId());
+            } else if (avail <= minStock) {
+                lowStockSkuCount++;
+                garagesAtRisk.add(gi.getGarage().getId());
+            }
+        }
+
+        IncidentAnalyticsResponse.InventoryRiskSummary inventoryRiskSummary =
+                IncidentAnalyticsResponse.InventoryRiskSummary.builder()
+                        .totalPartsUsedQty(grandTotalPartsQty)
+                        .totalServicesUsedCount(grandTotalServicesCount)
+                        .totalUniqueRoutes(routeAggMap.size())
+                        .garagesAtRiskCount(garagesAtRisk.size())
+                        .criticalSkuCount(criticalSkuCount)
+                        .lowStockSkuCount(lowStockSkuCount)
+                        .build();
+
+        // 9. Tọa độ các điểm sự cố hiển thị bản đồ trực quan
+        List<IncidentAnalyticsResponse.IncidentMapPoint> mapPoints = new ArrayList<>();
         List<Object[]> pointList = rescueRequestRepository.getIncidentMapPoints(fromDateTime, toDateTime);
         if (pointList != null) {
             for (Object[] r : pointList) {
@@ -430,7 +739,7 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
                     severityLabel = "Mức độ Trung bình";
                 }
 
-                mapPoints.add(com.sras.backend.dto.response.IncidentAnalyticsResponse.IncidentMapPoint.builder()
+                mapPoints.add(IncidentAnalyticsResponse.IncidentMapPoint.builder()
                         .id(id)
                         .code(code)
                         .lat(lat)
@@ -444,11 +753,22 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
                         .createdAtText(createdAtText)
                         .severity(severity)
                         .severityLabel(severityLabel)
+                        .rescuerLat(r.length > 10 && r[10] != null ? parseDouble(r[10]) : null)
+                        .rescuerLng(r.length > 11 && r[11] != null ? parseDouble(r[11]) : null)
+                        .rescuerLocationAgeSec(r.length > 12 && r[12] != null ? parseLong(r[12]) : null)
+                        .garageId(r.length > 13 && r[13] != null ? parseLong(r[13]) : null)
+                        .garageName(r.length > 14 && r[14] != null ? String.valueOf(r[14]) : null)
+                        .garageLat(r.length > 15 && r[15] != null ? parseDouble(r[15]) : null)
+                        .garageLng(r.length > 16 && r[16] != null ? parseDouble(r[16]) : null)
+                        .staffId(r.length > 17 && r[17] != null ? parseLong(r[17]) : null)
+                        .staffName(r.length > 18 && r[18] != null ? String.valueOf(r[18]) : null)
+                        .staffPhone(r.length > 19 && r[19] != null ? String.valueOf(r[19]) : null)
+                        .rescueVehiclePlate(r.length > 20 && r[20] != null ? String.valueOf(r[20]) : null)
                         .build());
             }
         }
 
-        return com.sras.backend.dto.response.IncidentAnalyticsResponse.builder()
+        return IncidentAnalyticsResponse.builder()
                 .totalIncidents(totalHourIncidents)
                 .vehicleBreakdown(vehicleBreakdown)
                 .resolutionBreakdown(resolutionBreakdown)
@@ -459,7 +779,67 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
                 .topIssueTypes(topIssueTypes)
                 .topHotspots(topHotspots)
                 .mapPoints(mapPoints)
+                .topRoutes(topRoutes)
+                .topUsedParts(topUsedParts)
+                .topUsedServices(topUsedServices)
+                .inventoryRiskSummary(inventoryRiskSummary)
                 .build();
+    }
+
+    /**
+     * Tách tên tuyến đường chuẩn hóa và khu vực (Quận/Phường) từ địa chỉ đón cứu hộ.
+     * Ví dụ: "123/4 Nguyễn Văn Linh, Hải Châu, Đà Nẵng" -> ["Đường Nguyễn Văn Linh", "Hải Châu, Đà Nẵng"].
+     */
+    private String[] extractRouteAndArea(String rawAddress) {
+        if (rawAddress == null || rawAddress.isBlank()) {
+            return new String[]{"Khu vực chưa xác định", "Chưa xác định"};
+        }
+        String[] segments = rawAddress.split(",");
+        List<String> cleaned = new ArrayList<>();
+        for (String seg : segments) {
+            String t = seg.trim();
+            if (!t.isEmpty()
+                    && !t.equalsIgnoreCase("Việt Nam")
+                    && !t.equalsIgnoreCase("Vietnam")
+                    && !t.matches("^\\d{5,6}$")) {
+                cleaned.add(t);
+            }
+        }
+        if (cleaned.isEmpty()) {
+            return new String[]{"Khu vực chưa xác định", "Chưa xác định"};
+        }
+
+        String candidate = cleaned.get(0);
+        // Loại bỏ số nhà / ngõ / kiệt ở đầu chuỗi
+        String stripped = LEADING_HOUSE_NUMBER.matcher(candidate).replaceFirst("").trim();
+        if (stripped.isEmpty() || stripped.matches("^\\d+[\\w/-]*$")) {
+            if (cleaned.size() > 1) {
+                stripped = LEADING_HOUSE_NUMBER.matcher(cleaned.get(1)).replaceFirst("").trim();
+            }
+            if (stripped.isEmpty()) {
+                stripped = candidate;
+            }
+        }
+
+        // Chuẩn hóa tiền tố viết tắt phổ biến
+        if (stripped.matches("(?i)^đ\\.\\s*.*")) {
+            stripped = "Đường " + stripped.substring(2).trim();
+        } else if (stripped.matches("(?i)^ql\\.?\\s*\\d+.*")) {
+            stripped = "Quốc lộ " + stripped.replaceFirst("(?i)^ql\\.?\\s*", "").trim();
+        } else if (!stripped.matches("(?i)^(đường|quốc lộ|tỉnh lộ|cao tốc|cầu|ngã tư|ngã ba|vòng xoay|đại lộ|phố|khu vực|kđt|kcn|sân bay|bến xe)\\b.*")) {
+            stripped = "Đường " + stripped;
+        }
+        // Xóa khoảng trắng dư
+        stripped = stripped.replaceAll("\\s+", " ").trim();
+
+        String area = "Nội thành";
+        if (cleaned.size() >= 3) {
+            area = cleaned.get(1) + ", " + cleaned.get(2);
+        } else if (cleaned.size() == 2) {
+            area = cleaned.get(1);
+        }
+
+        return new String[]{stripped, area};
     }
 
     @Override
@@ -469,11 +849,11 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
         OffsetDateTime toDateTime = dateRange[1];
 
         // 1. Số liệu tổng quan mạng lưới
-        long totalGarages = garageRepository.count();
-        long activeGarages = garageRepository.countByStatus(com.sras.backend.entity.enums.GarageStatus.APPROVED);
-        long onlineGarages = garageRepository.findByStatusAndIsOnlineTrueAndIsDeletedFalse(com.sras.backend.entity.enums.GarageStatus.APPROVED).size();
-        long totalTechnicians = garageStaffRepository.count();
-        long activeTechnicians = garageStaffRepository.findStaffForAdmin(null, null, true, org.springframework.data.domain.Pageable.unpaged()).getTotalElements();
+        long totalGarages = garageRepository.countByIsDeletedFalse();
+        long activeGarages = garageRepository.countByStatusAndIsDeletedFalse(GarageStatus.APPROVED);
+        long onlineGarages = garageRepository.findByStatusAndIsOnlineTrueAndIsDeletedFalse(GarageStatus.APPROVED).size();
+        long totalTechnicians = garageStaffRepository.countByIsDeletedFalse();
+        long activeTechnicians = garageStaffRepository.countByIsDeletedFalseAndIsActiveTrue();
 
         // 2. Thống kê khiếu nại theo gara
         java.util.Map<Long, Integer> complaintMap = new java.util.HashMap<>();
@@ -536,33 +916,36 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
                 if (assigned == 0) {
                     healthBadge = "INACTIVE";
                     healthLabel = "Chưa có ca";
-                } else if (rank <= 3 && completed >= 3 && avgRating >= 4.5 && completionRate >= 80.0) {
-                    healthBadge = "EXCELLENT";
-                    healthLabel = "🏆 Xuất sắc (Top " + rank + ")";
-                } else if (complaintCount >= 2 || (assigned >= 3 && completionRate < 50.0) || (ratingCount >= 2 && avgRating < 3.5) || garageCancelRate >= 20.0) {
+                } else if (isGarageAtRisk(complaintCount, assigned, completionRate, ratingCount, avgRating, garageCancelRate)) {
+                    // Xét cảnh báo TRƯỚC huy hiệu Xuất sắc để gara top đầu có khiếu nại / tự hủy vẫn vào danh sách rủi ro
                     healthBadge = "WARNING";
                     healthLabel = "⚠️ Cần cải thiện";
 
+                    boolean lowRating = ratingCount >= 2 && avgRating < 3.5;
                     String reason = "Hiệu suất SLA thấp";
                     if (garageCancelRate >= 20.0 && cancelledByGarage > 0) {
                         reason = "Gara tự hủy " + cancelledByGarage + " ca (" + garageCancelRate + "%)";
                     } else if (complaintCount >= 2) {
                         reason = complaintCount + " khiếu nại phát sinh";
-                    } else if (avgRating < 3.5) {
+                    } else if (lowRating) {
                         reason = "Đánh giá thấp (" + avgRating + "⭐)";
                     } else if (cancelRate > 30.0) {
                         reason = "Tỷ lệ hủy cao (" + cancelRate + "%)";
                     }
 
+                    boolean veryLowRating = ratingCount >= 2 && avgRating < 3.0;
                     riskWatchlist.add(com.sras.backend.dto.response.PartnerAnalyticsResponse.GarageRiskAlert.builder()
                             .garageId(gId)
                             .garageName(name)
                             .reason(reason)
-                            .severity(complaintCount >= 2 || avgRating < 3.0 || garageCancelRate >= 30.0 ? "HIGH" : "MEDIUM")
+                            .severity(complaintCount >= 2 || veryLowRating || garageCancelRate >= 30.0 ? "HIGH" : "MEDIUM")
                             .avgRating(avgRating)
                             .cancelRate(cancelRate)
                             .openComplaints(complaintCount)
                             .build());
+                } else if (rank <= 3 && completed >= 3 && avgRating >= 4.5 && completionRate >= 80.0) {
+                    healthBadge = "EXCELLENT";
+                    healthLabel = "🏆 Xuất sắc (Top " + rank + ")";
                 }
 
                 topGarages.add(com.sras.backend.dto.response.PartnerAnalyticsResponse.GaragePerformanceStat.builder()
@@ -647,8 +1030,9 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
                     .build());
         }
 
-        double networkFulfillmentRate = totalAssignedAll > 0 ? roundDouble((totalCompletedAll * 100.0) / totalAssignedAll) : 100.0;
-        double avgNetworkRating = ratingCountTotal > 0 ? roundDouble(sumRating / ratingCountTotal) : 4.8;
+        // Chưa có ca / chưa có đánh giá trong kỳ -> null (UI hiển thị "Chưa có dữ liệu"), không tự đặt số giả
+        Double networkFulfillmentRate = totalAssignedAll > 0 ? roundDouble((totalCompletedAll * 100.0) / totalAssignedAll) : null;
+        Double avgNetworkRating = ratingCountTotal > 0 ? roundDouble(sumRating / ratingCountTotal) : null;
 
         return com.sras.backend.dto.response.PartnerAnalyticsResponse.builder()
                 .totalGarages(totalGarages)
@@ -687,15 +1071,23 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
         OffsetDateTime toDateTime = today.atTime(LocalTime.MAX).atZone(VIETNAM_ZONE).toOffsetDateTime();
 
         if ("CUSTOM".equalsIgnoreCase(range) && fromStr != null && toStr != null) {
+            LocalDate f;
+            LocalDate t;
             try {
-                LocalDate f = LocalDate.parse(fromStr);
-                LocalDate t = LocalDate.parse(toStr);
-                fromDateTime = f.atStartOfDay(VIETNAM_ZONE).toOffsetDateTime();
-                toDateTime = t.atTime(LocalTime.MAX).atZone(VIETNAM_ZONE).toOffsetDateTime();
-                return new OffsetDateTime[]{fromDateTime, toDateTime};
+                f = LocalDate.parse(fromStr);
+                t = LocalDate.parse(toStr);
             } catch (DateTimeParseException e) {
-                log.warn("Invalid custom date format: from={}, to={}, fallback to 7_DAYS", fromStr, toStr);
+                throw new IllegalArgumentException("Ngày không hợp lệ, vui lòng chọn theo định dạng YYYY-MM-DD");
             }
+            if (f.isAfter(t)) {
+                throw new IllegalArgumentException("Ngày bắt đầu phải trước hoặc bằng ngày kết thúc");
+            }
+            if (ChronoUnit.DAYS.between(f, t) + 1 > MAX_CUSTOM_RANGE_DAYS) {
+                throw new IllegalArgumentException("Khoảng thời gian tùy chọn tối đa " + MAX_CUSTOM_RANGE_DAYS + " ngày");
+            }
+            fromDateTime = f.atStartOfDay(VIETNAM_ZONE).toOffsetDateTime();
+            toDateTime = t.atTime(LocalTime.MAX).atZone(VIETNAM_ZONE).toOffsetDateTime();
+            return new OffsetDateTime[]{fromDateTime, toDateTime};
         }
 
         if ("TODAY".equalsIgnoreCase(range)) {
@@ -710,6 +1102,37 @@ public class AdminAnalyticsServiceImpl implements AdminAnalyticsService {
         }
 
         return new OffsetDateTime[]{fromDateTime, toDateTime};
+    }
+
+    /** Gara có dấu hiệu cần cảnh báo: khiếu nại, hoàn thành thấp, đánh giá thấp hoặc tự hủy nhiều. */
+    static boolean isGarageAtRisk(int complaintCount, long assigned, double completionRate,
+                                  int ratingCount, double avgRating, double garageCancelRate) {
+        return complaintCount >= 2
+                || (assigned >= 3 && completionRate < 50.0)
+                || (ratingCount >= 2 && avgRating < 3.5)
+                || garageCancelRate >= 20.0;
+    }
+
+    /** Gom các dòng thống kê theo ngày (cột đầu là "YYYY-MM-DD") để tra cứu nhanh. */
+    private Map<String, Object[]> indexByDay(List<Object[]> rows) {
+        Map<String, Object[]> byDay = new HashMap<>();
+        if (rows != null) {
+            for (Object[] r : rows) {
+                byDay.put(String.valueOf(r[0]), r);
+            }
+        }
+        return byDay;
+    }
+
+    /** Liệt kê mọi ngày (giờ Việt Nam) trong kỳ để biểu đồ không bỏ sót ngày 0 đơn. */
+    static List<String> daysInRange(OffsetDateTime fromDateTime, OffsetDateTime toDateTime) {
+        LocalDate start = fromDateTime.atZoneSameInstant(VIETNAM_ZONE).toLocalDate();
+        LocalDate end = toDateTime.atZoneSameInstant(VIETNAM_ZONE).toLocalDate();
+        List<String> days = new ArrayList<>();
+        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+            days.add(d.toString());
+        }
+        return days;
     }
 
     private long parseLong(Object obj) {

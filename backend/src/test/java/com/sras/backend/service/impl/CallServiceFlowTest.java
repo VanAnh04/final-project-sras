@@ -4,6 +4,7 @@ import com.sras.backend.dto.request.CallSignalRequest;
 import com.sras.backend.dto.request.StartCallRequest;
 import com.sras.backend.dto.response.CallResponse;
 import com.sras.backend.entity.CallSession;
+import com.sras.backend.entity.ChatMessage;
 import com.sras.backend.entity.Garage;
 import com.sras.backend.entity.GarageStaff;
 import com.sras.backend.entity.RescueRequest;
@@ -12,6 +13,7 @@ import com.sras.backend.entity.enums.RescueStatus;
 import com.sras.backend.exception.BadRequestException;
 import com.sras.backend.exception.UnauthorizedException;
 import com.sras.backend.repository.CallSessionRepository;
+import com.sras.backend.repository.ChatMessageRepository;
 import com.sras.backend.repository.GarageStaffRepository;
 import com.sras.backend.repository.RescueRequestRepository;
 import com.sras.backend.service.push.PushService;
@@ -79,9 +81,15 @@ class CallServiceFlowTest {
         garageStaffRepository = mock(GarageStaffRepository.class);
         ws = mock(ChatWebSocketHandler.class);
         pushService = mock(PushService.class);
+        ChatMessageRepository chatMessageRepository = mock(ChatMessageRepository.class);
+        when(chatMessageRepository.save(any(ChatMessage.class))).thenAnswer(inv -> {
+            ChatMessage m = inv.getArgument(0);
+            m.setId(999L);
+            return m;
+        });
 
         service = new CallServiceImpl(callRepository, rescueRequestRepository,
-                new RescueParticipants(garageStaffRepository), ws, pushService);
+                new RescueParticipants(garageStaffRepository), ws, pushService, chatMessageRepository);
         ReflectionTestUtils.setField(service, "ringTimeoutSeconds", 45);
 
         customer = user(1L, "Khách A");
@@ -228,7 +236,7 @@ class CallServiceFlowTest {
     @ParameterizedTest
     @EnumSource(value = RescueStatus.class,
             names = {"ACCEPTED", "ASSIGNED", "EN_ROUTE", "ARRIVED", "DIAGNOSED", "REPAIRING_ONSITE", "TOWING",
-                    "COMPLETED", "AWAITING_PAYMENT", "PAID"})
+                    "TOW_TO_GARAGE", "COMPLETED", "AWAITING_PAYMENT", "PAID"})
     void callableStatusesAllowCalling(RescueStatus status) {
         request.setStatus(status);
         assertEquals("RINGING", service.start(customer, startReq("STAFF")).getStatus());
@@ -307,6 +315,18 @@ class CallServiceFlowTest {
             case "STAFF" -> staffUser;
             default -> throw new IllegalArgumentException(role);
         };
+    }
+
+    @Test
+    void peerUserIdMustMatchTheResolvedCallee() {
+        StartCallRequest wrong = startReq("STAFF");
+        wrong.setPeerUserId(999L); // đang chat với một nhân viên khác — không được gọi nhầm sang nhân viên được gán
+        BadRequestException e = assertThrows(BadRequestException.class, () -> service.start(customer, wrong));
+        assertEquals("Chỉ gọi được cho người đang xử lý đơn này", e.getMessage());
+
+        StartCallRequest right = startReq("STAFF");
+        right.setPeerUserId(staffUser.getId());
+        assertEquals(staffUser.getId(), service.start(customer, right).getCalleeId());
     }
 
     private static StartCallRequest startReq(String peer) {

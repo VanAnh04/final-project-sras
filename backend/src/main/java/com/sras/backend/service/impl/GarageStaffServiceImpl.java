@@ -2,19 +2,24 @@ package com.sras.backend.service.impl;
 
 import com.sras.backend.dto.request.AddGarageStaffRequest;
 import com.sras.backend.dto.response.GarageStaffResponse;
+import com.sras.backend.dto.response.RescueRequestResponse;
 import com.sras.backend.dto.response.StaffDashboardResponse;
 import com.sras.backend.dto.response.StaffWalletResponse;
 import com.sras.backend.dto.response.WalletTransactionResponse;
 import com.sras.backend.entity.Garage;
 import com.sras.backend.entity.GarageStaff;
+import com.sras.backend.entity.RescueRequest;
 import com.sras.backend.entity.User;
 import com.sras.backend.entity.WalletTransaction;
 import com.sras.backend.entity.enums.GarageStatus;
 import com.sras.backend.entity.enums.NotificationType;
+import com.sras.backend.entity.enums.RescueStatus;
+import com.sras.backend.entity.enums.StaffInvitationStatus;
 import com.sras.backend.entity.enums.UserRole;
 import com.sras.backend.entity.enums.UserStatus;
 import com.sras.backend.entity.enums.WorkStatus;
 import com.sras.backend.exception.BadRequestException;
+import com.sras.backend.exception.ResourceNotFoundException;
 import com.sras.backend.repository.GarageRepository;
 import com.sras.backend.repository.GarageStaffRepository;
 import com.sras.backend.repository.RatingRepository;
@@ -23,6 +28,7 @@ import com.sras.backend.repository.UserRepository;
 import com.sras.backend.repository.WalletTransactionRepository;
 import com.sras.backend.service.GarageStaffService;
 import com.sras.backend.service.NotificationService;
+import com.sras.backend.util.PhoneUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -62,6 +68,13 @@ public class GarageStaffServiceImpl implements GarageStaffService {
 
     private static final String PASSWORD_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789@#%&";
     private static final SecureRandom RANDOM = new SecureRandom();
+    private boolean hasOngoingRescueOrder(GarageStaff staff) {
+        if (staff == null) {
+            return false;
+        }
+        return staff.getStatus() == WorkStatus.BUSY
+                || rescueRequestRepository.existsFieldBusyOrderForStaff(staff, null);
+    }
 
     private String generateRandomPassword(int length) {
         StringBuilder sb = new StringBuilder(length);
@@ -105,15 +118,15 @@ public class GarageStaffServiceImpl implements GarageStaffService {
     }
 
     private GarageStaffResponse doAddStaff(Garage garage, AddGarageStaffRequest request, User owner) {
-        String phone = request.getPhone().trim();
+        String phone = PhoneUtils.normalizeVnPhone(request.getPhone());
 
         // 1. Kiểm tra không được tự thêm chính mình (nếu do owner gọi)
-        if (owner != null && phone.equals(owner.getPhone())) {
+        if (owner != null && phone != null && phone.equals(PhoneUtils.normalizeVnPhone(owner.getPhone()))) {
             throw new BadRequestException("Bạn không thể tự thêm chính mình làm nhân viên trong Gara của mình.");
         }
 
-        // 2. Tìm tài khoản theo SĐT
-        User staffUser = userRepository.findByPhone(phone).orElse(null);
+        // 2. Tìm tài khoản theo SĐT (hỗ trợ cả biến thể +84 / 84 / 0)
+        User staffUser = userRepository.findFirstByPhoneIn(PhoneUtils.phoneVariants(phone)).orElse(null);
         String assignedPassword = StringUtils.hasText(request.getPassword()) ? request.getPassword() : generateRandomPassword(8);
         String email = StringUtils.hasText(request.getEmail()) ? request.getEmail().trim().toLowerCase() : null;
 
@@ -123,15 +136,24 @@ public class GarageStaffServiceImpl implements GarageStaffService {
             }
         }
 
-        if (staffUser != null) {
+        boolean isExistingUser = (staffUser != null);
+
+        if (isExistingUser) {
             // Kiểm tra không được thêm tài khoản ADMIN
             if (staffUser.getRole() == UserRole.ADMIN) {
                 throw new BadRequestException("Không thể thêm tài khoản Quản trị viên hệ thống (Admin) làm nhân viên cứu hộ.");
             }
 
-            // Kiểm tra không được thêm Chủ của một Gara khác
-            if (garageRepository.existsByOwner(staffUser) && (owner == null || !staffUser.getId().equals(owner.getId()))) {
-                throw new BadRequestException("Tài khoản này hiện đang là Chủ của một Gara khác trên hệ thống.");
+            // Kiểm tra trạng thái Gara của tài khoản này (nếu có)
+            Optional<Garage> ownedGarageOpt = garageRepository.findByOwner(staffUser);
+            if (ownedGarageOpt.isPresent() && (owner == null || !staffUser.getId().equals(owner.getId()))) {
+                Garage ownedGarage = ownedGarageOpt.get();
+                if (ownedGarage.getStatus() == GarageStatus.APPROVED) {
+                    throw new BadRequestException("Tài khoản này hiện đang là Chủ của một Gara đang hoạt động trên hệ thống.");
+                } else if (ownedGarage.getStatus() == GarageStatus.PENDING) {
+                    throw new BadRequestException("Tài khoản này đang có hồ sơ đăng ký Gara chờ xét duyệt. Vui lòng nhờ ứng viên vào mục 'Đăng ký Đối tác' bấm 'Rút lại hồ sơ' trước khi gia nhập làm thợ.");
+                }
+                // Nếu Gara bị REJECTED (từ chối): Cho phép gia nhập làm nhân viên cứu hộ bình thường!
             }
 
             // Kiểm tra xem thợ này có đang làm việc tại Gara nào còn hiệu lực không (isDeleted = false)
@@ -139,34 +161,27 @@ public class GarageStaffServiceImpl implements GarageStaffService {
             if (activeStaffInAnyGarage.isPresent()) {
                 GarageStaff currentStaff = activeStaffInAnyGarage.get();
                 if (currentStaff.getGarage().getId().equals(garage.getId())) {
-                    if (Boolean.TRUE.equals(currentStaff.getIsActive())) {
+                    if (currentStaff.getInvitationStatus() == StaffInvitationStatus.PENDING) {
+                        throw new BadRequestException("Bạn đã gửi lời mời gia nhập cho nhân viên này rồi. Vui lòng chờ nhân viên xác nhận trên ứng dụng.");
+                    } else if (Boolean.TRUE.equals(currentStaff.getIsActive())) {
                         throw new BadRequestException("Nhân viên này đã có trong danh sách đội ngũ của Gara bạn rồi.");
                     } else {
                         throw new BadRequestException("Nhân viên này đã có trong Gara (đang tạm ngưng). Bạn chỉ cần gạt nút kích hoạt lại.");
                     }
                 } else {
                     String otherGarageName = currentStaff.getGarage().getName();
-                    throw new BadRequestException("Nhân viên này đang làm việc tại Gara '" + otherGarageName + "'. Nhân viên cần thôi việc tại Gara cũ trước khi gia nhập Gara mới.");
+                    if (currentStaff.getInvitationStatus() == StaffInvitationStatus.PENDING) {
+                        throw new BadRequestException("Nhân viên này đang có một lời mời gia nhập Gara '" + otherGarageName + "' chưa phản hồi.");
+                    } else {
+                        throw new BadRequestException("Nhân viên này đang làm việc tại Gara '" + otherGarageName + "'. Nhân viên cần thôi việc tại Gara cũ trước khi gia nhập Gara mới.");
+                    }
                 }
             }
 
-            // Nâng cấp quyền tài khoản sang GARAGE_STAFF
-            staffUser.setRole(UserRole.GARAGE_STAFF);
-            if (StringUtils.hasText(request.getFullName())) {
-                staffUser.setFullName(request.getFullName().trim());
-            }
-            if (email != null) {
-                staffUser.setEmail(email);
-            }
-            if (StringUtils.hasText(request.getAvatarUrl())) {
-                staffUser.setAvatarUrl(request.getAvatarUrl().trim());
-            }
-
-            // Cập nhật mật khẩu mới do chủ xưởng cấp
-            staffUser.setPasswordHash(passwordEncoder.encode(assignedPassword));
-            userRepository.save(staffUser);
+            // Với tài khoản đã tồn tại: TUYỆT ĐỐI KHÔNG đổi mật khẩu và CHƯA đổi role ngay!
+            // Giữ nguyên mật khẩu và vai trò hiện tại của người dùng. Role sẽ chỉ nâng cấp khi họ bấm Đồng ý lời mời.
         } else {
-            // Chưa có tài khoản -> Tự động tạo mới
+            // Chưa có tài khoản -> Tự động tạo mới với vai trò thợ và mật khẩu khởi tạo
             staffUser = new User();
             staffUser.setPhone(phone);
             if (email != null) {
@@ -180,14 +195,14 @@ public class GarageStaffServiceImpl implements GarageStaffService {
                 String encodedName = java.net.URLEncoder.encode(nameForAvatar, java.nio.charset.StandardCharsets.UTF_8);
                 staffUser.setAvatarUrl("https://ui-avatars.com/api/?name=" + encodedName + "&background=ea580c&color=fff&size=256&bold=true");
             }
-            staffUser.setRole(UserRole.GARAGE_STAFF);
+            staffUser.setRole(UserRole.CUSTOMER);
             staffUser.setStatus(UserStatus.ACTIVE);
             staffUser.setIsPhoneVerified(false);
             staffUser.setDebtAmount(0L);
             staffUser.setIsBlockedByDebt(false);
             staffUser.setPasswordHash(passwordEncoder.encode(assignedPassword));
             staffUser = userRepository.save(staffUser);
-            log.info("Tạo tài khoản thợ mới cho SĐT {}", phone);
+            log.info("Tạo tài khoản thợ mới (vai trò ban đầu CUSTOMER) cho SĐT {}", phone);
         }
 
         // 3. Tạo hoặc khôi phục bản ghi trong garage_staff
@@ -217,36 +232,55 @@ public class GarageStaffServiceImpl implements GarageStaffService {
         if (oldRecordOpt.isPresent()) {
             staffRecord = oldRecordOpt.get();
             staffRecord.setIsDeleted(false);
-            staffRecord.setIsActive(true);
-            staffRecord.setStatus(WorkStatus.FREE);
             staffRecord.setStaffCode(candidateStaffCode);
+            staffRecord.setStatus(WorkStatus.FREE);
+            staffRecord.setIsActive(false);
+            staffRecord.setInvitationStatus(StaffInvitationStatus.PENDING);
         } else {
             staffRecord = new GarageStaff();
             staffRecord.setGarage(garage);
             staffRecord.setUser(staffUser);
             staffRecord.setStaffCode(candidateStaffCode);
             staffRecord.setStatus(WorkStatus.FREE);
-            staffRecord.setIsActive(true);
+            staffRecord.setIsActive(false);
+            staffRecord.setInvitationStatus(StaffInvitationStatus.PENDING);
         }
 
         GarageStaff saved = garageStaffRepository.save(staffRecord);
 
-        // Bắn thông báo cho Thợ
+        // Bắn thông báo cho Thợ / Người được mời
         try {
-            notificationService.createNotification(
-                    staffUser,
-                    NotificationType.NEW_ORDER,
-                    "Bạn đã được thêm vào Gara!",
-                    "Chúc mừng! Bạn đã được thêm vào Gara '" + garage.getName() + "' với vai trò Kỹ thuật viên cứu hộ.",
-                    "GARAGE",
-                    garage.getId()
-            );
+            if (isExistingUser) {
+                notificationService.createNotification(
+                        staffUser,
+                        NotificationType.STAFF_INVITATION,
+                        "Lời mời tham gia Đội cứu hộ!",
+                        "Gara '" + garage.getName() + "' đã gửi cho bạn lời mời tham gia làm Kỹ thuật viên cứu hộ (Mã NV: " + candidateStaffCode + ").",
+                        "STAFF_INVITATION",
+                        saved.getId()
+                );
+            } else {
+                notificationService.createNotification(
+                        staffUser,
+                        NotificationType.NEW_ORDER,
+                        "Bạn đã được thêm vào Gara!",
+                        "Chúc mừng! Bạn đã được thêm vào Gara '" + garage.getName() + "' với vai trò Kỹ thuật viên cứu hộ.",
+                        "GARAGE",
+                        garage.getId()
+                );
+            }
         } catch (Exception e) {
             log.warn("Không thể gửi thông báo cho thợ: {}", e.getMessage());
         }
 
         GarageStaffResponse response = toResponse(saved);
-        response.setTempPassword(assignedPassword); // Trả về mật khẩu khởi tạo 1 lần duy nhất cho copy
+        if (isExistingUser) {
+            response.setTempPassword(null); // Không có mật khẩu tạm vì là tài khoản cũ của người dùng
+            response.setIsNewUser(false);
+        } else {
+            response.setTempPassword(assignedPassword); // Trả về mật khẩu khởi tạo 1 lần duy nhất cho tài khoản mới
+            response.setIsNewUser(true);
+        }
         return response;
     }
 
@@ -257,11 +291,12 @@ public class GarageStaffServiceImpl implements GarageStaffService {
         GarageStaff staff = garageStaffRepository.findByGarageAndIdAndIsDeletedFalse(garage, staffId)
                 .orElseThrow(() -> new BadRequestException("Không tìm thấy nhân viên trong Gara"));
 
-        if (staff.getStatus() == WorkStatus.BUSY) {
-            throw new BadRequestException("Nhân viên đang thực hiện ca cứu hộ, không thể tạm ngưng lúc này");
+        boolean nextState = !Boolean.TRUE.equals(staff.getIsActive());
+        if (!nextState && hasOngoingRescueOrder(staff)) {
+            throw new BadRequestException("Nhân viên đang thực hiện hoặc chờ thanh toán ca cứu hộ, không thể tạm ngưng lúc này");
         }
 
-        staff.setIsActive(!Boolean.TRUE.equals(staff.getIsActive()));
+        staff.setIsActive(nextState);
         GarageStaff updated = garageStaffRepository.save(staff);
         return toResponse(updated);
     }
@@ -273,31 +308,46 @@ public class GarageStaffServiceImpl implements GarageStaffService {
         GarageStaff staff = garageStaffRepository.findByGarageAndIdAndIsDeletedFalse(garage, staffId)
                 .orElseThrow(() -> new BadRequestException("Không tìm thấy nhân viên trong Gara"));
 
-        if (staff.getStatus() == WorkStatus.BUSY) {
-            throw new BadRequestException("Nhân viên đang thực hiện ca cứu hộ (BUSY), không thể cho thôi việc lúc này!");
+        if (hasOngoingRescueOrder(staff)) {
+            throw new BadRequestException("Nhân viên đang thực hiện hoặc chờ thanh toán ca cứu hộ, không thể cho thôi việc lúc này!");
         }
+
+        boolean wasPending = (staff.getInvitationStatus() == StaffInvitationStatus.PENDING);
 
         // Đánh dấu thôi việc: isDeleted = true, isActive = false
         staff.setIsDeleted(true);
         staff.setIsActive(false);
         garageStaffRepository.save(staff);
 
-        // Trả vai trò User về CUSTOMER
+        // Trả vai trò User về CUSTOMER (nếu trước đó đã là staff chính thức)
         User staffUser = staff.getUser();
-        staffUser.setRole(UserRole.CUSTOMER);
-        userRepository.save(staffUser);
+        if (staffUser != null && !wasPending) {
+            staffUser.setRole(UserRole.CUSTOMER);
+            userRepository.save(staffUser);
+        }
 
         try {
-            notificationService.createNotification(
-                    staffUser,
-                    NotificationType.GARAGE_REVIEWED,
-                    "Thông báo thôi việc",
-                    "Bạn đã được Gara '" + garage.getName() + "' cho thôi việc. Tài khoản của bạn đã trở về trạng thái Khách hàng tự do.",
-                    "GARAGE",
-                    garage.getId()
-            );
+            if (wasPending) {
+                notificationService.createNotification(
+                        staffUser,
+                        NotificationType.SYSTEM_WARNING,
+                        "Thu hồi lời mời gia nhập",
+                        "Gara '" + garage.getName() + "' đã thu hồi lời mời gia nhập đội ngũ kỹ thuật viên.",
+                        "GARAGE",
+                        garage.getId()
+                );
+            } else {
+                notificationService.createNotification(
+                        staffUser,
+                        NotificationType.STAFF_INVITATION,
+                        "Thông báo thôi việc",
+                        "Bạn đã được Gara '" + garage.getName() + "' cho thôi việc. Tài khoản của bạn đã trở về trạng thái Khách hàng tự do.",
+                        "GARAGE",
+                        garage.getId()
+                );
+            }
         } catch (Exception e) {
-            log.warn("Không thể gửi thông báo thôi việc: {}", e.getMessage());
+            log.warn("Không thể gửi thông báo: {}", e.getMessage());
         }
     }
 
@@ -337,6 +387,8 @@ public class GarageStaffServiceImpl implements GarageStaffService {
                 .garageName(garage.getName())
                 .garageAddress(realGarageAddress)
                 .garagePhone(garage.getPhone())
+                .staffCode(staff != null ? staff.getStaffCode() : null)
+                .invitationStatus(staff != null && staff.getInvitationStatus() != null ? staff.getInvitationStatus() : StaffInvitationStatus.ACCEPTED)
                 .isOnline(isOnline)
                 .status(staff != null ? staff.getStatus() : WorkStatus.FREE)
                 .currentAddress(realGarageAddress)
@@ -351,8 +403,15 @@ public class GarageStaffServiceImpl implements GarageStaffService {
     @Override
     @Transactional
     public StaffDashboardResponse updateStaffOnlineStatus(User staffUser, boolean isOnline) {
-        GarageStaff staff = garageStaffRepository.findByUserAndIsDeletedFalse(staffUser)
-                .orElseThrow(() -> new BadRequestException("Không tìm thấy thông tin nhân viên"));
+        List<GarageStaff> staffs = garageStaffRepository.findByUserAndIsDeletedFalseOrderByIdDesc(staffUser);
+        if (staffs.isEmpty()) {
+            throw new BadRequestException("Không tìm thấy thông tin nhân viên");
+        }
+        GarageStaff staff = staffs.get(0);
+
+        if (!isOnline && hasOngoingRescueOrder(staff)) {
+            throw new BadRequestException("Bạn đang có ca cứu hộ chưa hoàn tất hoặc chờ thanh toán, không thể tắt trạng thái nhận ca lúc này!");
+        }
 
         staff.setIsActive(isOnline);
         garageStaffRepository.save(staff);
@@ -362,12 +421,17 @@ public class GarageStaffServiceImpl implements GarageStaffService {
     @Override
     @Transactional
     public void staffLeaveGarage(User staffUser) {
-        GarageStaff staff = garageStaffRepository.findByUserAndIsDeletedFalse(staffUser)
-                .orElseThrow(() -> new BadRequestException("Bạn không thuộc Gara nào"));
-
-        if (staff.getStatus() == WorkStatus.BUSY) {
-            throw new BadRequestException("Bạn đang có ca cứu hộ chưa hoàn tất, không thể rời Gara lúc này!");
+        List<GarageStaff> staffs = garageStaffRepository.findByUserAndIsDeletedFalseOrderByIdDesc(staffUser);
+        if (staffs.isEmpty()) {
+            throw new BadRequestException("Bạn không thuộc Gara nào");
         }
+        GarageStaff staff = staffs.get(0);
+
+        if (hasOngoingRescueOrder(staff)) {
+            throw new BadRequestException("Bạn đang có ca cứu hộ chưa hoàn tất hoặc chờ thanh toán, không thể rời Gara lúc này!");
+        }
+
+        Garage garage = staff.getGarage();
 
         staff.setIsDeleted(true);
         staff.setIsActive(false);
@@ -375,6 +439,119 @@ public class GarageStaffServiceImpl implements GarageStaffService {
 
         staffUser.setRole(UserRole.CUSTOMER);
         userRepository.save(staffUser);
+
+        // Bắn thông báo cho Chủ Gara khi nhân viên tự rời Gara
+        try {
+            if (garage != null && garage.getOwner() != null) {
+                notificationService.createNotification(
+                        garage.getOwner(),
+                        NotificationType.STAFF_INVITATION,
+                        "Kỹ thuật viên đã rời khỏi Gara",
+                        staffUser.getFullName() + " (" + staffUser.getPhone() + ") đã xin thôi việc và rời khỏi Gara của bạn.",
+                        "GARAGE_STAFF",
+                        garage.getId()
+                );
+            }
+        } catch (Exception e) {
+            log.warn("Không thể gửi thông báo cho chủ Gara khi thợ rời gara: {}", e.getMessage());
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public GarageStaffResponse getPendingStaffInvitation(User user) {
+        return garageStaffRepository.findByUserAndInvitationStatusAndIsDeletedFalse(user, StaffInvitationStatus.PENDING)
+                .map(this::toResponse)
+                .orElse(null);
+    }
+
+    @Override
+    @Transactional
+    public void acceptStaffInvitation(User user, Long staffId, com.sras.backend.dto.request.AcceptStaffInvitationRequest request) {
+        GarageStaff staff = garageStaffRepository.findByIdAndUserAndIsDeletedFalse(staffId, user)
+                .orElseThrow(() -> new BadRequestException("Không tìm thấy lời mời gia nhập"));
+
+        if (staff.getInvitationStatus() != StaffInvitationStatus.PENDING) {
+            throw new BadRequestException("Lời mời này không ở trạng thái chờ xác nhận");
+        }
+
+        // Kiểm tra xem user có đang có hồ sơ Gara đang chờ duyệt không
+        Optional<Garage> ownedGarageOpt = garageRepository.findByOwner(user);
+        if (ownedGarageOpt.isPresent() && ownedGarageOpt.get().getStatus() == GarageStatus.PENDING) {
+            throw new BadRequestException("Bạn đang có hồ sơ đăng ký mở Gara chờ duyệt. Vui lòng rút hồ sơ mở Gara trước khi đồng ý làm nhân viên.");
+        }
+
+        // Nếu có yêu cầu đổi mật khẩu mới (áp dụng cho tài khoản thợ mới đăng nhập lần đầu)
+        if (request != null && StringUtils.hasText(request.getNewPassword())) {
+            String newPass = request.getNewPassword().trim();
+            if (newPass.length() < 6) {
+                throw new BadRequestException("Mật khẩu mới phải có ít nhất 6 ký tự");
+            }
+            user.setPasswordHash(passwordEncoder.encode(newPass));
+        }
+
+        staff.setInvitationStatus(StaffInvitationStatus.ACCEPTED);
+        staff.setIsActive(true);
+        garageStaffRepository.save(staff);
+
+        user.setRole(UserRole.GARAGE_STAFF);
+        userRepository.save(user);
+
+        // Bắn thông báo cho Chủ Gara
+        try {
+            Garage garage = staff.getGarage();
+            if (garage != null && garage.getOwner() != null) {
+                notificationService.createNotification(
+                        garage.getOwner(),
+                        NotificationType.STAFF_ASSIGNED,
+                        "Nhân viên đã đồng ý gia nhập!",
+                        user.getFullName() + " (" + user.getPhone() + ") đã đồng ý lời mời gia nhập đội ngũ cứu hộ của Gara bạn.",
+                        "GARAGE_STAFF",
+                        garage.getId()
+                );
+            }
+        } catch (Exception e) {
+            log.warn("Không thể gửi thông báo cho chủ Gara: {}", e.getMessage());
+        }
+    }
+
+    @Override
+    @Transactional
+    public void rejectStaffInvitation(User user, Long staffId) {
+        GarageStaff staff = garageStaffRepository.findByIdAndUserAndIsDeletedFalse(staffId, user)
+                .orElseThrow(() -> new BadRequestException("Không tìm thấy lời mời gia nhập"));
+
+        if (staff.getInvitationStatus() != StaffInvitationStatus.PENDING) {
+            throw new BadRequestException("Lời mời này không ở trạng thái chờ xác nhận");
+        }
+
+        staff.setInvitationStatus(StaffInvitationStatus.REJECTED);
+        staff.setIsDeleted(true);
+        staff.setIsActive(false);
+        garageStaffRepository.save(staff);
+
+        // Nếu user đang ở vai trò thợ thì chuyển về vai trò khách hàng thông thường
+        if (user.getRole() == UserRole.GARAGE_STAFF) {
+            user.setRole(UserRole.CUSTOMER);
+            userRepository.save(user);
+        }
+
+        // Bắn thông báo thông thường cho Chủ Gara (loại STAFF_INVITATION, không phải SYSTEM_WARNING)
+        try {
+            Garage garage = staff.getGarage();
+            if (garage != null && garage.getOwner() != null) {
+                notificationService.createNotification(
+                        garage.getOwner(),
+                        NotificationType.STAFF_INVITATION,
+                        "Lời mời gia nhập bị từ chối",
+                        user.getFullName() + " (" + user.getPhone() + ") đã từ chối lời mời gia nhập Gara của bạn.",
+                        "GARAGE_STAFF",
+                        garage.getId()
+                );
+            }
+        } catch (Exception e) {
+            log.warn("Không thể gửi thông báo cho chủ Gara: {}", e.getMessage());
+        }
     }
 
     // ── Phía Quản trị viên (ADMIN) ──────────────────────────────────────
@@ -437,8 +614,8 @@ public class GarageStaffServiceImpl implements GarageStaffService {
                 .orElseThrow(() -> new BadRequestException("Không tìm thấy nhân viên kỹ thuật"));
 
         boolean nextState = !Boolean.TRUE.equals(staff.getIsActive());
-        if (!nextState && staff.getStatus() == WorkStatus.BUSY) {
-            throw new BadRequestException("Kỹ thuật viên đang thực hiện ca cứu hộ bận, không thể tạm dừng hoạt động!");
+        if (!nextState && hasOngoingRescueOrder(staff)) {
+            throw new BadRequestException("Kỹ thuật viên đang thực hiện hoặc chờ thanh toán ca cứu hộ, không thể tạm dừng hoạt động!");
         }
 
         staff.setIsActive(nextState);
@@ -453,8 +630,8 @@ public class GarageStaffServiceImpl implements GarageStaffService {
                 .filter(s -> !Boolean.TRUE.equals(s.getIsDeleted()))
                 .orElseThrow(() -> new BadRequestException("Không tìm thấy nhân viên kỹ thuật"));
 
-        if (staff.getStatus() == WorkStatus.BUSY) {
-            throw new BadRequestException("Kỹ thuật viên đang thực hiện ca cứu hộ, không thể cho thôi việc!");
+        if (hasOngoingRescueOrder(staff)) {
+            throw new BadRequestException("Kỹ thuật viên đang thực hiện hoặc chờ thanh toán ca cứu hộ, không thể cho thôi việc!");
         }
 
         staff.setIsDeleted(true);
@@ -484,8 +661,8 @@ public class GarageStaffServiceImpl implements GarageStaffService {
                 .filter(s -> !Boolean.TRUE.equals(s.getIsDeleted()))
                 .orElseThrow(() -> new BadRequestException("Không tìm thấy nhân viên kỹ thuật"));
 
-        if (staff.getStatus() == WorkStatus.BUSY) {
-            throw new BadRequestException("Kỹ thuật viên đang có ca cứu hộ bận, không thể điều chuyển Gara!");
+        if (hasOngoingRescueOrder(staff)) {
+            throw new BadRequestException("Kỹ thuật viên đang có ca cứu hộ chưa hoàn tất hoặc chờ thanh toán, không thể điều chuyển Gara!");
         }
 
         Garage newGarage = garageRepository.findById(newGarageId)
@@ -536,6 +713,8 @@ public class GarageStaffServiceImpl implements GarageStaffService {
                 .withHour(0).withMinute(0).withSecond(0).withNano(0);
         int todayCompleted = (int) rescueRequestRepository.countTodayCompletedJobs(staff, startOfDay);
         int activeJobs = (int) rescueRequestRepository.countActiveJobs(staff);
+        long unsettledCash = rescueRequestRepository.sumUnsettledCashByStaff(staff);
+        int unsettledCount = rescueRequestRepository.countUnsettledCashOrdersByStaff(staff);
 
         return GarageStaffResponse.builder()
                 .id(staff.getId())
@@ -546,12 +725,15 @@ public class GarageStaffServiceImpl implements GarageStaffService {
                 .staffCode(staff.getStaffCode())
                 .status(staff.getStatus())
                 .isActive(staff.getIsActive())
+                .invitationStatus(staff.getInvitationStatus() != null ? staff.getInvitationStatus() : StaffInvitationStatus.ACCEPTED)
                 .garageId(g != null ? g.getId() : null)
                 .garageName(g != null ? g.getName() : null)
                 .garageAddress(g != null ? g.getAddress() : null)
                 .garagePhone(g != null ? g.getPhone() : null)
                 .activeJobsCount(activeJobs)
                 .todayCompletedJobs(todayCompleted)
+                .unsettledCash(unsettledCash)
+                .unsettledCashOrdersCount(unsettledCount)
                 .rating(avg)
                 .ratingCount(count)
                 .createdAt(staff.getCreatedAt())
@@ -587,6 +769,104 @@ public class GarageStaffServiceImpl implements GarageStaffService {
                 .garageId(staff.getGarage() != null ? staff.getGarage().getId() : null)
                 .garageName(staff.getGarage() != null ? staff.getGarage().getName() : null)
                 .transactions(txnResponses)
+                .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<RescueRequestResponse> getUnsettledCashOrders(User owner, Long staffId) {
+        Garage garage = getApprovedGarage(owner);
+        GarageStaff staff = garageStaffRepository.findByIdAndGarage(staffId, garage)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy nhân viên trong gara của bạn"));
+        List<RescueRequest> orders = rescueRequestRepository.findUnsettledCashOrdersByStaff(staff);
+        return orders.stream().map(this::toOrderResponse).toList();
+    }
+
+    @Override
+    @Transactional
+    public Map<String, Object> settleStaffCash(User owner, Long staffId, List<Long> orderIds) {
+        Garage garage = getApprovedGarage(owner);
+        GarageStaff staff = garageStaffRepository.findByIdAndGarage(staffId, garage)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy nhân viên trong gara của bạn"));
+
+        User staffUser = null;
+        if (staff.getUser() != null) {
+            staffUser = userRepository.findById(staff.getUser().getId()).orElse(null);
+        }
+        String staffName = staffUser != null ? staffUser.getFullName() : "Kỹ thuật viên";
+
+        OffsetDateTime now = OffsetDateTime.now();
+        long settledAmount;
+        int settledCount;
+
+        if (orderIds != null && !orderIds.isEmpty()) {
+            settledAmount = rescueRequestRepository.sumUnsettledCashByStaffAndOrders(staff, orderIds);
+            settledCount = rescueRequestRepository.settleSpecificCashOrdersForStaff(staff, orderIds, now);
+            if (settledCount <= 0) {
+                throw new BadRequestException("Các đơn được chọn không có tiền mặt cần nộp hoặc đã được thu trước đó");
+            }
+        } else {
+            settledAmount = rescueRequestRepository.sumUnsettledCashByStaff(staff);
+            settledCount = rescueRequestRepository.settleAllCashOrdersForStaff(staff, now);
+            if (settledCount <= 0) {
+                throw new BadRequestException("Nhân viên hiện không giữ khoản tiền mặt nào cần nộp");
+            }
+        }
+
+        // Gửi thông báo Push & Notification tới nhân viên
+        if (staffUser != null) {
+            String title = "Chủ Gara đã xác nhận thu tiền mặt";
+            String body = "Chủ gara " + garage.getName() + " đã xác nhận thu "
+                    + String.format("%,d", settledAmount) + "đ tiền mặt (" + settledCount + " đơn) từ bạn.";
+            try {
+                notificationService.createNotification(
+                        staffUser,
+                        NotificationType.PAYMENT_SUCCESS,
+                        title,
+                        body,
+                        "CASH_SETTLEMENT",
+                        staff.getId());
+            } catch (Exception e) {
+                log.warn("Gửi thông báo quyết toán tiền mặt thất bại: {}", e.getMessage());
+            }
+        }
+
+        return Map.of(
+                "staffId", staff.getId(),
+                "staffName", staffName,
+                "settledAmount", settledAmount,
+                "settledCount", settledCount,
+                "settledAt", now.toString()
+        );
+    }
+
+    private RescueRequestResponse toOrderResponse(RescueRequest r) {
+        User cust = r.getCustomer();
+        RescueRequestResponse.CustomerInfo custInfo = cust != null
+                ? RescueRequestResponse.CustomerInfo.builder()
+                        .id(cust.getId())
+                        .name(cust.getFullName())
+                        .phone(r.getContactPhone() != null ? r.getContactPhone() : cust.getPhone())
+                        .build()
+                : null;
+
+        return RescueRequestResponse.builder()
+                .id(r.getId())
+                .code(r.getCode())
+                .customer(custInfo)
+                .vehicleType(r.getVehicleType())
+                .symptom(r.getSymptom())
+                .pickupAddress(r.getPickupAddress())
+                .paymentMethod(r.getPaymentMethod())
+                .cashConfirmedByCustomer(Boolean.TRUE.equals(r.getCashConfirmedByCustomer()))
+                .cashSettled(Boolean.TRUE.equals(r.getCashSettled()))
+                .cashSettledAt(r.getCashSettledAt())
+                .totalAmount(r.getTotalAmount())
+                .rescueFee(r.getRescueFee())
+                .serviceFee(r.getServiceFee())
+                .towingFee(r.getTowingFee())
+                .createdAt(r.getCreatedAt())
+                .completedAt(r.getCompletedAt())
                 .build();
     }
 }

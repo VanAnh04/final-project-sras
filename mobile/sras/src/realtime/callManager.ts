@@ -52,6 +52,8 @@ export interface StartCallParams {
   peer: ChatPeer;
   peerName: string;
   peerAvatarUrl?: string | null;
+  /** Id người muốn gọi (khi gọi từ màn chat) — backend chặn nếu không đúng người đang xử lý đơn. */
+  peerUserId?: number;
 }
 
 type EngineRole = 'caller' | 'callee';
@@ -776,7 +778,7 @@ export const callManager = {
       }
       let call: CallDto;
       try {
-        call = await callApi.start(params.rescueRequestId, params.peer);
+        call = await callApi.start(params.rescueRequestId, params.peer, params.peerUserId);
         if (__DEV__) console.log('[call] callApi.start success, callId:', call.id);
       } catch (e) {
         if (__DEV__) console.warn('[call] callApi.start failed:', e);

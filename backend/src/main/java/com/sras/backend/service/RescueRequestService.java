@@ -33,8 +33,11 @@ public interface RescueRequestService {
     /** Lịch sử các đơn đã xử lý (COMPLETED / PAID / RATED / CANCELLED / DECLINED) của gara. */
     List<RescueRequestResponse> listGarageHistory(User garageOwner);
 
-    /** Đơn đang được gán cho nhân viên đăng nhập (ASSIGNED / EN_ROUTE / ARRIVED); null nếu không có. */
+    /** Đơn cứu hộ hiện trường đang được gán cho nhân viên đăng nhập; null nếu không có. */
     RescueRequestResponse getStaffActive(User staff);
+
+    /** Các đơn đã kéo về xưởng đang sửa chữa / chờ thanh toán tại xưởng (không khoá trạng thái làm việc). */
+    List<RescueRequestResponse> listStaffWorkshop(User staff);
 
     /** Lịch sử các đơn đã hoàn thành (PAID / COMPLETED) của nhân viên đăng nhập. */
     List<RescueRequestResponse> listStaffHistory(User staff);
@@ -87,6 +90,36 @@ public interface RescueRequestService {
 
     /** Thêm hạng mục sửa chữa phát sinh khi đang sửa xe tại garage hoặc tại chỗ. */
     RescueRequestResponse addRepairItem(User actor, Long requestId, com.sras.backend.dto.request.AddRepairItemRequest request);
+
+    /** Thợ xóa hạng mục sửa chữa phát sinh (do lỡ thêm nhầm). */
+    RescueRequestResponse deleteRepairItem(User actor, Long requestId, Long itemId);
+
+    /** Cập nhật thời gian dự kiến hoàn thành sửa chữa (hẹn giờ lấy xe). */
+    RescueRequestResponse updateEstimatedCompletion(User actor, Long requestId, com.sras.backend.dto.request.UpdateEstimatedCompletionRequest request);
+
+    /** Khách hàng đồng ý phê duyệt hạng mục phụ tùng phát sinh giá trị cao tại xưởng. */
+    RescueRequestResponse approveRepairItem(User customer, Long requestId, Long itemId);
+
+    /** Khách hàng từ chối hạng mục phụ tùng phát sinh. */
+    RescueRequestResponse rejectRepairItem(User customer, Long requestId, Long itemId);
+
+    /** Thợ xác nhận phụ tùng phát sinh theo thỏa thuận trực tiếp/qua điện thoại kèm bằng chứng. */
+    RescueRequestResponse staffConfirmRepairItem(User staff, Long requestId, Long itemId, com.sras.backend.dto.request.StaffConfirmItemRequest request);
+
+    /** Thợ hủy bỏ / từ chối hạng mục phát sinh (do khách không đồng ý thay hoặc không thực hiện). */
+    RescueRequestResponse staffRejectRepairItem(User staff, Long requestId, Long itemId, com.sras.backend.dto.request.StaffConfirmItemRequest request);
+
+    /** Khách hàng đồng ý phê duyệt toàn bộ các hạng mục phụ tùng phát sinh tại xưởng. */
+    RescueRequestResponse approveAllRepairItems(User customer, Long requestId);
+
+    /** Khách hàng từ chối toàn bộ các hạng mục phụ tùng phát sinh tại xưởng. */
+    RescueRequestResponse rejectAllRepairItems(User customer, Long requestId);
+
+    /** Thợ xác nhận toàn bộ phụ tùng phát sinh theo thỏa thuận trực tiếp/qua điện thoại kèm bằng chứng. */
+    RescueRequestResponse staffConfirmAllRepairItems(User staff, Long requestId, com.sras.backend.dto.request.StaffConfirmItemRequest request);
+
+    /** Thợ hủy bỏ / từ chối toàn bộ các hạng mục phát sinh tại xưởng. */
+    RescueRequestResponse staffRejectAllRepairItems(User staff, Long requestId, com.sras.backend.dto.request.StaffConfirmItemRequest request);
 
     /** Kiểm tra xem khách hàng hoặc thiết bị máy có thuộc diện bắt buộc đặt cọc 50k chống boom đơn hay không. */
     com.sras.backend.dto.response.CheckDepositStatusResponse checkDepositRequirement(User customer, String deviceId, HttpServletRequest httpRequest);

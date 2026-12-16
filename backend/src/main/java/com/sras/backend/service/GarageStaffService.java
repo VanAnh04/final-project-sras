@@ -44,6 +44,21 @@ public interface GarageStaffService {
      */
     void staffLeaveGarage(User staffUser);
 
+    /**
+     * Lấy lời mời gia nhập Gara đang chờ (nếu có) của người dùng hiện tại.
+     */
+    GarageStaffResponse getPendingStaffInvitation(User user);
+
+    /**
+     * Chấp nhận lời mời gia nhập Gara -> chuyển quyền sang GARAGE_STAFF và đổi mật khẩu mới (nếu có).
+     */
+    void acceptStaffInvitation(User user, Long staffId, com.sras.backend.dto.request.AcceptStaffInvitationRequest request);
+
+    /**
+     * Từ chối lời mời gia nhập Gara -> giữ nguyên vai trò CUSTOMER.
+     */
+    void rejectStaffInvitation(User user, Long staffId);
+
     // ── Phía Quản trị viên (ADMIN) ──────────────────────────────────────
 
     org.springframework.data.domain.Page<GarageStaffResponse> getStaffForAdmin(
@@ -67,4 +82,14 @@ public interface GarageStaffService {
 
     // ── Quản lý ví thợ cứu hộ (Employee Wallet) ───────────────────────
     com.sras.backend.dto.response.StaffWalletResponse getStaffWallet(User staffUser);
+
+    /**
+     * Chủ Gara xem danh sách các đơn tiền mặt thợ đang giữ chưa nộp.
+     */
+    List<com.sras.backend.dto.response.RescueRequestResponse> getUnsettledCashOrders(User owner, Long staffId);
+
+    /**
+     * Chủ Gara xác nhận đã thu tiền mặt từ thợ (toàn bộ nếu orderIds rỗng/null, hoặc theo danh sách đơn cụ thể).
+     */
+    java.util.Map<String, Object> settleStaffCash(User owner, Long staffId, List<Long> orderIds);
 }

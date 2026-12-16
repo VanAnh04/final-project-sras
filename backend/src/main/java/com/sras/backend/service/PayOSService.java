@@ -14,6 +14,13 @@ public interface PayOSService {
 
     RescueRequestResponse checkPaymentStatus(User user, Long orderCode);
 
+    /**
+     * Gọi trước khi nhân viên/gara chốt tiền mặt: hỏi payOS các link chuyển khoản đang chờ của đơn. Nếu khách
+     * thực ra đã chuyển khoản xong (webhook chưa về) thì chốt đơn theo chuyển khoản và trả về đơn đã PAID;
+     * ngược lại trả null để luồng tiền mặt chạy tiếp. Tránh thu tiền hai lần.
+     */
+    RescueRequestResponse fulfillPendingTransferIfPaid(User actor, Long requestId);
+
     void processWebhook(Map<String, Object> webhookData);
 
     CreatePayOSPaymentResponse createStaffTopupLink(User staffUser, Long amount);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -14,9 +14,14 @@ import {
   Keyboard,
   TouchableWithoutFeedback,
   KeyboardAvoidingView,
+  Linking,
+  PanResponder,
+  Animated,
+  BackHandler,
 } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useIsFocused, usePathname } from 'expo-router';
 import {
   ChevronLeft,
   Pause,
@@ -29,25 +34,45 @@ import {
   User,
   FileText,
   Phone,
+  PhoneCall,
+  MessageCircle,
   Plus,
+  Minus,
   X,
   Search,
   Layers,
   FilePlus2,
   DollarSign,
   Truck,
-  Sparkles,
   AlertCircle,
+  Clock,
+  Calendar,
+  Camera,
+  Trash2,
 } from 'lucide-react-native';
 import { rescueApi, RescueRequestDto } from '../../api/rescueApi';
 import { garageApi } from '../../api/garageApi';
 import { resolveFileUrl } from '../../api/axiosClient';
 import { formatVnd } from '../../utils/rescueFee';
+import { canFreeCall } from '../../utils/call';
+import { callManager } from '../../realtime/callManager';
 
 const BRAND_ORANGE = '#ea580c';
 const GREEN = '#16a34a';
 const SUB = '#64748b';
 const INK = '#0f172a';
+
+const formatDateTime = (iso?: string | null) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '—';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const MM = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${hh}:${mm} · ${dd}/${MM}/${yyyy}`;
+};
 
 interface ChecklistItem {
   id: number;
@@ -56,16 +81,191 @@ interface ChecklistItem {
   completed: boolean;
   note?: string;
   price?: number;
+  status?: string;
+  phase?: string;
+  approvedBy?: string;
+  approvalNote?: string;
+  evidencePhotoUrl?: string;
+}
+
+interface SwipeableTaskRowProps {
+  task: ChecklistItem;
+  onToggle: () => void;
+  onNoteChange: (val: string) => void;
+  onDelete: (task: ChecklistItem) => void;
+}
+
+function SwipeableTaskRow({ task, onToggle, onNoteChange, onDelete }: SwipeableTaskRowProps) {
+  const translateX = useRef(new Animated.Value(0)).current;
+  const [isOpen, setIsOpen] = useState(false);
+
+  const closeSwipe = () => {
+    Animated.spring(translateX, {
+      toValue: 0,
+      useNativeDriver: true,
+      bounciness: 4,
+    }).start(() => setIsOpen(false));
+  };
+
+  const openSwipe = () => {
+    Animated.spring(translateX, {
+      toValue: -84,
+      useNativeDriver: true,
+      bounciness: 4,
+    }).start(() => setIsOpen(true));
+  };
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_: any, gestureState: any) => {
+        // Chỉ nhận diện vuốt ngang khi vuốt rõ ràng sang trái hoặc phải
+        return Math.abs(gestureState.dx) > 12 && Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 1.5;
+      },
+      onPanResponderMove: (_: any, gestureState: any) => {
+        if (isOpen) {
+          const newX = Math.min(0, Math.max(-110, -84 + gestureState.dx));
+          translateX.setValue(newX);
+        } else {
+          if (gestureState.dx < 0) {
+            const newX = Math.max(-110, gestureState.dx);
+            translateX.setValue(newX);
+          }
+        }
+      },
+      onPanResponderRelease: (_: any, gestureState: any) => {
+        if (isOpen) {
+          if (gestureState.dx > 25) {
+            closeSwipe();
+          } else {
+            openSwipe();
+          }
+        } else {
+          if (gestureState.dx < -30) {
+            openSwipe();
+          } else {
+            closeSwipe();
+          }
+        }
+      },
+    })
+  ).current;
+
+  return (
+    <View style={styles.swipeContainer}>
+      {/* Nút Xóa đỏ nằm phía sau thẻ khi lướt sang trái */}
+      <View style={styles.swipeDeleteActionBox}>
+        <TouchableOpacity
+          style={styles.swipeDeleteBtn}
+          onPress={() => {
+            closeSwipe();
+            onDelete(task);
+          }}
+          activeOpacity={0.85}
+        >
+          <Trash2 size={22} color="#FFFFFF" strokeWidth={2.5} />
+          <Text style={styles.swipeDeleteBtnText}>Xóa</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Thẻ hạng mục trượt sang trái khi vuốt */}
+      <Animated.View
+        style={[
+          styles.taskItem,
+          { marginBottom: 0 },
+          task.completed && styles.taskItemDone,
+          { transform: [{ translateX }] },
+        ]}
+        {...panResponder.panHandlers}
+      >
+        <TouchableOpacity
+          style={[styles.taskCheckbox, task.completed && styles.taskCheckboxDone]}
+          onPress={() => {
+            if (isOpen) closeSwipe();
+            else onToggle();
+          }}
+          activeOpacity={0.8}
+        >
+          {task.completed && <Check size={14} color="#FFFFFF" strokeWidth={3} />}
+        </TouchableOpacity>
+
+        <View style={{ flex: 1 }}>
+          <TouchableOpacity
+            onPress={() => {
+              if (isOpen) closeSwipe();
+              else onToggle();
+            }}
+            activeOpacity={0.85}
+          >
+            <Text style={[styles.taskTitle, task.completed && styles.taskTitleDone]}>
+              {task.title}
+            </Text>
+            <Text style={styles.taskSub}>{task.sub}</Text>
+            {task.status === 'PENDING' && (
+              <View style={styles.pendingBadgeRow}>
+                <Text style={styles.pendingBadgeText}>⏳ Chờ khách duyệt (≥500.000đ)</Text>
+              </View>
+            )}
+            {task.status === 'APPROVED' && (
+              <View style={styles.approvedBadgeRow}>
+                <Text style={styles.approvedBadgeText}>✓ Khách đã duyệt thay thế</Text>
+              </View>
+            )}
+            {task.status === 'REJECTED' && (
+              <View style={styles.rejectedBadgeRow}>
+                <Text style={styles.rejectedBadgeText}>✕ Khách từ chối thay</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+
+          {!task.completed && (
+            <TextInput
+              style={styles.taskNoteInput}
+              placeholder="Ghi chú thêm tình trạng linh kiện..."
+              placeholderTextColor="#94A3B8"
+              value={task.note}
+              onChangeText={onNoteChange}
+            />
+          )}
+        </View>
+
+        {task.completed && (
+          <View style={styles.checkDoneCircle}>
+            <Check size={12} color="#16A34A" strokeWidth={3} />
+          </View>
+        )}
+      </Animated.View>
+    </View>
+  );
 }
 
 export default function RepairProgressScreen() {
   const router = useRouter();
+  const pathname = usePathname();
+  const isFocused = useIsFocused();
   const params = useLocalSearchParams<{
     id?: string;
     selectedServices?: string;
     photoUri?: string;
+    fromOwner?: string;
+    from?: string;
   }>();
   const requestId = params.id ? parseInt(params.id, 10) : NaN;
+  const isOwnerOrigin = params.fromOwner === '1' || pathname.startsWith('/garage-owner');
+  const orderDetailPath = isOwnerOrigin ? '/garage-owner/order-detail' : '/garage-staff/order-detail';
+  const fallbackHomePath = isOwnerOrigin ? '/garage-owner/orders' : '/garage-staff/home';
+
+  useEffect(() => {
+    if (!isFocused || !isOwnerOrigin || !Number.isFinite(requestId)) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      router.replace({
+        pathname: '/garage-owner/order-detail',
+        params: { id: String(requestId) },
+      } as any);
+      return true;
+    });
+    return () => sub.remove();
+  }, [isFocused, isOwnerOrigin, requestId, router]);
 
   const [job, setJob] = useState<RescueRequestDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -76,15 +276,108 @@ export default function RepairProgressScreen() {
   // Danh sách công việc cần làm
   const [tasks, setTasks] = useState<ChecklistItem[]>([]);
 
+  const pendingTasks = useMemo(() => tasks.filter((t) => t.status === 'PENDING'), [tasks]);
+  const totalPendingAmount = useMemo(
+    () => pendingTasks.reduce((sum, item) => sum + (item.price || 0), 0),
+    [pendingTasks]
+  );
+
+  // Modal xử lý các hạng mục phát sinh chưa được duyệt (Hướng 2 & Hướng 3)
+  const [pendingResolutionModalVisible, setPendingResolutionModalVisible] = useState(false);
+  const [pendingModalStep, setPendingModalStep] = useState<'LIST' | 'CONFIRM' | 'REJECT'>('LIST');
+  const [selectedPendingItem, setSelectedPendingItem] = useState<ChecklistItem | null>(null);
+  const [confirmEvidencePhoto, setConfirmEvidencePhoto] = useState<string | null>(null);
+  const [confirmNote, setConfirmNote] = useState('Khách đồng ý trực tiếp / qua điện thoại');
+  const [submittingPendingAction, setSubmittingPendingAction] = useState(false);
+
+  // Modal hẹn giờ bàn giao xe tại garage
+  const [etaModalVisible, setEtaModalVisible] = useState(false);
+  const [updatingEta, setUpdatingEta] = useState(false);
+
+  const submitEta = async (targetDate: Date) => {
+    try {
+      setUpdatingEta(true);
+      const updated = await rescueApi.updateEstimatedCompletion(requestId, {
+        estimatedCompletionAt: targetDate.toISOString(),
+      });
+      if (updated) {
+        setJob(updated);
+      }
+      setEtaModalVisible(false);
+      setConfirmModal({
+        visible: true,
+        title: 'Đã hẹn giờ bàn giao xe',
+        message: `Đã cập nhật giờ dự kiến bàn giao: ${formatDateTime(targetDate.toISOString())}. Khách hàng đã được gửi thông báo trên ứng dụng.`,
+        type: 'success',
+      });
+    } catch (err: any) {
+      setConfirmModal({
+        visible: true,
+        title: 'Lỗi cập nhật',
+        message: err?.response?.data?.message || err?.message || 'Không thể cập nhật giờ hẹn lúc này.',
+        type: 'error',
+      });
+    } finally {
+      setUpdatingEta(false);
+    }
+  };
+
+  // Trạng thái tự chọn ngày giờ (mặc định bắt đầu từ Ngày mai)
+  const [customDaysAhead, setCustomDaysAhead] = useState(1);
+  const [customHour, setCustomHour] = useState(17);
+  const [customMinute, setCustomMinute] = useState(0);
+
+  const handleSetEtaFixed = (daysAhead: number, targetHour: number, targetMinute: number = 0) => {
+    const target = new Date();
+    target.setDate(target.getDate() + daysAhead);
+    target.setHours(targetHour, targetMinute, 0, 0);
+    submitEta(target);
+  };
+
+  const getDateChipLabel = (daysAhead: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() + daysAhead);
+    const day = String(d.getDate()).padStart(2, '0');
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    if (daysAhead === 1) return `Ngày mai\n${day}/${month}`;
+    if (daysAhead === 2) return `Ngày mốt\n${day}/${month}`;
+    return `+${daysAhead} ngày\n${day}/${month}`;
+  };
+
+  const getFullCustomEtaLabel = () => {
+    const d = new Date();
+    d.setDate(d.getDate() + customDaysAhead);
+    const day = String(d.getDate()).padStart(2, '0');
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const year = d.getFullYear();
+    const hh = String(customHour).padStart(2, '0');
+    const mm = String(customMinute).padStart(2, '0');
+    return `${hh}:${mm} · ${day}/${month}/${year}`;
+  };
+
   // Modal thêm hạng mục phát sinh
   const [addItemModalVisible, setAddItemModalVisible] = useState(false);
   const [addItemMode, setAddItemMode] = useState<'CUSTOM' | 'CATALOG'>('CATALOG');
   const [customName, setCustomName] = useState('');
   const [customPrice, setCustomPrice] = useState('');
   const [customNote, setCustomNote] = useState('');
-  const [selectedCatalogItem, setSelectedCatalogItem] = useState<any | null>(null);
+  const [selectedCatalogItems, setSelectedCatalogItems] = useState<any[]>([]);
   const [catalogNote, setCatalogNote] = useState('');
   const [submittingItem, setSubmittingItem] = useState(false);
+
+  const totalSelectedCatalogPrice = useMemo(() => {
+    return selectedCatalogItems.reduce((sum, item) => sum + (item.price || 0), 0);
+  }, [selectedCatalogItems]);
+
+  const toggleCatalogItem = (srv: any) => {
+    setSelectedCatalogItems((prev) => {
+      const exists = prev.some((it) => it.id === srv.id);
+      if (exists) {
+        return prev.filter((it) => it.id !== srv.id);
+      }
+      return [...prev, srv];
+    });
+  };
 
   // Danh mục dịch vụ hệ thống & gara
   const [catalogServices, setCatalogServices] = useState<any[]>([]);
@@ -105,6 +398,7 @@ export default function RepairProgressScreen() {
     title: string;
     message: string;
     type?: 'confirm' | 'success' | 'warn' | 'error';
+    icon?: 'delete' | 'warn' | 'check';
     confirmText?: string;
     cancelText?: string;
     onConfirm?: () => void;
@@ -113,12 +407,13 @@ export default function RepairProgressScreen() {
 
   // 1. Nạp chi tiết đơn cứu hộ từ API & Polling liên tục kiểm tra phản hồi của khách
   useEffect(() => {
+    if (!isFocused) return;
     if (Number.isNaN(requestId)) {
       setLoading(false);
       return;
     }
     let alive = true;
-    let hasAlertedDecline = false;
+    let interval: ReturnType<typeof setInterval> | null = null;
 
     const checkJobStatus = async () => {
       try {
@@ -126,27 +421,41 @@ export default function RepairProgressScreen() {
         if (!alive) return;
         setJob(res);
 
+        // Trường hợp 0: Đơn đã HOÀN THÀNH hoặc ĐÃ THANH TOÁN XONG -> chuyển ngay sang màn chi tiết đơn
+        if (
+          res.status === 'COMPLETED' ||
+          res.status === 'PAID' ||
+          res.status === 'RATED' ||
+          res.status === 'CANCELLED'
+        ) {
+          alive = false;
+          if (interval) clearInterval(interval);
+          setTimerRunning(false);
+          const isTowRes =
+            res.quoteType === 'TOW' ||
+            res.isTowing === true ||
+            (res.towingFee != null && res.towingFee > 0);
+          router.replace({
+            pathname: orderDetailPath as any,
+            params: {
+              id: String(requestId),
+              ...(!isOwnerOrigin && (isTowRes || params.from === 'workshop') ? { from: 'workshop' } : {}),
+            },
+          });
+          return;
+        }
+
         // Trường hợp 1: Khách hàng TỪ CHỐI sửa chữa
         const isDeclined =
           res.quoteStatus === 'DECLINED' ||
-          (res.status === 'AWAITING_PAYMENT' && res.quoteStatus !== 'ACCEPTED');
+          res.status === 'DECLINED' ||
+          (res.status === 'AWAITING_PAYMENT' && res.quoteStatus !== 'ACCEPTED' && res.quoteStatus !== 'APPROVED');
 
         if (isDeclined) {
+          alive = false;
+          if (interval) clearInterval(interval);
           setTimerRunning(false);
-          if (!hasAlertedDecline) {
-            hasAlertedDecline = true;
-            setConfirmModal({
-              visible: true,
-              title: 'Khách hàng đã từ chối sửa chữa',
-              message: 'Khách hàng không đồng ý báo giá sửa chữa. Hệ thống chuyển về trang thu Phí kiểm tra xe cố định.',
-              type: 'warn',
-              confirmText: 'Đến trang thu phí',
-              onConfirm: () => {
-                setConfirmModal((prev) => ({ ...prev, visible: false }));
-                router.replace('/garage-staff/home');
-              },
-            });
-          }
+          router.replace(fallbackHomePath as any);
           return;
         }
 
@@ -173,20 +482,34 @@ export default function RepairProgressScreen() {
           setTimerRunning(false);
         }
 
-        // Tự động đồng bộ các hạng mục từ DB nếu danh sách hiện tại rỗng
+        // Tự động đồng bộ các hạng mục từ DB
         if (Array.isArray(res.repairItems) && res.repairItems.length > 0) {
           setTasks((prev) => {
-            if (prev.length === 0) {
-              return res.repairItems!.map((s: any, idx: number) => ({
+            return res.repairItems!.map((s: any, idx: number) => {
+              const existing = prev.find((p) => p.id === s.id);
+              let statusLabel = 'Dự kiến';
+              if (s.status === 'APPROVED') {
+                statusLabel = s.approvedBy === 'STAFF_VERIFIED' ? 'Đã duyệt (Thỏa thuận)' : 'Khách đã duyệt';
+              } else if (s.status === 'PENDING') {
+                statusLabel = 'Chờ khách duyệt';
+              } else if (s.status === 'REJECTED') {
+                statusLabel = s.approvedBy === 'STAFF_REJECTED' ? 'Gara hủy bỏ' : 'Khách từ chối';
+              }
+
+              return {
                 id: s.id || idx + 1,
                 title: s.name,
-                sub: `Đơn giá: ${formatVnd(s.price)} · ${s.status === 'APPROVED' ? 'Đã duyệt' : 'Dự kiến'}`,
-                completed: false,
-                note: '',
+                sub: `Đơn giá: ${formatVnd(s.price)} · ${statusLabel}`,
+                completed: existing ? existing.completed : false,
+                note: existing?.note || s.note || '',
                 price: s.price,
-              }));
-            }
-            return prev;
+                status: s.status,
+                phase: s.phase,
+                approvedBy: s.approvedBy,
+                approvalNote: s.approvalNote,
+                evidencePhotoUrl: s.evidencePhotoUrl,
+              };
+            });
           });
         }
       } catch (err) {
@@ -197,13 +520,15 @@ export default function RepairProgressScreen() {
     };
 
     checkJobStatus();
-    const interval = setInterval(checkJobStatus, 3500);
+    if (alive) {
+      interval = setInterval(checkJobStatus, 3500);
+    }
 
     return () => {
       alive = false;
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
     };
-  }, [requestId, isManuallyPaused]);
+  }, [isFocused, requestId, isManuallyPaused]);
 
   // 2. Nạp các hạng mục công việc ban đầu từ params
   useEffect(() => {
@@ -228,16 +553,18 @@ export default function RepairProgressScreen() {
     }
   }, [params.selectedServices]);
 
-  // Đếm giờ sửa chữa tại chỗ (chỉ chạy khi timerRunning === true)
+  // Đếm giờ sửa chữa tại chỗ (chỉ chạy khi màn hình đang focus và timerRunning === true)
   useEffect(() => {
     let interval: any = null;
-    if (timerRunning) {
+    if (isFocused && timerRunning) {
       interval = setInterval(() => {
         setSeconds((prev) => prev + 1);
       }, 1000);
     }
-    return () => clearInterval(interval);
-  }, [timerRunning]);
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [isFocused, timerRunning]);
 
   const formatTimer = (sec: number) => {
     const h = Math.floor(sec / 3600);
@@ -250,6 +577,44 @@ export default function RepairProgressScreen() {
     setTasks((prev) =>
       prev.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t))
     );
+  };
+
+  const handleDeleteTask = (task: ChecklistItem) => {
+    setConfirmModal({
+      visible: true,
+      title: 'Xóa hạng mục này?',
+      message: `Bạn có chắc chắn muốn xóa "${task.title}" khỏi danh sách sửa chữa không? Tiền của mục này sẽ được khấu trừ lại khỏi hóa đơn.`,
+      type: 'confirm',
+      icon: 'delete',
+      confirmText: 'Xóa ngay',
+      cancelText: 'Giữ lại',
+      onConfirm: async () => {
+        setConfirmModal((prev) => ({ ...prev, visible: false }));
+        try {
+          // Xóa ngay trên local UI
+          setTasks((prev) => prev.filter((t) => t.id !== task.id));
+
+          if (task.id && !Number.isNaN(requestId)) {
+            const updated = await rescueApi.deleteRepairItem(requestId, task.id);
+            if (updated) {
+              setJob(updated);
+            }
+          }
+        } catch (err: any) {
+          console.warn('Lỗi khi xóa hạng mục:', err);
+          try {
+            const ref = await rescueApi.getOne(requestId);
+            if (ref) setJob(ref);
+          } catch {}
+          setConfirmModal({
+            visible: true,
+            title: 'Lỗi xóa hạng mục',
+            message: err?.response?.data?.message || err?.message || 'Không thể xóa hạng mục này lúc này.',
+            type: 'error',
+          });
+        }
+      },
+    });
   };
 
   const completedCount = tasks.filter((t) => t.completed).length;
@@ -266,7 +631,7 @@ export default function RepairProgressScreen() {
   // ── MỞ MODAL THÊM HẠNG MỤC PHÁT SINH ──
   const openAddItemModal = async () => {
     setAddItemModalVisible(true);
-    setSelectedCatalogItem(null);
+    setSelectedCatalogItems([]);
     setCatalogNote('');
     if (catalogServices.length === 0) {
       try {
@@ -325,54 +690,70 @@ export default function RepairProgressScreen() {
     }
   };
 
-  // 1. Xác nhận thêm từ Menu Dịch vụ có sẵn (Tên & Giá lấy 100% từ data dịch vụ)
+  // 1. Xác nhận thêm từ Menu Dịch vụ có sẵn (Hỗ trợ chọn nhiều mục cùng lúc)
   const handleAddCatalogItem = async () => {
     Keyboard.dismiss();
-    if (!selectedCatalogItem) {
+    if (selectedCatalogItems.length === 0) {
       setConfirmModal({
         visible: true,
         title: 'Chưa chọn dịch vụ',
-        message: 'Vui lòng nhấn chọn một dịch vụ từ danh mục dịch vụ bên dưới.',
+        message: 'Vui lòng nhấn chọn ít nhất một dịch vụ từ danh mục dịch vụ bên dưới.',
         type: 'warn',
       });
       return;
     }
-    const name = selectedCatalogItem.name;
-    const price = selectedCatalogItem.price;
 
     try {
       setSubmittingItem(true);
-      const updated = await rescueApi.addRepairItem(requestId, {
-        name,
-        price,
-        quantity: 1,
-        serviceId: selectedCatalogItem.id,
-        note: catalogNote.trim() || undefined,
-      });
+      let lastUpdated: any = null;
+      const newItems: ChecklistItem[] = [];
 
-      // Thêm ngay vào checklist trên màn hình
-      const newItem: ChecklistItem = {
-        id: Date.now(),
-        title: name,
-        sub: `Đơn giá: ${formatVnd(price)} · Menu dịch vụ có sẵn`,
-        completed: false,
-        note: catalogNote.trim(),
-        price,
-      };
-      setTasks((prev) => [...prev, newItem]);
+      for (let i = 0; i < selectedCatalogItems.length; i++) {
+        const item = selectedCatalogItems[i];
+        const name = item.name;
+        const price = item.price;
+        const updated = await rescueApi.addRepairItem(requestId, {
+          name,
+          price,
+          quantity: 1,
+          serviceId: item.id,
+          note: catalogNote.trim() || undefined,
+        });
+        if (updated) {
+          lastUpdated = updated;
+        }
 
-      if (updated) {
-        setJob(updated);
+        newItems.push({
+          id: Date.now() + i,
+          title: name,
+          sub: `Đơn giá: ${formatVnd(price)} · Menu dịch vụ có sẵn`,
+          completed: false,
+          note: catalogNote.trim(),
+          price,
+        });
       }
 
+      // Thêm các hạng mục vào checklist trên màn hình
+      setTasks((prev) => [...prev, ...newItems]);
+
+      if (lastUpdated) {
+        setJob(lastUpdated);
+      }
+
+      const count = selectedCatalogItems.length;
+      const totalPrice = totalSelectedCatalogPrice;
+
       setAddItemModalVisible(false);
-      setSelectedCatalogItem(null);
+      setSelectedCatalogItems([]);
       setCatalogNote('');
 
       setConfirmModal({
         visible: true,
         title: 'Đã thêm dịch vụ',
-        message: `Đã bổ sung "${name}" (+${formatVnd(price)}) từ danh mục vào đơn sửa chữa.`,
+        message:
+          count === 1
+            ? `Đã bổ sung "${selectedCatalogItems[0]?.name}" (+${formatVnd(totalPrice)}) từ danh mục vào đơn sửa chữa.`
+            : `Đã bổ sung ${count} dịch vụ (+${formatVnd(totalPrice)}) từ danh mục vào đơn sửa chữa.`,
         type: 'success',
       });
     } catch (e: any) {
@@ -471,6 +852,13 @@ export default function RepairProgressScreen() {
       return;
     }
 
+    // Kiểm tra các hạng mục phát sinh còn treo PENDING (chưa duyệt)
+    const pendingItems = tasks.filter((t) => t.status === 'PENDING');
+    if (pendingItems.length > 0) {
+      setPendingResolutionModalVisible(true);
+      return;
+    }
+
     const uncompleted = tasks.filter((t) => !t.completed);
     if (uncompleted.length > 0) {
       setConfirmModal({
@@ -478,6 +866,7 @@ export default function RepairProgressScreen() {
         title: 'Chưa tích hoàn tất',
         message: `Còn ${uncompleted.length} hạng mục chưa được đánh dấu hoàn thành. Bạn có chắc chắn muốn xác nhận xong toàn bộ để mời khách nhận xe?`,
         type: 'confirm',
+        icon: 'warn',
         cancelText: 'Kiểm tra lại',
         confirmText: 'Vẫn hoàn thành',
         onConfirm: () => {
@@ -495,6 +884,7 @@ export default function RepairProgressScreen() {
         ? 'Bạn có chắc chắn đã sửa chữa hoàn tất xe tại garage? Hệ thống sẽ cập nhật trạng thái đơn thành COMPLETED và thông báo mời khách hàng đến nhận xe và thanh toán.'
         : 'Bạn có chắc chắn đã hoàn thành sửa chữa phương tiện? Hệ thống sẽ gửi yêu cầu thanh toán đến khách hàng.',
       type: 'confirm',
+      icon: 'check',
       cancelText: 'Kiểm tra lại',
       confirmText: 'Xác nhận hoàn thành',
       onConfirm: () => {
@@ -504,17 +894,190 @@ export default function RepairProgressScreen() {
     });
   };
 
+  const takeProofPhoto = async () => {
+    try {
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Cần cấp quyền', 'Vui lòng cho phép ứng dụng truy cập máy ảnh để chụp ảnh phụ tùng');
+        return;
+      }
+      const res = await ImagePicker.launchCameraAsync({ quality: 0.7 });
+      if (!res.canceled && res.assets && res.assets[0]?.uri) {
+        setConfirmEvidencePhoto(res.assets[0].uri);
+      }
+    } catch (err: any) {
+      console.warn('Lỗi mở máy ảnh:', err);
+    }
+  };
+
+  const pickProofPhoto = async () => {
+    try {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Cần cấp quyền', 'Vui lòng cho phép ứng dụng truy cập thư viện ảnh');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({ quality: 0.7 });
+      if (!res.canceled && res.assets && res.assets[0]?.uri) {
+        setConfirmEvidencePhoto(res.assets[0].uri);
+      }
+    } catch (err: any) {
+      console.warn('Lỗi mở thư viện:', err);
+    }
+  };
+
+  const submitStaffConfirm = async () => {
+    if (!Number.isFinite(requestId)) return;
+    try {
+      setSubmittingPendingAction(true);
+      let uploadedUrl: string | undefined = undefined;
+      if (confirmEvidencePhoto) {
+        try {
+          uploadedUrl = await rescueApi.uploadPhoto(confirmEvidencePhoto);
+        } catch (uploadErr) {
+          console.warn('Lỗi tải ảnh lên:', uploadErr);
+        }
+      }
+      const notePayload = confirmNote.trim() || 'Khách hàng đã đồng ý trực tiếp / qua điện thoại';
+      let updated: any;
+      if (selectedPendingItem) {
+        updated = await rescueApi.staffConfirmRepairItem(requestId, selectedPendingItem.id, {
+          note: notePayload,
+          evidencePhotoUrl: uploadedUrl,
+        });
+      } else {
+        updated = await rescueApi.staffConfirmAllRepairItems(requestId, {
+          note: notePayload,
+          evidencePhotoUrl: uploadedUrl,
+        });
+      }
+      setJob(updated);
+      setPendingModalStep('LIST');
+      setConfirmEvidencePhoto(null);
+      setConfirmNote('Khách đồng ý trực tiếp / qua điện thoại');
+      setSelectedPendingItem(null);
+
+      const remainingPending = (updated.repairItems || []).filter((i: any) => i.status === 'PENDING');
+      if (remainingPending.length === 0) {
+        setPendingResolutionModalVisible(false);
+      }
+    } catch (e: any) {
+      Alert.alert('Lỗi', e?.response?.data?.message || e?.message || 'Không thể xác nhận phụ tùng');
+    } finally {
+      setSubmittingPendingAction(false);
+    }
+  };
+
+  const confirmStaffReject = async () => {
+    if (!Number.isFinite(requestId)) return;
+    try {
+      setSubmittingPendingAction(true);
+      const notePayload = 'Gara hủy bỏ / khách không thay thế';
+      let updated: any;
+      if (selectedPendingItem) {
+        updated = await rescueApi.staffRejectRepairItem(requestId, selectedPendingItem.id, {
+          note: notePayload,
+        });
+      } else {
+        updated = await rescueApi.staffRejectAllRepairItems(requestId, {
+          note: notePayload,
+        });
+      }
+      setJob(updated);
+      setPendingModalStep('LIST');
+      setSelectedPendingItem(null);
+
+      const remainingPending = (updated.repairItems || []).filter((i: any) => i.status === 'PENDING');
+      if (remainingPending.length === 0) {
+        setPendingResolutionModalVisible(false);
+      }
+    } catch (e: any) {
+      Alert.alert('Lỗi', e?.response?.data?.message || e?.message || 'Không thể hủy hạng mục');
+    } finally {
+      setSubmittingPendingAction(false);
+    }
+  };
+
+  const callCustomerPhone = () => {
+    const phone = job?.customer?.phone;
+    if (phone) {
+      setPendingResolutionModalVisible(false);
+      Linking.openURL(`tel:${phone}`);
+    } else {
+      Alert.alert('Thông báo', 'Đơn hàng chưa có số điện thoại khách hàng.');
+    }
+  };
+
+  const freeCallCustomer = () => {
+    if (!requestId) return;
+    setPendingResolutionModalVisible(false);
+    setTimeout(() => {
+      callManager.startCall({
+        rescueRequestId: requestId,
+        peer: 'CUSTOMER',
+        peerName: job?.customer?.name || 'Khách hàng',
+        peerAvatarUrl: job?.customer?.avatarUrl ?? undefined,
+      });
+    }, 150);
+  };
+
+  const openCustomerChat = () => {
+    setPendingResolutionModalVisible(false);
+    setTimeout(() => {
+      router.push({
+        pathname: '/chat',
+        params: {
+          requestId: String(requestId),
+          peer: 'CUSTOMER',
+          peerName: job?.customer?.name || 'Khách hàng',
+          peerPhone: job?.customer?.phone || '',
+          peerRole: 'Khách hàng',
+          peerAvatar: job?.customer?.avatarUrl ?? '',
+        },
+      } as any);
+    }, 150);
+  };
+
   const submitCompletion = async () => {
     try {
       if (Number.isFinite(requestId)) {
         await rescueApi.advance(requestId, 'COMPLETED');
       }
-      router.replace('/garage-staff/home');
+      if (isOwnerOrigin || isTow) {
+        router.replace({
+          pathname: orderDetailPath as any,
+          params: {
+            id: String(requestId),
+            ...(!isOwnerOrigin && isTow ? { from: 'workshop' } : {}),
+          },
+        });
+      } else {
+        router.replace('/garage-staff/home');
+      }
     } catch (e: any) {
       setConfirmModal({
         visible: true,
         title: 'Lỗi hoàn tất',
         message: e?.response?.data?.message || e?.message || 'Không thể cập nhật trạng thái lúc này.',
+        type: 'error',
+      });
+    }
+  };
+
+  const submitCompletionWithCash = async () => {
+    try {
+      if (Number.isFinite(requestId)) {
+        await rescueApi.confirmCash(requestId);
+      }
+      router.replace({
+        pathname: orderDetailPath as any,
+        params: { id: String(requestId) },
+      });
+    } catch (e: any) {
+      setConfirmModal({
+        visible: true,
+        title: 'Lỗi xác nhận tiền mặt',
+        message: e?.response?.data?.message || e?.message || 'Không thể xác nhận tiền mặt lúc này.',
         type: 'error',
       });
     }
@@ -528,8 +1091,8 @@ export default function RepairProgressScreen() {
 
   const evidencePhoto =
     params.photoUri ||
-    (job?.photos && job.photos.length > 0
-      ? resolveFileUrl(job.photos[0])
+    (job?.diagnosisPhotos && job.diagnosisPhotos.length > 0
+      ? resolveFileUrl(job.diagnosisPhotos[0])
       : null);
 
   // Bóc tách chi tiết từng loại chi phí minh bạch
@@ -541,7 +1104,7 @@ export default function RepairProgressScreen() {
     tasks.reduce((sum, t) => sum + (t.price || 0), 0);
   const hasPaidDeposit = Boolean(
     job?.depositRequired &&
-      (job?.depositStatus === 'PAID' || job?.depositStatus === 'TRANSFERRED_TO_GARAGE')
+    (job?.depositStatus === 'PAID' || job?.depositStatus === 'TRANSFERRED_TO_GARAGE')
   );
   const depositDeduction = hasPaidDeposit ? (job?.depositAmount || 50000) : 0;
   const grossGrandTotal = inspectionFee + (isTow ? towingFee : 0) + repairFee;
@@ -560,7 +1123,24 @@ export default function RepairProgressScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => {
+            if (isOwnerOrigin && Number.isFinite(requestId)) {
+              router.replace({
+                pathname: '/garage-owner/order-detail',
+                params: { id: String(requestId) },
+              } as any);
+            } else if (params.from === 'workshop') {
+              router.replace({
+                pathname: '/garage-staff/tasks',
+                params: { tab: 'WORKSHOP' },
+              } as any);
+            } else {
+              router.back();
+            }
+          }}
+          style={styles.backBtn}
+        >
           <ChevronLeft size={24} color="#1E293B" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>
@@ -680,7 +1260,11 @@ export default function RepairProgressScreen() {
             <View style={styles.feeTotalRow}>
               <View>
                 <Text style={styles.feeTotalLabel}>TỔNG TIỀN HIỆN TẠI</Text>
-                <Text style={styles.feeTotalSub}>Đã cộng dồn tất cả các khoản chi phí phát sinh</Text>
+                <Text style={styles.feeTotalSub}>
+                  {isTow
+                    ? 'Đã cộng dồn tất cả các khoản chi phí phát sinh'
+                    : 'Bao gồm phí di chuyển và các hạng mục sửa tại chỗ'}
+                </Text>
               </View>
               <Text style={styles.feeTotalVal}>{formatVnd(calculatedGrandTotal)}</Text>
             </View>
@@ -740,6 +1324,38 @@ export default function RepairProgressScreen() {
                 </>
               )}
             </TouchableOpacity>
+          </View>
+        )}
+
+        {isTow && (
+          /* CARD HẸN GIỜ BÀN GIAO XE TẠI GARAGE */
+          <View style={styles.etaCard}>
+            <View style={styles.etaHeaderRow}>
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <Clock size={18} color="#0284c7" style={{ marginRight: 6 }} />
+                <Text style={styles.etaTitle}>DỰ KIẾN BÀN GIAO XE</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.etaChangeBtn}
+                onPress={() => setEtaModalVisible(true)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.etaChangeBtnText}>
+                  {job?.estimatedCompletionAt ? 'Đổi giờ hẹn' : 'Hẹn giờ lấy xe'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.etaContentBox}>
+              <Text style={styles.etaTimeText}>
+                {job?.estimatedCompletionAt ? formatDateTime(job.estimatedCompletionAt) : 'Chưa hẹn giờ bàn giao'}
+              </Text>
+              <Text style={styles.etaSubText}>
+                {job?.estimatedCompletionAt
+                  ? 'Khách hàng có thể theo dõi thời gian này trên ứng dụng để chủ động đến garage nhận xe.'
+                  : 'Sau khi rã máy/kiểm tra tại xưởng, hãy hẹn giờ hoàn thành để khách hàng chủ động đến nhận xe.'}
+              </Text>
+            </View>
           </View>
         )}
 
@@ -806,57 +1422,45 @@ export default function RepairProgressScreen() {
             </View>
           </View>
 
-          {/* Nút THÊM HẠNG MỤC PHÁT SINH (Yêu cầu quan trọng của người dùng) */}
-          <TouchableOpacity
-            style={styles.addExtraBtn}
-            onPress={openAddItemModal}
-            activeOpacity={0.88}
-          >
-            <Plus size={16} color="#FFFFFF" strokeWidth={3} />
-            <Text style={styles.addExtraBtnText}>+ Thêm hạng mục phát sinh tại garage</Text>
-          </TouchableOpacity>
+          {/* Nút THÊM HẠNG MỤC PHÁT SINH — chỉ khi xe đã kéo về garage (sửa tại chỗ thì làm đúng báo giá khách đã duyệt) */}
+          {isTow && (
+            <TouchableOpacity
+              style={styles.addExtraBtn}
+              onPress={openAddItemModal}
+              activeOpacity={0.88}
+            >
+              <Plus size={16} color="#FFFFFF" strokeWidth={3} />
+              <Text style={styles.addExtraBtnText}>+ Thêm hạng mục phát sinh tại garage</Text>
+            </TouchableOpacity>
+          )}
 
           {tasks.length === 0 ? (
             <Text style={{ fontSize: 13, color: SUB, paddingVertical: 12, textAlign: 'center' }}>
-              Chưa có hạng mục sửa chữa nào. Nhấn nút bên trên để thêm hạng mục.
+              {isTow
+                ? 'Chưa có hạng mục sửa chữa nào. Nhấn nút bên trên để thêm hạng mục.'
+                : 'Chưa có hạng mục sửa chữa nào trong báo giá khách đã duyệt.'}
             </Text>
           ) : (
-            tasks.map((task) => (
-              <TouchableOpacity
-                key={task.id}
-                style={[styles.taskItem, task.completed && styles.taskItemDone]}
-                onPress={() => toggleTask(task.id)}
-                activeOpacity={0.8}
-              >
-                <View style={[styles.taskCheckbox, task.completed && styles.taskCheckboxDone]}>
-                  {task.completed && <Check size={14} color="#FFFFFF" strokeWidth={3} />}
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.taskTitle, task.completed && styles.taskTitleDone]}>
-                    {task.title}
-                  </Text>
-                  <Text style={styles.taskSub}>{task.sub}</Text>
-                  {!task.completed && (
-                    <TextInput
-                      style={styles.taskNoteInput}
-                      placeholder="Ghi chú thêm tình trạng linh kiện..."
-                      placeholderTextColor="#94A3B8"
-                      value={task.note}
-                      onChangeText={(val) => {
-                        setTasks((prev) =>
-                          prev.map((t) => (t.id === task.id ? { ...t, note: val } : t))
-                        );
-                      }}
-                    />
-                  )}
-                </View>
-                {task.completed && (
-                  <View style={styles.checkDoneCircle}>
-                    <Check size={12} color="#16A34A" strokeWidth={3} />
-                  </View>
-                )}
-              </TouchableOpacity>
-            ))
+            <>
+              {tasks.length > 0 && (
+                <Text style={styles.swipeHintText}>
+                  💡 Lướt sang trái trên mục để xóa nhanh nếu thêm nhầm
+                </Text>
+              )}
+              {tasks.map((task) => (
+                <SwipeableTaskRow
+                  key={task.id}
+                  task={task}
+                  onToggle={() => toggleTask(task.id)}
+                  onNoteChange={(val: string) => {
+                    setTasks((prev) =>
+                      prev.map((t) => (t.id === task.id ? { ...t, note: val } : t))
+                    );
+                  }}
+                  onDelete={handleDeleteTask}
+                />
+              ))}
+            </>
           )}
 
           {/* Tổng tiền dự tính hiển thị ngay dưới danh sách */}
@@ -867,20 +1471,8 @@ export default function RepairProgressScreen() {
         </View>
       </ScrollView>
 
-      {/* Bottom Bar: Báo cáo vấn đề & Hoàn thành */}
+      {/* Bottom Bar: Hoàn thành */}
       <View style={styles.bottomBar}>
-        <TouchableOpacity
-          style={styles.reportBtn}
-          onPress={() =>
-            Alert.alert(
-              'Báo cáo sự cố',
-              'Gửi cảnh báo phát sinh vấn đề kỹ thuật tới quản lý Gara hoặc bộ phận hỗ trợ.'
-            )
-          }
-        >
-          <Text style={styles.reportBtnText}>Báo cáo Vấn đề</Text>
-        </TouchableOpacity>
-
         <TouchableOpacity style={styles.finishBtn} onPress={handleFinishRepair}>
           <CheckCircle2 size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
           <Text style={styles.finishBtnText}>Hoàn thành sửa chữa</Text>
@@ -909,7 +1501,7 @@ export default function RepairProgressScreen() {
             {/* Modal Header */}
             <View style={styles.modalHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <Sparkles size={20} color={BRAND_ORANGE} style={{ marginRight: 8 }} />
+                <FilePlus2 size={20} color={BRAND_ORANGE} style={{ marginRight: 8 }} />
                 <Text style={styles.modalTitle}>Thêm Hạng Mục Phát Sinh</Text>
               </View>
               <TouchableOpacity
@@ -926,6 +1518,13 @@ export default function RepairProgressScreen() {
             <Text style={styles.modalSub}>
               Khi xe về garage phát hiện hư hỏng thêm, bạn có thể chọn từ menu hoặc tự ghi chú hạng mục kèm đơn giá để cộng vào tổng tiền.
             </Text>
+
+            <View style={styles.modalNoticeBanner}>
+              <AlertCircle size={15} color="#b45309" style={{ marginRight: 6 }} />
+              <Text style={styles.modalNoticeText}>
+                Phụ tùng hoặc dịch vụ tại garage có đơn giá từ 500.000đ sẽ chuyển sang trạng thái chờ khách hàng xác nhận trên ứng dụng trước khi tính vào hóa đơn.
+              </Text>
+            </View>
 
             {/* Tab Chọn: Menu Dịch Vụ Có Sẵn VS Tự Ghi Chú & Đơn Giá */}
             <View style={styles.tabToggleRow}>
@@ -1039,12 +1638,12 @@ export default function RepairProgressScreen() {
                 ) : (
                   <ScrollView style={{ maxHeight: 200 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                     {filteredCatalog.map((srv) => {
-                      const isSelected = selectedCatalogItem?.id === srv.id;
+                      const isSelected = selectedCatalogItems.some((it) => it.id === srv.id);
                       return (
                         <TouchableOpacity
                           key={srv.id}
                           style={[styles.catalogItem, isSelected && styles.catalogItemSelected]}
-                          onPress={() => setSelectedCatalogItem(srv)}
+                          onPress={() => toggleCatalogItem(srv)}
                           activeOpacity={0.8}
                         >
                           <View style={{ flex: 1 }}>
@@ -1071,17 +1670,40 @@ export default function RepairProgressScreen() {
                   </ScrollView>
                 )}
 
-                {/* Khung xem trước dịch vụ đã chọn & nút Xác nhận thêm */}
-                {selectedCatalogItem ? (
+                {/* Khung xem trước các dịch vụ đã chọn & nút Xác nhận thêm */}
+                {selectedCatalogItems.length > 0 ? (
                   <View style={styles.selectedCatalogBox}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                       <Text style={styles.selectedCatalogTitle} numberOfLines={1}>
-                        ✓ {selectedCatalogItem.name}
+                        ✓ Đã chọn {selectedCatalogItems.length} dịch vụ
                       </Text>
                       <Text style={styles.selectedCatalogPrice}>
-                        {formatVnd(selectedCatalogItem.price || 0)}
+                        +{formatVnd(totalSelectedCatalogPrice)}
                       </Text>
                     </View>
+
+                    {/* Danh sách chip các dịch vụ đã chọn để dễ dàng xem và bỏ bớt */}
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      style={{ marginBottom: 8 }}
+                      contentContainerStyle={{ paddingVertical: 2 }}
+                    >
+                      {selectedCatalogItems.map((item) => (
+                        <TouchableOpacity
+                          key={item.id}
+                          style={styles.selectedChip}
+                          onPress={() => toggleCatalogItem(item)}
+                          activeOpacity={0.7}
+                        >
+                          <Text style={styles.selectedChipText} numberOfLines={1}>
+                            {item.name}
+                          </Text>
+                          <X size={12} color="#C2410C" strokeWidth={2.5} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+
                     <TextInput
                       style={styles.catalogNoteInput}
                       placeholder="Ghi chú thêm lý do phát sinh (không bắt buộc)..."
@@ -1101,7 +1723,7 @@ export default function RepairProgressScreen() {
                         <>
                           <Check size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
                           <Text style={styles.confirmAddBtnText}>
-                            Xác nhận thêm dịch vụ này (+{formatVnd(selectedCatalogItem.price || 0)})
+                            Xác nhận thêm {selectedCatalogItems.length} dịch vụ (+{formatVnd(totalSelectedCatalogPrice)})
                           </Text>
                         </>
                       )}
@@ -1109,7 +1731,7 @@ export default function RepairProgressScreen() {
                   </View>
                 ) : (
                   <Text style={styles.catalogHintText}>
-                    💡 Nhấn chọn một dịch vụ từ danh mục ở trên để thêm nhanh vào đơn.
+                    💡 Chạm vào các dịch vụ trong danh mục ở trên để chọn (có thể chọn cùng lúc nhiều mục).
                   </Text>
                 )}
               </View>
@@ -1151,7 +1773,7 @@ export default function RepairProgressScreen() {
                     blurOnSubmit={true}
                     onSubmitEditing={() => Keyboard.dismiss()}
                     value={customPrice}
-                    onChangeText={(val) => {
+                    onChangeText={(val: string) => {
                       const num = val.replace(/\D/g, '');
                       setCustomPrice(num);
                     }}
@@ -1207,26 +1829,34 @@ export default function RepairProgressScreen() {
                 styles.confirmModalIconCircle,
                 {
                   backgroundColor:
-                    confirmModal.type === 'error'
+                    confirmModal.type === 'error' || confirmModal.icon === 'delete'
                       ? '#FEF2F2'
-                      : confirmModal.type === 'warn'
-                      ? '#FFFBEB'
-                      : '#FFF7ED',
+                      : confirmModal.type === 'warn' || confirmModal.icon === 'warn'
+                        ? '#FFFBEB'
+                        : confirmModal.icon === 'check' || confirmModal.type === 'success'
+                          ? '#F0FDF4'
+                          : '#FFF7ED',
                   borderColor:
-                    confirmModal.type === 'error'
-                      ? '#FCA5A5'
-                      : '#FED7AA',
+                    confirmModal.type === 'error' || confirmModal.icon === 'delete'
+                      ? '#FECACA'
+                      : confirmModal.type === 'warn' || confirmModal.icon === 'warn'
+                        ? '#FDE68A'
+                        : confirmModal.icon === 'check' || confirmModal.type === 'success'
+                          ? '#BBF7D0'
+                          : '#FED7AA',
                 },
               ]}
             >
-              {confirmModal.type === 'error' ? (
-                <AlertOctagon size={36} color="#DC2626" />
-              ) : confirmModal.type === 'warn' ? (
-                <AlertCircle size={36} color="#D97706" />
-              ) : confirmModal.type === 'confirm' ? (
-                <Sparkles size={36} color={BRAND_ORANGE} />
+              {confirmModal.icon === 'delete' ? (
+                <Trash2 size={32} color="#DC2626" />
+              ) : confirmModal.type === 'error' ? (
+                <AlertOctagon size={34} color="#DC2626" />
+              ) : confirmModal.type === 'warn' || confirmModal.icon === 'warn' ? (
+                <AlertCircle size={34} color="#D97706" />
+              ) : confirmModal.icon === 'check' || confirmModal.type === 'success' ? (
+                <CheckCircle2 size={34} color={GREEN} />
               ) : (
-                <CheckCircle2 size={36} color={BRAND_ORANGE} />
+                <CheckCircle2 size={34} color={BRAND_ORANGE} />
               )}
             </View>
 
@@ -1249,7 +1879,10 @@ export default function RepairProgressScreen() {
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={styles.confirmModalConfirmBtn}
+                  style={[
+                    styles.confirmModalConfirmBtn,
+                    confirmModal.icon === 'delete' && { backgroundColor: '#DC2626', shadowColor: '#DC2626' },
+                  ]}
                   onPress={() => {
                     if (confirmModal.onConfirm) confirmModal.onConfirm();
                   }}
@@ -1285,6 +1918,543 @@ export default function RepairProgressScreen() {
             )}
           </View>
         </View>
+      </Modal>
+
+      {/* ── MODAL HẸN GIỜ BÀN GIAO XE TẠI GARAGE ── */}
+      <Modal
+        visible={etaModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEtaModalVisible(false)}
+      >
+        <View style={styles.confirmModalOverlay}>
+          <View style={[styles.confirmModalBox, { maxWidth: 390, maxHeight: '92%', padding: 20 }]}>
+            {/* Nút đóng [X] ở góc trên bên phải */}
+            <TouchableOpacity
+              style={styles.modalCloseIconBtn}
+              onPress={() => setEtaModalVisible(false)}
+              disabled={updatingEta}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              activeOpacity={0.7}
+            >
+              <X size={22} color="#64748B" />
+            </TouchableOpacity>
+
+            <View style={[styles.confirmModalIconCircle, { backgroundColor: '#e0f2fe', borderColor: '#7dd3fc', marginBottom: 10 }]}>
+              <Clock size={34} color="#0284c7" />
+            </View>
+
+            <Text style={styles.confirmModalTitle}>Hẹn Giờ Bàn Giao Xe</Text>
+            <Text style={[styles.confirmModalDesc, { marginBottom: 12 }]}>
+              Chọn thời gian dự kiến hoàn thành sửa chữa để khách theo dõi và chủ động nhận xe:
+            </Text>
+
+            <ScrollView
+              style={{ width: '100%', maxHeight: 380 }}
+              contentContainerStyle={{ flexGrow: 0 }}
+              keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled={true}
+            >
+              {/* PHẦN 1: GỢI Ý NHANH (Ngày mai 17:00, Ngày mốt 17:00) */}
+              <Text style={styles.etaSectionTitle}>Gợi ý nhanh (lúc 17:00):</Text>
+              <View style={{ width: '100%', gap: 8, marginBottom: 16 }}>
+                <TouchableOpacity
+                  style={styles.quickEtaBtn}
+                  onPress={() => handleSetEtaFixed(1, 17, 0)}
+                  disabled={updatingEta}
+                  activeOpacity={0.8}
+                >
+                  <Calendar size={16} color="#0284c7" />
+                  <Text style={styles.quickEtaBtnText}>Ngày mai lúc 17:00</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.quickEtaBtn}
+                  onPress={() => handleSetEtaFixed(2, 17, 0)}
+                  disabled={updatingEta}
+                  activeOpacity={0.8}
+                >
+                  <Calendar size={16} color="#0284c7" />
+                  <Text style={styles.quickEtaBtnText}>Ngày mốt lúc 17:00</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* PHẦN 2: TỰ CHỌN NGÀY VÀ GIỜ */}
+              <View style={styles.customEtaSection}>
+                <Text style={styles.etaSectionTitle}>Hoặc tự chọn ngày & giờ khác:</Text>
+
+                {/* Chọn ngày: Cuộn ngang các ngày (bắt đầu từ Ngày mai) */}
+                <Text style={styles.customEtaSubLabel}>1. Chọn ngày nhận xe:</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.dayScrollWrap}
+                  contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
+                >
+                  {[1, 2, 3, 4, 5, 6, 7].map((days) => {
+                    const isSelected = customDaysAhead === days;
+                    return (
+                      <TouchableOpacity
+                        key={days}
+                        style={[styles.dayChipBtn, isSelected && styles.dayChipBtnActive]}
+                        onPress={() => setCustomDaysAhead(days)}
+                        activeOpacity={0.75}
+                      >
+                        <Text style={[styles.dayChipText, isSelected && styles.dayChipTextActive]}>
+                          {getDateChipLabel(days)}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                {/* Chọn giờ & phút bằng bộ chỉnh Stepper */}
+                <Text style={styles.customEtaSubLabel}>2. Chọn giờ & phút:</Text>
+                <View style={styles.timeStepperRow}>
+                  {/* Cột Giờ */}
+                  <View style={styles.stepperCol}>
+                    <Text style={styles.stepperColLabel}>Giờ</Text>
+                    <View style={styles.stepperControl}>
+                      <TouchableOpacity
+                        style={styles.stepperBtn}
+                        onPress={() => setCustomHour((prev) => (prev > 0 ? prev - 1 : 23))}
+                        activeOpacity={0.7}
+                      >
+                        <Minus size={16} color="#0284c7" />
+                      </TouchableOpacity>
+                      <View style={styles.stepperValBox}>
+                        <Text style={styles.stepperValText}>
+                          {String(customHour).padStart(2, '0')}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.stepperBtn}
+                        onPress={() => setCustomHour((prev) => (prev < 23 ? prev + 1 : 0))}
+                        activeOpacity={0.7}
+                      >
+                        <Plus size={16} color="#0284c7" />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  <Text style={styles.timeColonSeparator}>:</Text>
+
+                  {/* Cột Phút */}
+                  <View style={styles.stepperCol}>
+                    <Text style={styles.stepperColLabel}>Phút</Text>
+                    <View style={styles.stepperControl}>
+                      <TouchableOpacity
+                        style={styles.stepperBtn}
+                        onPress={() => setCustomMinute((prev) => (prev >= 15 ? prev - 15 : 45))}
+                        activeOpacity={0.7}
+                      >
+                        <Minus size={16} color="#0284c7" />
+                      </TouchableOpacity>
+                      <View style={styles.stepperValBox}>
+                        <Text style={styles.stepperValText}>
+                          {String(customMinute).padStart(2, '0')}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.stepperBtn}
+                        onPress={() => setCustomMinute((prev) => (prev <= 30 ? prev + 15 : 0))}
+                        activeOpacity={0.7}
+                      >
+                        <Plus size={16} color="#0284c7" />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </View>
+
+                {/* Nút xác nhận giờ tự chọn */}
+                <TouchableOpacity
+                  style={[styles.confirmCustomEtaBtn, updatingEta && { opacity: 0.7 }]}
+                  onPress={() => handleSetEtaFixed(customDaysAhead, customHour, customMinute)}
+                  disabled={updatingEta}
+                  activeOpacity={0.88}
+                >
+                  {updatingEta ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <CheckCircle2 size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+                      <Text style={styles.confirmCustomEtaText}>
+                        Hẹn lúc: {getFullCustomEtaLabel()}
+                      </Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+
+            <TouchableOpacity
+              style={[styles.confirmModalCancelBtn, { width: '100%', marginTop: 12 }]}
+              onPress={() => setEtaModalVisible(false)}
+              disabled={updatingEta}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.confirmModalCancelText}>Đóng</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal Cảnh báo & Xử lý hạng mục phát sinh chưa được duyệt (Hướng 2 & 3 - Hợp nhất trong 1 modal) */}
+      <Modal
+        visible={pendingResolutionModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!submittingPendingAction) {
+            setPendingResolutionModalVisible(false);
+            setPendingModalStep('LIST');
+            setSelectedPendingItem(null);
+          }
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.confirmModalOverlay}
+        >
+          <View style={[styles.confirmModalBox, { maxWidth: 390, maxHeight: '92%', padding: 20 }]}>
+            {/* Nút đóng [X] ở góc trên bên phải */}
+            <TouchableOpacity
+              style={styles.modalCloseIconBtn}
+              onPress={() => {
+                setPendingResolutionModalVisible(false);
+                setPendingModalStep('LIST');
+                setSelectedPendingItem(null);
+              }}
+              disabled={submittingPendingAction}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              activeOpacity={0.7}
+            >
+              <X size={22} color="#64748B" />
+            </TouchableOpacity>
+
+            {pendingModalStep === 'LIST' && (
+              <>
+                <View style={[styles.confirmModalIconCircle, { backgroundColor: '#FEF3C7', borderColor: '#FDE68A', marginBottom: 12 }]}>
+                  <AlertCircle size={34} color="#D97706" />
+                </View>
+
+                <Text style={styles.confirmModalTitle}>Hạng mục chưa được duyệt!</Text>
+
+                <Text style={styles.confirmModalDesc}>
+                  Có các phụ tùng/dịch vụ phát sinh (Tổng ≥ 500.000đ) khách chưa duyệt trên app. Bạn không thể chốt đơn khi chưa giải quyết các mục này:
+                </Text>
+
+                {/* Khung tổng chi phí phát sinh & Nút xử lý trọn gói */}
+                <View style={styles.batchPendingBox}>
+                  <View style={styles.batchPendingHeader}>
+                    <Text style={styles.batchPendingLabel}>Tổng các dịch vụ phát sinh:</Text>
+                    <Text style={styles.batchPendingPrice}>+{formatVnd(totalPendingAmount)}</Text>
+                  </View>
+                  <View style={styles.batchPendingBtnRow}>
+                    <TouchableOpacity
+                      style={styles.batchConfirmBtn}
+                      onPress={() => {
+                        setSelectedPendingItem(null);
+                        setConfirmNote('Khách đồng ý toàn bộ trực tiếp / qua điện thoại');
+                        setConfirmEvidencePhoto(null);
+                        setPendingModalStep('CONFIRM');
+                      }}
+                      disabled={submittingPendingAction}
+                      activeOpacity={0.8}
+                    >
+                      <Camera size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+                      <Text style={styles.batchConfirmBtnText}>Khách đã đồng ý toàn bộ</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.batchRejectBtn}
+                      onPress={() => {
+                        setSelectedPendingItem(null);
+                        setPendingModalStep('REJECT');
+                      }}
+                      disabled={submittingPendingAction}
+                      activeOpacity={0.8}
+                    >
+                      <X size={15} color="#DC2626" style={{ marginRight: 4 }} />
+                      <Text style={styles.batchRejectBtnText}>Không làm toàn bộ</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                <Text style={styles.pendingListSubHeading}>Chi tiết từng hạng mục ({pendingTasks.length}):</Text>
+
+                <ScrollView
+                  style={{ width: '100%', maxHeight: 180, marginBottom: 12 }}
+                  contentContainerStyle={{ flexGrow: 0 }}
+                  keyboardShouldPersistTaps="handled"
+                  nestedScrollEnabled={true}
+                >
+                  {pendingTasks.map((item) => (
+                    <View key={item.id} style={styles.pendingItemResCard}>
+                      <View style={{ marginBottom: 8 }}>
+                        <Text style={styles.pendingItemResTitle} numberOfLines={2}>
+                          {item.title}
+                        </Text>
+                        <Text style={styles.pendingItemResPrice}>
+                          Chi phí: {formatVnd(item.price || 0)}
+                        </Text>
+                      </View>
+
+                      <View style={styles.pendingItemResActions}>
+                        <TouchableOpacity
+                          style={styles.pendingItemConfirmBtn}
+                          onPress={() => {
+                            setSelectedPendingItem(item);
+                            setConfirmNote('Khách đồng ý trực tiếp / qua điện thoại');
+                            setConfirmEvidencePhoto(null);
+                            setPendingModalStep('CONFIRM');
+                          }}
+                          disabled={submittingPendingAction}
+                          activeOpacity={0.7}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        >
+                          <Camera size={15} color="#FFFFFF" style={{ marginRight: 5 }} />
+                          <Text style={styles.pendingItemConfirmText}>Duyệt mục này</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.pendingItemRejectBtn}
+                          onPress={() => {
+                            setSelectedPendingItem(item);
+                            setPendingModalStep('REJECT');
+                          }}
+                          disabled={submittingPendingAction}
+                          activeOpacity={0.7}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        >
+                          <X size={15} color="#DC2626" style={{ marginRight: 4 }} />
+                          <Text style={styles.pendingItemRejectText}>Hủy mục này</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ))}
+                </ScrollView>
+
+                {/* 3 Biểu tượng liên hệ khách hàng: Gọi app, Gọi số, Nhắn tin */}
+                <View style={styles.contactCustomerSection}>
+                  <Text style={styles.contactSectionLabel}>
+                    Liên hệ khách hàng:
+                  </Text>
+                  <View style={styles.contactActionRow}>
+                    {/* 1. Gọi trên app */}
+                    <TouchableOpacity
+                      style={[styles.contactActionBtn, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}
+                      onPress={freeCallCustomer}
+                      activeOpacity={0.8}
+                    >
+                      <View style={[styles.contactIconCircle, { backgroundColor: '#16A34A' }]}>
+                        <PhoneCall size={16} color="#FFFFFF" strokeWidth={2.4} />
+                      </View>
+                      <Text style={[styles.contactActionText, { color: '#166534' }]}>Gọi trên app</Text>
+                    </TouchableOpacity>
+
+                    {/* 2. Gọi số điện thoại */}
+                    <TouchableOpacity
+                      style={[styles.contactActionBtn, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}
+                      onPress={callCustomerPhone}
+                      activeOpacity={0.8}
+                    >
+                      <View style={[styles.contactIconCircle, { backgroundColor: '#2563EB' }]}>
+                        <Phone size={16} color="#FFFFFF" strokeWidth={2.4} />
+                      </View>
+                      <Text style={[styles.contactActionText, { color: '#1E40AF' }]}>Gọi số</Text>
+                    </TouchableOpacity>
+
+                    {/* 3. Nhắn tin trong app */}
+                    <TouchableOpacity
+                      style={[styles.contactActionBtn, { backgroundColor: '#FFF7ED', borderColor: '#FED7AA' }]}
+                      onPress={openCustomerChat}
+                      activeOpacity={0.8}
+                    >
+                      <View style={[styles.contactIconCircle, { backgroundColor: BRAND_ORANGE }]}>
+                        <MessageCircle size={16} color="#FFFFFF" strokeWidth={2.4} />
+                      </View>
+                      <Text style={[styles.contactActionText, { color: '#C2410C' }]}>Nhắn tin</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* Nút đóng modal dưới cùng */}
+                <TouchableOpacity
+                  style={[styles.confirmModalCancelBtn, { width: '100%', marginTop: 8 }]}
+                  onPress={() => {
+                    setPendingResolutionModalVisible(false);
+                    setPendingModalStep('LIST');
+                    setSelectedPendingItem(null);
+                  }}
+                  disabled={submittingPendingAction}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.confirmModalCancelText}>Đóng / Để khách tự duyệt app</Text>
+                </TouchableOpacity>
+              </>
+            )}
+
+            {pendingModalStep === 'CONFIRM' && (
+              <>
+                <View style={[styles.confirmModalIconCircle, { backgroundColor: '#DCFCE7', borderColor: '#BBF7D0', marginBottom: 10 }]}>
+                  <CheckCircle2 size={34} color="#16A34A" />
+                </View>
+
+                <Text style={styles.confirmModalTitle}>
+                  {selectedPendingItem ? 'Xác nhận theo thỏa thuận' : 'Xác nhận toàn bộ theo thỏa thuận'}
+                </Text>
+                <Text style={styles.confirmModalDesc}>
+                  {selectedPendingItem
+                    ? 'Khách hàng đã đồng ý thay thế trực tiếp tại xưởng hoặc qua điện thoại?'
+                    : `Khách hàng đã đồng ý tất cả ${pendingTasks.length} dịch vụ phát sinh tại xưởng hoặc qua điện thoại?`}
+                </Text>
+
+                {/* Chi tiết phụ tùng */}
+                <View style={styles.subModalItemBox}>
+                  <Text style={styles.subModalItemName}>
+                    {selectedPendingItem ? selectedPendingItem.title : `Toàn bộ ${pendingTasks.length} hạng mục phát sinh`}
+                  </Text>
+                  <Text style={styles.subModalItemPrice}>
+                    Số tiền cộng vào hóa đơn: +{formatVnd(selectedPendingItem ? (selectedPendingItem.price || 0) : totalPendingAmount)}
+                  </Text>
+                </View>
+
+                {/* Khung chụp ảnh bằng chứng */}
+                <View style={{ width: '100%', marginBottom: 12 }}>
+                  <Text style={styles.subModalFieldLabel}>Ảnh bằng chứng (khuyên dùng):</Text>
+                  {confirmEvidencePhoto ? (
+                    <View style={styles.proofPreviewContainer}>
+                      <Image source={{ uri: confirmEvidencePhoto }} style={styles.proofPreviewImg} />
+                      <TouchableOpacity
+                        style={styles.removeProofBtn}
+                        onPress={() => setConfirmEvidencePhoto(null)}
+                      >
+                        <X size={16} color="#FFFFFF" />
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <View style={styles.proofBtnRow}>
+                      <TouchableOpacity
+                        style={styles.pickPhotoBtn}
+                        onPress={takeProofPhoto}
+                        activeOpacity={0.8}
+                      >
+                        <Camera size={18} color={BRAND_ORANGE} style={{ marginRight: 6 }} />
+                        <Text style={styles.pickPhotoBtnText}>Chụp ảnh</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.pickPhotoBtn}
+                        onPress={pickProofPhoto}
+                        activeOpacity={0.8}
+                      >
+                        <FileText size={18} color="#64748B" style={{ marginRight: 6 }} />
+                        <Text style={[styles.pickPhotoBtnText, { color: '#475569' }]}>Chọn ảnh</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </View>
+
+                {/* Ghi chú */}
+                <View style={{ width: '100%', marginBottom: 14 }}>
+                  <Text style={styles.subModalFieldLabel}>Ghi chú thỏa thuận:</Text>
+                  <TextInput
+                    style={styles.subModalTextInput}
+                    placeholder="VD: Khách đứng tại xưởng đồng ý..."
+                    value={confirmNote}
+                    onChangeText={setConfirmNote}
+                  />
+                </View>
+
+                <View style={styles.confirmModalBtnRow}>
+                  <TouchableOpacity
+                    style={styles.confirmModalCancelBtn}
+                    onPress={() => {
+                      setPendingModalStep('LIST');
+                      setSelectedPendingItem(null);
+                    }}
+                    disabled={submittingPendingAction}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.confirmModalCancelText}>Quay lại</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.confirmModalConfirmBtn, submittingPendingAction && { opacity: 0.7 }]}
+                    onPress={submitStaffConfirm}
+                    disabled={submittingPendingAction}
+                    activeOpacity={0.88}
+                  >
+                    {submittingPendingAction ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <>
+                        <CheckCircle2 size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+                        <Text style={styles.confirmModalConfirmText}>Xác nhận & Cộng tiền</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+
+            {pendingModalStep === 'REJECT' && (
+              <>
+                <View style={[styles.confirmModalIconCircle, { backgroundColor: '#FEE2E2', borderColor: '#FECACA', marginBottom: 10 }]}>
+                  <X size={34} color="#DC2626" />
+                </View>
+
+                <Text style={styles.confirmModalTitle}>
+                  {selectedPendingItem ? 'Xác nhận không thay thế?' : 'Xác nhận hủy tất cả phát sinh?'}
+                </Text>
+
+                <View style={[styles.subModalItemBox, { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }]}>
+                  <Text style={styles.subModalItemName}>
+                    {selectedPendingItem ? selectedPendingItem.title : `Tất cả ${pendingTasks.length} hạng mục phát sinh`}
+                  </Text>
+                  <Text style={[styles.subModalItemPrice, { color: '#DC2626' }]}>
+                    Chi phí: +{formatVnd(selectedPendingItem ? (selectedPendingItem.price || 0) : totalPendingAmount)} (Không tính tiền)
+                  </Text>
+                </View>
+
+                <Text style={[styles.confirmModalDesc, { marginBottom: 16 }]}>
+                  {selectedPendingItem
+                    ? 'Hạng mục này sẽ được đánh dấu là [HỦY BỎ], gara không thực hiện và KHÔNG tính tiền vào hóa đơn thanh toán của khách.'
+                    : 'Tất cả các hạng mục phát sinh này sẽ được đánh dấu là [HỦY BỎ], gara không thực hiện và KHÔNG tính tiền vào hóa đơn thanh toán của khách.'}
+                </Text>
+
+                <View style={styles.confirmModalBtnRow}>
+                  <TouchableOpacity
+                    style={styles.confirmModalCancelBtn}
+                    onPress={() => {
+                      setPendingModalStep('LIST');
+                      setSelectedPendingItem(null);
+                    }}
+                    disabled={submittingPendingAction}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.confirmModalCancelText}>Quay lại</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.confirmModalConfirmBtn, { backgroundColor: '#DC2626' }, submittingPendingAction && { opacity: 0.7 }]}
+                    onPress={confirmStaffReject}
+                    disabled={submittingPendingAction}
+                    activeOpacity={0.88}
+                  >
+                    {submittingPendingAction ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.confirmModalConfirmText}>
+                        {selectedPendingItem ? 'Xác nhận hủy món' : 'Xác nhận hủy tất cả'}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -1513,6 +2683,45 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
 
+  swipeContainer: {
+    position: 'relative',
+    marginBottom: 10,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#DC2626',
+  },
+  swipeDeleteActionBox: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: 80,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#DC2626',
+    borderTopRightRadius: 12,
+    borderBottomRightRadius: 12,
+  },
+  swipeDeleteBtn: {
+    width: '100%',
+    height: '100%',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 4,
+  },
+  swipeDeleteBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  swipeHintText: {
+    fontSize: 11.5,
+    color: '#94A3B8',
+    textAlign: 'center',
+    marginBottom: 10,
+    fontStyle: 'italic',
+  },
+
   taskItem: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -1596,17 +2805,6 @@ const styles = StyleSheet.create({
     borderTopColor: '#E2E8F0',
     gap: 10,
   },
-  reportBtn: {
-    flex: 1,
-    height: 48,
-    borderRadius: 12,
-    backgroundColor: '#FFF7ED',
-    borderWidth: 1.5,
-    borderColor: '#FED7AA',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  reportBtnText: { fontSize: 13, fontWeight: '800', color: BRAND_ORANGE },
   finishBtn: {
     flex: 1.5,
     height: 48,
@@ -1831,6 +3029,24 @@ const styles = StyleSheet.create({
     padding: 12,
     marginTop: 10,
   },
+  selectedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFEDD5',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    marginRight: 6,
+    gap: 4,
+  },
+  selectedChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#C2410C',
+    maxWidth: 160,
+  },
   selectedCatalogTitle: {
     fontSize: 13,
     fontWeight: '800',
@@ -1868,7 +3084,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(15, 23, 42, 0.65)',
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 24,
+    padding: 16,
   },
   confirmModalBox: {
     width: '100%',
@@ -1958,5 +3174,526 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowRadius: 8,
     elevation: 4,
+  },
+  // ETA Card & Badges
+  etaCard: {
+    backgroundColor: '#f0f9ff',
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1.5,
+    borderColor: '#bae6fd',
+    marginBottom: 16,
+    shadowColor: '#0284c7',
+    shadowOpacity: 0.08,
+    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  etaHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  etaTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0369a1',
+    letterSpacing: 0.3,
+  },
+  etaChangeBtn: {
+    backgroundColor: '#0284c7',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  etaChangeBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  etaContentBox: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#e0f2fe',
+  },
+  etaTimeText: {
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#0369a1',
+    marginBottom: 4,
+  },
+  etaSubText: {
+    fontSize: 12,
+    color: '#64748b',
+    lineHeight: 17,
+  },
+  quickEtaBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    backgroundColor: '#f0f9ff',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#bae6fd',
+  },
+  quickEtaBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#0369a1',
+  },
+  etaSectionTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#334155',
+    marginBottom: 8,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  customEtaSection: {
+    width: '100%',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 8,
+  },
+  customEtaSubLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+    marginBottom: 6,
+    marginTop: 4,
+  },
+  dayScrollWrap: {
+    width: '100%',
+    marginBottom: 10,
+  },
+  dayChipBtn: {
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dayChipBtnActive: {
+    backgroundColor: '#0284C7',
+    borderColor: '#0284C7',
+  },
+  dayChipText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#475569',
+    textAlign: 'center',
+    lineHeight: 16,
+  },
+  dayChipTextActive: {
+    color: '#FFFFFF',
+  },
+  timeStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    marginVertical: 8,
+  },
+  stepperCol: {
+    alignItems: 'center',
+  },
+  stepperColLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748B',
+    marginBottom: 4,
+  },
+  stepperControl: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    overflow: 'hidden',
+  },
+  stepperBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    backgroundColor: '#F0F9FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  stepperValBox: {
+    minWidth: 42,
+    paddingVertical: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  stepperValText: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: '#0F172A',
+  },
+  timeColonSeparator: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: '#0284C7',
+    marginTop: 14,
+  },
+  confirmCustomEtaBtn: {
+    marginTop: 10,
+    backgroundColor: '#0284C7',
+    borderRadius: 12,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#0284C7',
+    shadowOpacity: 0.25,
+    shadowOffset: { width: 0, height: 3 },
+    shadowRadius: 6,
+    elevation: 3,
+  },
+  confirmCustomEtaText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  pendingBadgeRow: {
+    backgroundColor: '#fef3c7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    borderWidth: 1,
+    borderColor: '#fde68a',
+  },
+  pendingBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#b45309',
+  },
+  approvedBadgeRow: {
+    backgroundColor: '#f0fdf4',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+  },
+  approvedBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#15803d',
+  },
+  rejectedBadgeRow: {
+    backgroundColor: '#fef2f2',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    borderWidth: 1,
+    borderColor: '#fecaca',
+  },
+  rejectedBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#dc2626',
+  },
+  modalNoticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fffbeb',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#fde68a',
+  },
+  modalNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#b45309',
+    lineHeight: 16,
+  },
+  // ── PENDING RESOLUTION STYLES ──
+  modalCloseIconBtn: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+    zIndex: 10,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  batchPendingBox: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1.5,
+    borderColor: '#FDE68A',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+    width: '100%',
+  },
+  batchPendingHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  batchPendingLabel: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  batchPendingPrice: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: '#EA580C',
+  },
+  batchPendingBtnRow: {
+    flexDirection: 'column',
+    gap: 8,
+    width: '100%',
+  },
+  batchConfirmBtn: {
+    width: '100%',
+    height: 40,
+    backgroundColor: '#16A34A',
+    borderRadius: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  batchConfirmBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  batchRejectBtn: {
+    width: '100%',
+    height: 38,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  batchRejectBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#DC2626',
+  },
+  pendingListSubHeading: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#64748B',
+    marginBottom: 6,
+    alignSelf: 'flex-start',
+  },
+  pendingItemResCard: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 8,
+  },
+  pendingItemResTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 2,
+  },
+  pendingItemResPrice: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: BRAND_ORANGE,
+  },
+  pendingItemResActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+  },
+  pendingItemConfirmBtn: {
+    flex: 1.3,
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#16A34A',
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    shadowColor: '#16A34A',
+    shadowOpacity: 0.2,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  pendingItemConfirmText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  pendingItemRejectBtn: {
+    flex: 1,
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+  },
+  pendingItemRejectText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#DC2626',
+  },
+  contactCustomerSection: {
+    width: '100%',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    padding: 10,
+    marginBottom: 8,
+  },
+  contactSectionLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  contactActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  contactActionBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  contactIconCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  contactActionText: {
+    fontSize: 11,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  subModalItemBox: {
+    width: '100%',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  subModalItemName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginBottom: 4,
+  },
+  subModalItemPrice: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BRAND_ORANGE,
+  },
+  subModalFieldLabel: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#334155',
+    marginBottom: 6,
+  },
+  proofBtnRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  pickPhotoBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  pickPhotoBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: BRAND_ORANGE,
+  },
+  proofPreviewContainer: {
+    position: 'relative',
+    width: '100%',
+    height: 120,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  proofPreviewImg: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  removeProofBtn: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  subModalTextInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: '#0F172A',
   },
 });

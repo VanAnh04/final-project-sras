@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { Car, Bike, Wrench, Truck, Clock, Moon } from 'lucide-react';
 import type { IncidentAnalyticsMetrics } from '../../types/analytics';
 

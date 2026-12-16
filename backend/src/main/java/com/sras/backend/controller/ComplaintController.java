@@ -29,7 +29,7 @@ public class ComplaintController {
     private final UserRepository userRepository;
 
     private User getAuthenticatedUser(String principal) {
-        return userRepository.findByPhone(principal)
+        return userRepository.findByIdentifier(principal)
                 .orElseThrow(() -> new RuntimeException("Người dùng không tồn tại"));
     }
 

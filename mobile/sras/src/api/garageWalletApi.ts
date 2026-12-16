@@ -43,6 +43,7 @@ export interface GarageWalletData {
   todayOrdersCount: number;
   pendingOrdersCount: number;
   sevenDaysTotal: number;
+  todayChart?: DailyChartPoint[];
   sevenDaysChart: DailyChartPoint[];
   monthlyChart: DailyChartPoint[];
   yearlyChart: DailyChartPoint[];

@@ -10,8 +10,10 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class ClerkExchangeResponse {
-    /** true → tài khoản đã tồn tại, đăng nhập luôn (xem {@link #auth}). */
+    /** true → tài khoản đã tồn tại hoặc đã được tạo thành công, đăng nhập luôn (xem {@link #auth}). */
     private boolean exists;
+    /** true nếu là tài khoản vừa mới được tạo lần đầu qua Apple / Google. */
+    private boolean isNewUser;
     private String email;
     private String fullName;
     private String avatarUrl;

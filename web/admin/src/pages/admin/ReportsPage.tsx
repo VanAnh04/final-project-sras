@@ -1,21 +1,22 @@
-import { useState, useEffect, useCallback } from 'react';
-import { 
-  BarChart3, 
-  RefreshCw, 
-  Activity, 
-  DollarSign, 
-  MapPin, 
-  Users, 
-  AlertCircle 
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { isAxiosError } from 'axios';
+import {
+  BarChart3,
+  RefreshCw,
+  Activity,
+  DollarSign,
+  Route,
+  Users,
+  CalendarRange
 } from 'lucide-react';
 import { analyticsApi } from '../../api/analyticsApi';
-import type { 
-  RescueOperationsMetrics, 
-  FinancialAnalyticsMetrics, 
+import type {
+  RescueOperationsMetrics,
+  FinancialAnalyticsMetrics,
   IncidentAnalyticsMetrics,
   PartnerAnalyticsMetrics,
   AiAnalyticsInsight,
-  TimeRangeFilter 
+  TimeRangeFilter
 } from '../../types/analytics';
 import { AiOperationsInsightsCard } from '../../components/analytics/AiOperationsInsightsCard';
 import { AiFinancialInsightsCard } from '../../components/analytics/AiFinancialInsightsCard';
@@ -30,227 +31,259 @@ import { RevenueTrendAreaChart } from '../../components/analytics/RevenueTrendAr
 import { FeeBreakdownDonutChart } from '../../components/analytics/FeeBreakdownDonutChart';
 import { PaymentMethodCard } from '../../components/analytics/PaymentMethodCard';
 import { IncidentOverviewCards } from '../../components/analytics/IncidentOverviewCards';
-import { PeakHoursBarChart } from '../../components/analytics/PeakHoursBarChart';
-import { TopIssueTypesChart } from '../../components/analytics/TopIssueTypesChart';
-import { IncidentHotspotsList } from '../../components/analytics/IncidentHotspotsList';
 import { IncidentHeatmapMap } from '../../components/analytics/IncidentHeatmapMap';
+import { PeakHoursBarChart } from '../../components/analytics/PeakHoursBarChart';
+import { TopIncidentRoutesCard } from '../../components/analytics/TopIncidentRoutesCard';
+import { TopUsedPartsCard } from '../../components/analytics/TopUsedPartsCard';
 import { PartnerOverviewCards } from '../../components/analytics/PartnerOverviewCards';
 import { TopGaragesTable } from '../../components/analytics/TopGaragesTable';
 import { TopTechniciansList } from '../../components/analytics/TopTechniciansList';
 import { PartnerRiskWatchlistCard } from '../../components/analytics/PartnerRiskWatchlistCard';
 
 type ActiveTab = 'OPERATIONS' | 'FINANCE' | 'INCIDENTS' | 'PARTNERS';
+type PerTab<T> = Record<ActiveTab, T>;
+
+const TABS: ActiveTab[] = ['OPERATIONS', 'FINANCE', 'INCIDENTS', 'PARTNERS'];
+const perTab = <T,>(value: T): PerTab<T> => ({
+  OPERATIONS: value,
+  FINANCE: value,
+  INCIDENTS: value,
+  PARTNERS: value,
+});
+
+const AI_FETCHERS: PerTab<typeof analyticsApi.getOperationsAiInsights> = {
+  OPERATIONS: analyticsApi.getOperationsAiInsights,
+  FINANCE: analyticsApi.getFinancialAiInsights,
+  INCIDENTS: analyticsApi.getIncidentAiInsights,
+  PARTNERS: analyticsApi.getPartnerAiInsights,
+};
+
+const PILLAR_LOAD_ERROR = 'Chưa tải được số liệu của trục này.';
+
+// Chỉ thử lại khi lỗi mạng hoặc lỗi máy chủ (5xx); lỗi 4xx (kể cả 429 giới hạn tần suất) trả về ngay
+const isRetryable = (err: unknown): boolean =>
+  !isAxiosError(err) || !err.response || err.response.status >= 500;
+
+const apiErrorMessage = (err: unknown): string | null =>
+  isAxiosError<{ message?: string }>(err) ? err.response?.data?.message || null : null;
+
+const runWithRetry = async <T,>(fn: () => Promise<T>, isStale: () => boolean): Promise<T> => {
+  try {
+    return await fn();
+  } catch (firstErr) {
+    if (isStale() || !isRetryable(firstErr)) throw firstErr;
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    if (isStale()) throw firstErr;
+    return await fn();
+  }
+};
+
+const todayIso = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+// Khung trung tính thay cho phần số liệu khi tải lỗi (không dùng banner đỏ)
+function LoadFailedNotice({ message, onRetry, disabled }: { message: string; onRetry: () => void; disabled?: boolean }) {
+  return (
+    <div className="bg-white p-12 rounded-2xl text-center border border-gray-100 flex flex-col items-center gap-3">
+      <p className="text-gray-400">{message}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        disabled={disabled}
+        className="px-4 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs font-bold text-gray-600 hover:text-orange-600 hover:bg-orange-50 transition-colors flex items-center gap-2 disabled:opacity-50"
+      >
+        <RefreshCw className="w-3.5 h-3.5" />
+        Tải lại
+      </button>
+    </div>
+  );
+}
 
 export default function ReportsPage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('OPERATIONS');
-  const [timeRange, setTimeRange] = useState<TimeRangeFilter>('7_DAYS');
+  const [timeRange, setTimeRange] = useState<TimeRangeFilter>('30_DAYS');
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
-  
+
   const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const [pillarErrors, setPillarErrors] = useState<PerTab<string | null>>(perTab(null));
   const [operationsData, setOperationsData] = useState<RescueOperationsMetrics | null>(null);
   const [financialData, setFinancialData] = useState<FinancialAnalyticsMetrics | null>(null);
   const [incidentData, setIncidentData] = useState<IncidentAnalyticsMetrics | null>(null);
   const [partnerData, setPartnerData] = useState<PartnerAnalyticsMetrics | null>(null);
 
-  // Trục 1: AI Insights
-  const [operationsAiInsight, setOperationsAiInsight] = useState<AiAnalyticsInsight | null>(null);
-  const [aiLoading, setAiLoading] = useState<boolean>(true);
+  // Đề xuất AI của 4 trục
+  const [aiInsights, setAiInsights] = useState<PerTab<AiAnalyticsInsight | null>>(perTab(null));
+  const [aiLoading, setAiLoading] = useState<PerTab<boolean>>(perTab(true));
+  const [aiErrors, setAiErrors] = useState<PerTab<boolean>>(perTab(false));
 
-  // Trục 2: AI Insights
-  const [financialAiInsight, setFinancialAiInsight] = useState<AiAnalyticsInsight | null>(null);
-  const [financialAiLoading, setFinancialAiLoading] = useState<boolean>(true);
-
-  // Trục 3: AI Insights
-  const [incidentAiInsight, setIncidentAiInsight] = useState<AiAnalyticsInsight | null>(null);
-  const [incidentAiLoading, setIncidentAiLoading] = useState<boolean>(true);
-
-  // Trục 4: AI Insights
-  const [partnerAiInsight, setPartnerAiInsight] = useState<AiAnalyticsInsight | null>(null);
-  const [partnerAiLoading, setPartnerAiLoading] = useState<boolean>(true);
-
-  const fetchPartnerAiInsights = useCallback(async (forceRefresh: boolean = false) => {
-    setPartnerAiLoading(true);
-    try {
-      const data = await analyticsApi.getPartnerAiInsights(
-        timeRange,
-        timeRange === 'CUSTOM' ? customFrom : undefined,
-        timeRange === 'CUSTOM' ? customTo : undefined,
-        forceRefresh
-      );
-      setPartnerAiInsight(data);
-    } catch (err: any) {
-      console.warn('Lỗi tải đề xuất AI đối tác & thợ:', err);
-    } finally {
-      setPartnerAiLoading(false);
-    }
-  }, [timeRange, customFrom, customTo]);
-
-  const fetchIncidentAiInsights = useCallback(async (forceRefresh: boolean = false) => {
-    setIncidentAiLoading(true);
-    try {
-      const data = await analyticsApi.getIncidentAiInsights(
-        timeRange,
-        timeRange === 'CUSTOM' ? customFrom : undefined,
-        timeRange === 'CUSTOM' ? customTo : undefined,
-        forceRefresh
-      );
-      setIncidentAiInsight(data);
-    } catch (err: any) {
-      console.warn('Lỗi tải đề xuất AI sự cố & điểm nóng:', err);
-    } finally {
-      setIncidentAiLoading(false);
-    }
-  }, [timeRange, customFrom, customTo]);
-
-  const fetchFinancialAiInsights = useCallback(async (forceRefresh: boolean = false) => {
-    setFinancialAiLoading(true);
-    try {
-      const data = await analyticsApi.getFinancialAiInsights(
-        timeRange,
-        timeRange === 'CUSTOM' ? customFrom : undefined,
-        timeRange === 'CUSTOM' ? customTo : undefined,
-        forceRefresh
-      );
-      setFinancialAiInsight(data);
-    } catch (err: any) {
-      console.warn('Lỗi tải đề xuất AI tài chính:', err);
-    } finally {
-      setFinancialAiLoading(false);
-    }
-  }, [timeRange, customFrom, customTo]);
-
-  const fetchOperationsAiInsights = useCallback(async (forceRefresh: boolean = false) => {
-    setAiLoading(true);
-    try {
-      const data = await analyticsApi.getOperationsAiInsights(
-        timeRange,
-        timeRange === 'CUSTOM' ? customFrom : undefined,
-        timeRange === 'CUSTOM' ? customTo : undefined,
-        forceRefresh
-      );
-      setOperationsAiInsight(data);
-    } catch (err: any) {
-      console.warn('Lỗi tải đề xuất AI vận hành:', err);
-    } finally {
-      setAiLoading(false);
-    }
-  }, [timeRange, customFrom, customTo]);
-
-  const fetchOperationsMetrics = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await analyticsApi.getOperationsMetrics(
-        timeRange,
-        timeRange === 'CUSTOM' ? customFrom : undefined,
-        timeRange === 'CUSTOM' ? customTo : undefined
-      );
-      setOperationsData(data);
-      // Tải kèm AI insights cho Trục 1
-      fetchOperationsAiInsights(false);
-    } catch (err: any) {
-      console.error('Lỗi tải dữ liệu vận hành & SLA:', err);
-      setError(err?.response?.data?.message || 'Không thể tải số liệu phân tích vận hành. Vui lòng thử lại!');
-    } finally {
-      setLoading(false);
-    }
-  }, [timeRange, customFrom, customTo, fetchOperationsAiInsights]);
-
-  const fetchFinancialMetrics = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await analyticsApi.getFinancialAnalytics(
-        timeRange,
-        timeRange === 'CUSTOM' ? customFrom : undefined,
-        timeRange === 'CUSTOM' ? customTo : undefined
-      );
-      setFinancialData(data);
-      // Tải kèm AI insights cho Trục 2
-      fetchFinancialAiInsights(false);
-    } catch (err: any) {
-      console.error('Lỗi tải dữ liệu tài chính & doanh thu:', err);
-      setError(err?.response?.data?.message || 'Không thể tải số liệu phân tích tài chính. Vui lòng thử lại!');
-    } finally {
-      setLoading(false);
-    }
-  }, [timeRange, customFrom, customTo, fetchFinancialAiInsights]);
-
-  const fetchIncidentMetrics = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await analyticsApi.getIncidentAnalytics(
-        timeRange,
-        timeRange === 'CUSTOM' ? customFrom : undefined,
-        timeRange === 'CUSTOM' ? customTo : undefined
-      );
-      setIncidentData(data);
-      // Tải kèm AI insights cho Trục 3
-      fetchIncidentAiInsights(false);
-    } catch (err: any) {
-      console.error('Lỗi tải dữ liệu sự cố & bản đồ:', err);
-      setError(err?.response?.data?.message || 'Không thể tải số liệu phân tích sự cố. Vui lòng thử lại!');
-    } finally {
-      setLoading(false);
-    }
-  }, [timeRange, customFrom, customTo, fetchIncidentAiInsights]);
-
-  const fetchPartnerMetrics = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await analyticsApi.getPartnerAnalytics(
-        timeRange,
-        timeRange === 'CUSTOM' ? customFrom : undefined,
-        timeRange === 'CUSTOM' ? customTo : undefined
-      );
-      setPartnerData(data);
-      // Tải kèm AI insights cho Trục 4
-      fetchPartnerAiInsights(false);
-    } catch (err: any) {
-      console.error('Lỗi tải dữ liệu đối tác & thợ:', err);
-      setError(err?.response?.data?.message || 'Không thể tải số liệu phân tích đối tác. Vui lòng thử lại!');
-    } finally {
-      setLoading(false);
-    }
-  }, [timeRange, customFrom, customTo, fetchPartnerAiInsights]);
-
+  // Chống ghi đè state nếu người dùng đổi bộ lọc liên tục
+  const requestVersionRef = useRef<number>(0);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
   useEffect(() => {
-    if (activeTab === 'OPERATIONS') {
-      fetchOperationsMetrics();
-    } else if (activeTab === 'FINANCE') {
-      fetchFinancialMetrics();
-    } else if (activeTab === 'INCIDENTS') {
-      fetchIncidentMetrics();
-    } else if (activeTab === 'PARTNERS') {
-      fetchPartnerMetrics();
-      fetchPartnerAiInsights(true);
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  // Bộ lọc "Tùy chọn" chưa đủ / sai thứ tự ngày thì không gọi API
+  const customRangeIssue: string | null =
+    timeRange !== 'CUSTOM'
+      ? null
+      : !customFrom || !customTo
+        ? 'Chọn ngày bắt đầu và ngày kết thúc để xem báo cáo.'
+        : customFrom > customTo
+          ? 'Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.'
+          : null;
+
+  const anyAiLoading = TABS.some((tab) => aiLoading[tab]);
+
+  const fetchAiInsights = useCallback(async (tab: ActiveTab, forceRefresh: boolean = false, version?: number) => {
+    const reqVersion = version ?? requestVersionRef.current;
+    const isStale = () => reqVersion !== requestVersionRef.current;
+    setAiLoading((prev) => ({ ...prev, [tab]: true }));
+    setAiErrors((prev) => ({ ...prev, [tab]: false }));
+    try {
+      const data = await runWithRetry(
+        () =>
+          AI_FETCHERS[tab](
+            timeRange,
+            timeRange === 'CUSTOM' ? customFrom : undefined,
+            timeRange === 'CUSTOM' ? customTo : undefined,
+            forceRefresh
+          ),
+        isStale
+      );
+      if (!isStale()) {
+        setAiInsights((prev) => ({ ...prev, [tab]: data }));
+      }
+    } catch (err) {
+      console.warn(`Lỗi tải đề xuất AI (${tab}):`, err);
+      if (!isStale()) {
+        // Không giữ lại nhận định của kỳ trước khi kỳ hiện tại phân tích lỗi
+        setAiInsights((prev) => ({ ...prev, [tab]: null }));
+        setAiErrors((prev) => ({ ...prev, [tab]: true }));
+      }
+    } finally {
+      if (!isStale()) {
+        setAiLoading((prev) => ({ ...prev, [tab]: false }));
+      }
     }
-  }, [fetchOperationsMetrics, fetchFinancialMetrics, fetchIncidentMetrics, fetchPartnerMetrics, activeTab]);
+  }, [timeRange, customFrom, customTo]);
+
+  // Tải số liệu + tự động phân tích AI cho cả 4 trục ngay khi chọn xong bộ lọc thời gian.
+  // Tải 4 số liệu trước, sau đó chạy AI lần lượt (ưu tiên trục đang xem trước) để tránh nghẽn
+  // pool kết nối Supabase và giới hạn tần suất (rate-limit) của Gemini API.
+  const fetchAllPillars = useCallback(async (forceAiRefresh: boolean = false) => {
+    // Tăng version để mọi request đang chạy của bộ lọc cũ bị bỏ qua
+    const reqVersion = ++requestVersionRef.current;
+    const isStale = () => reqVersion !== requestVersionRef.current;
+
+    if (customRangeIssue) {
+      // Không hiển thị số liệu của kỳ trước khi bộ lọc Tùy chọn chưa hợp lệ
+      setOperationsData(null);
+      setFinancialData(null);
+      setIncidentData(null);
+      setPartnerData(null);
+      setPillarErrors(perTab(null));
+      setAiInsights(perTab(null));
+      setAiErrors(perTab(false));
+      setAiLoading(perTab(false));
+      setLoading(false);
+      return;
+    }
+
+    const fromParam = timeRange === 'CUSTOM' ? customFrom : undefined;
+    const toParam = timeRange === 'CUSTOM' ? customTo : undefined;
+
+    setLoading(true);
+    setPillarErrors(perTab(null));
+    setAiLoading(perTab(true));
+    setAiErrors(perTab(false));
+
+    // Bước 1: Tải số liệu biểu đồ / bảng của cả 4 trục (nhẹ, không đụng giới hạn kết nối)
+    const failedTabs = new Set<ActiveTab>();
+    try {
+      const results = await Promise.allSettled([
+        analyticsApi.getOperationsMetrics(timeRange, fromParam, toParam),
+        analyticsApi.getFinancialAnalytics(timeRange, fromParam, toParam),
+        analyticsApi.getIncidentAnalytics(timeRange, fromParam, toParam),
+        analyticsApi.getPartnerAnalytics(timeRange, fromParam, toParam),
+      ]);
+
+      if (isStale()) return;
+
+      const [opsRes, finRes, incRes, partRes] = results;
+      // Trục lỗi -> xoá số liệu cũ thay vì hiển thị số của kỳ trước
+      setOperationsData(opsRes.status === 'fulfilled' ? opsRes.value : null);
+      setFinancialData(finRes.status === 'fulfilled' ? finRes.value : null);
+      setIncidentData(incRes.status === 'fulfilled' ? incRes.value : null);
+      setPartnerData(partRes.status === 'fulfilled' ? partRes.value : null);
+
+      const errors = perTab<string | null>(null);
+      results.forEach((res, idx) => {
+        if (res.status === 'rejected') {
+          const tab = TABS[idx];
+          failedTabs.add(tab);
+          errors[tab] = apiErrorMessage(res.reason) || PILLAR_LOAD_ERROR;
+          console.warn(`Tải số liệu trục ${tab} lỗi:`, res.reason);
+        }
+      });
+      setPillarErrors(errors);
+    } finally {
+      if (!isStale()) {
+        setLoading(false);
+      }
+    }
+
+    if (isStale()) return;
+
+    // Bước 2: Chạy AI phân tích tuần tự, ưu tiên trục đang mở trước; bỏ qua trục không tải được số liệu
+    const currentTab = activeTabRef.current;
+    const orderedTabs: ActiveTab[] = [currentTab, ...TABS.filter((t) => t !== currentTab)];
+    const skippedTabs = orderedTabs.filter((t) => failedTabs.has(t));
+    if (skippedTabs.length > 0) {
+      setAiLoading((prev) => {
+        const next = { ...prev };
+        skippedTabs.forEach((t) => { next[t] = false; });
+        return next;
+      });
+    }
+
+    for (const tab of orderedTabs) {
+      if (isStale()) return;
+      if (failedTabs.has(tab)) continue;
+      await fetchAiInsights(tab, forceAiRefresh, reqVersion);
+    }
+  }, [timeRange, customFrom, customTo, customRangeIssue, fetchAiInsights]);
+
+  // Chỉ gọi lại khi thay đổi bộ lọc thời gian — chuyển qua lại 4 trục hiển thị ngay lập tức
+  useEffect(() => {
+    fetchAllPillars(false);
+  }, [fetchAllPillars]);
+
+  // Đang tải số liệu hoặc AI còn đang phân tích thì không cho làm mới để tránh gọi Gemini trùng
+  const refreshBusy = loading || anyAiLoading;
 
   const handleRefresh = () => {
-    if (activeTab === 'OPERATIONS') {
-      fetchOperationsMetrics();
-      fetchOperationsAiInsights(true);
-    } else if (activeTab === 'FINANCE') {
-      fetchFinancialMetrics();
-      fetchFinancialAiInsights(true);
-    } else if (activeTab === 'INCIDENTS') {
-      fetchIncidentMetrics();
-      fetchIncidentAiInsights(true);
-    } else if (activeTab === 'PARTNERS') {
-      fetchPartnerMetrics();
-      fetchPartnerAiInsights(true);
-    }
+    if (refreshBusy) return;
+    fetchAllPillars(true);
   };
 
+  const today = todayIso();
 
+  // Trục tải số liệu lỗi: khung trung tính + nút Tải lại; còn lại là khung "không có dữ liệu"
+  const renderNoData = (tab: ActiveTab, emptyMessage: string) =>
+    pillarErrors[tab] ? (
+      <LoadFailedNotice message={pillarErrors[tab]!} onRetry={() => fetchAllPillars(false)} disabled={refreshBusy} />
+    ) : (
+      <div className="bg-white p-12 rounded-2xl text-center border border-gray-100">
+        <p className="text-gray-400">{emptyMessage}</p>
+      </div>
+    );
 
   return (
-    <div className="space-y-6 max-w-[1600px] mx-auto pb-12">
+    <div className="space-y-6 w-full max-w-[1600px] mx-auto pb-12">
       {/* 1. Header & Controls */}
       <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -331,6 +364,7 @@ export default function ReportsPage() {
               <input
                 type="date"
                 value={customFrom}
+                max={customTo || today}
                 onChange={(e) => setCustomFrom(e.target.value)}
                 className="text-xs bg-white border border-gray-200 rounded-lg px-2 py-1 font-medium text-gray-700 outline-none"
               />
@@ -338,6 +372,8 @@ export default function ReportsPage() {
               <input
                 type="date"
                 value={customTo}
+                min={customFrom || undefined}
+                max={today}
                 onChange={(e) => setCustomTo(e.target.value)}
                 className="text-xs bg-white border border-gray-200 rounded-lg px-2 py-1 font-medium text-gray-700 outline-none"
               />
@@ -347,11 +383,11 @@ export default function ReportsPage() {
           {/* Refresh Button */}
           <button
             onClick={handleRefresh}
-            disabled={loading}
+            disabled={refreshBusy || !!customRangeIssue}
             className="p-2 bg-gray-50 text-gray-600 hover:text-orange-600 hover:bg-orange-50 border border-gray-200 rounded-xl transition-all disabled:opacity-50"
-            title="Làm mới dữ liệu"
+            title={refreshBusy ? 'Đang tải / phân tích dữ liệu...' : 'Làm mới dữ liệu'}
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-orange-500' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${refreshBusy ? 'animate-spin text-orange-500' : ''}`} />
           </button>
         </div>
       </div>
@@ -390,8 +426,8 @@ export default function ReportsPage() {
               : 'border-transparent text-gray-500 hover:text-gray-800'
           }`}
         >
-          <MapPin className="w-4 h-4" />
-          Trục 3: Sự cố & Bản đồ
+          <Route className="w-4 h-4" />
+          Trục 3: Tuyến đường & Phụ tùng
         </button>
 
         <button
@@ -407,21 +443,25 @@ export default function ReportsPage() {
         </button>
       </div>
 
-      {/* 3. Main Content: Trục 1 - Vận hành & SLA */}
-      {activeTab === 'OPERATIONS' && (
-        <div className="space-y-6">
-          {error && (
-            <div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-center gap-3 text-red-700 text-sm">
-              <AlertCircle className="w-5 h-5 flex-shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
+      {/* Bộ lọc Tùy chọn chưa hợp lệ: hướng dẫn chọn ngày thay cho số liệu */}
+      {customRangeIssue && (
+        <div className="bg-white p-12 rounded-2xl text-center border border-gray-100 flex flex-col items-center gap-3">
+          <div className="w-12 h-12 rounded-2xl bg-orange-50 border border-orange-100 flex items-center justify-center text-orange-500">
+            <CalendarRange className="w-6 h-6" />
+          </div>
+          <p className="text-sm font-semibold text-gray-600">{customRangeIssue}</p>
+        </div>
+      )}
 
+      {/* 3. Main Content: Trục 1 - Vận hành & SLA */}
+      {!customRangeIssue && activeTab === 'OPERATIONS' && (
+        <div className="space-y-6">
           {/* AI Operations Insights & SLA Action Recommendations */}
-          <AiOperationsInsightsCard 
-            insight={operationsAiInsight}
-            loading={aiLoading}
-            onRefresh={() => fetchOperationsAiInsights(true)}
+          <AiOperationsInsightsCard
+            insight={aiInsights.OPERATIONS}
+            loading={aiLoading.OPERATIONS}
+            failed={aiErrors.OPERATIONS}
+            onRefresh={() => fetchAiInsights('OPERATIONS', true)}
           />
 
           {loading ? (
@@ -440,35 +480,27 @@ export default function ReportsPage() {
               {/* Row 3: Biểu đồ xu hướng ngày & Phân tích hủy */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <DailyTrendChart dailyTrends={operationsData.dailyTrends} />
-                <CancellationAnalyticsCard 
+                <CancellationAnalyticsCard
                   breakdown={operationsData.cancellationBreakdown}
                   totalCancelled={operationsData.cancelledRequests}
                 />
               </div>
             </>
           ) : (
-            <div className="bg-white p-12 rounded-2xl text-center border border-gray-100">
-              <p className="text-gray-400">Không tìm thấy dữ liệu vận hành trong chu kỳ này.</p>
-            </div>
+            renderNoData('OPERATIONS', 'Không tìm thấy dữ liệu vận hành trong chu kỳ này.')
           )}
         </div>
       )}
 
       {/* 4. Main Content: Trục 2 - Tài chính & Doanh thu Sàn */}
-      {activeTab === 'FINANCE' && (
+      {!customRangeIssue && activeTab === 'FINANCE' && (
         <div className="space-y-6">
-          {error && (
-            <div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-center gap-3 text-red-700 text-sm">
-              <AlertCircle className="w-5 h-5 flex-shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
           {/* AI Financial Insights & Cash Flow Recommendations */}
-          <AiFinancialInsightsCard 
-            insight={financialAiInsight}
-            loading={financialAiLoading}
-            onRefresh={() => fetchFinancialAiInsights(true)}
+          <AiFinancialInsightsCard
+            insight={aiInsights.FINANCE}
+            loading={aiLoading.FINANCE}
+            failed={aiErrors.FINANCE}
+            onRefresh={() => fetchAiInsights('FINANCE', true)}
           />
 
           {loading ? (
@@ -491,73 +523,57 @@ export default function ReportsPage() {
               </div>
             </>
           ) : (
-            <div className="bg-white p-12 rounded-2xl text-center border border-gray-100">
-              <p className="text-gray-400">Không tìm thấy dữ liệu tài chính trong chu kỳ này.</p>
-            </div>
+            renderNoData('FINANCE', 'Không tìm thấy dữ liệu tài chính trong chu kỳ này.')
           )}
         </div>
       )}
 
-      {/* 5. Main Content: Trục 3 - Sự cố & Bản đồ */}
-      {activeTab === 'INCIDENTS' && (
+      {/* 5. Main Content: Trục 3 - Tuyến đường sự cố, Dịch vụ & Phụ tùng */}
+      {!customRangeIssue && activeTab === 'INCIDENTS' && (
         <div className="space-y-6">
-          {error && (
-            <div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-center gap-3 text-red-700 text-sm">
-              <AlertCircle className="w-5 h-5 flex-shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {/* AI Incident Insights & Hotspots Action Recommendations */}
-          <AiIncidentInsightsCard 
-            insight={incidentAiInsight}
-            loading={incidentAiLoading}
-            onRefresh={() => fetchIncidentAiInsights(true)}
-          />
-
           {loading ? (
             <div className="py-24 flex flex-col items-center justify-center space-y-3">
-              <div className="w-10 h-10 border-4 border-amber-500 border-t-transparent rounded-full animate-spin"></div>
-              <p className="text-sm font-semibold text-gray-500">Đang phân tích loại sự cố và mật độ 24 giờ...</p>
+              <div className="w-10 h-10 border-4 border-orange-500 border-t-transparent rounded-full animate-spin"></div>
+              <p className="text-sm font-semibold text-gray-500">Đang phân tích tuyến đường sự cố, dịch vụ & phụ tùng tiêu hao...</p>
             </div>
           ) : incidentData ? (
             <>
-              {/* Row 1: Thẻ KPI Sự cố & Phương tiện */}
+              {/* Phần Trục 3 cũ (hiển thị phía trên): KPI Sự cố & Phương tiện, Bản đồ Sự cố, 24h cao điểm, Top sự cố & Điểm nóng */}
               <IncidentOverviewCards metrics={incidentData} />
 
-              {/* Row 2: Bản đồ Sự cố tương tác có phân màu theo mức độ */}
               <IncidentHeatmapMap mapPoints={incidentData.mapPoints || []} />
 
-              {/* Row 3: Biểu đồ cột 24 giờ cao điểm */}
-              <PeakHoursBarChart 
-                hourlyDistribution={incidentData.hourlyDistribution} 
+              <PeakHoursBarChart
+                hourlyDistribution={incidentData.hourlyDistribution}
                 peakHourLabel={incidentData.peakHourLabel}
               />
 
-              {/* Row 4: Top sự cố phổ biến & Điểm nóng địa bàn */}
+              {/* Phần mới (hiển thị phía dưới): Top Phụ tùng (trái) & Tuyến đường sự cố (phải) */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <TopIssueTypesChart topIssueTypes={incidentData.topIssueTypes} />
-                <IncidentHotspotsList topHotspots={incidentData.topHotspots} />
+                <TopUsedPartsCard topUsedParts={incidentData.topUsedParts || []} />
+                <TopIncidentRoutesCard
+                  topRoutes={incidentData.topRoutes || []}
+                  totalIncidents={incidentData.totalIncidents || 0}
+                />
               </div>
             </>
           ) : (
-            <div className="bg-white p-12 rounded-2xl text-center border border-gray-100">
-              <p className="text-gray-400">Không tìm thấy dữ liệu sự cố trong chu kỳ này.</p>
-            </div>
+            renderNoData('INCIDENTS', 'Không tìm thấy dữ liệu tuyến đường và phụ tùng trong chu kỳ này.')
           )}
+
+          {/* Row 3: AI Phân tích nhu cầu & Gợi ý nhập kho phụ tùng cho Gara */}
+          <AiIncidentInsightsCard
+            insight={aiInsights.INCIDENTS}
+            loading={aiLoading.INCIDENTS}
+            failed={aiErrors.INCIDENTS}
+            onRefresh={() => fetchAiInsights('INCIDENTS', true)}
+          />
         </div>
       )}
 
       {/* 6. Main Content: Trục 4 - Đối tác Gara & Đội ngũ Kỹ thuật viên */}
-      {activeTab === 'PARTNERS' && (
+      {!customRangeIssue && activeTab === 'PARTNERS' && (
         <div className="space-y-6">
-          {error && (
-            <div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-center gap-3 text-red-700 text-sm">
-              <AlertCircle className="w-5 h-5 flex-shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
           {loading ? (
             <div className="py-24 flex flex-col items-center justify-center space-y-3">
               <div className="w-10 h-10 border-4 border-orange-500 border-t-transparent rounded-full animate-spin"></div>
@@ -567,9 +583,10 @@ export default function ReportsPage() {
             <>
               {/* Row 0: Đề xuất & Nhận định AI Trục 4 */}
               <AiPartnerInsightsCard
-                insight={partnerAiInsight}
-                loading={partnerAiLoading}
-                onRefresh={() => fetchPartnerAiInsights(true)}
+                insight={aiInsights.PARTNERS}
+                loading={aiLoading.PARTNERS}
+                failed={aiErrors.PARTNERS}
+                onRefresh={() => fetchAiInsights('PARTNERS', true)}
               />
 
               {/* Row 1: Thẻ KPI Tổng quan Đối tác */}
@@ -584,21 +601,18 @@ export default function ReportsPage() {
                   <TopTechniciansList technicians={partnerData.topTechnicians || []} />
                 </div>
                 <div className="lg:col-span-2">
-                  <PartnerRiskWatchlistCard 
-                    watchlist={partnerData.riskWatchlist || []} 
-                    capabilities={partnerData.capabilityBreakdown || []} 
+                  <PartnerRiskWatchlistCard
+                    watchlist={partnerData.riskWatchlist || []}
+                    capabilities={partnerData.capabilityBreakdown || []}
                   />
                 </div>
               </div>
             </>
           ) : (
-            <div className="bg-white p-12 rounded-2xl text-center border border-gray-100">
-              <p className="text-gray-400">Không tìm thấy dữ liệu đối tác trong chu kỳ này.</p>
-            </div>
+            renderNoData('PARTNERS', 'Không tìm thấy dữ liệu đối tác trong chu kỳ này.')
           )}
         </div>
       )}
     </div>
   );
 }
-

@@ -21,6 +21,10 @@ import { rescueApi, CheckDepositStatusDto } from '../../api/rescueApi';
 import { customerVehicleApi, CustomerVehicleDto } from '../../api/customerVehicleApi';
 import { aiApi, AiDiagnosisResponse } from '../../api/aiApi';
 import { useAuth } from '../../contexts/AuthContext';
+import AiConsentModal from '../../components/ui/AiConsentModal';
+import CustomAlert, { AlertType } from '../../components/ui/CustomAlert';
+import { PhoneVerificationModal } from '../../components/PhoneVerificationModal';
+import { getAiConsentStatus, setAiConsentStatus } from '../../utils/aiConsent';
 import {
   ChevronLeft,
   ChevronRight,
@@ -69,6 +73,7 @@ const AI_BORDER = '#fed7aa';
 
 const CURRENT_STEP = 2;
 const TOTAL_STEPS = 3;
+const MAX_RECORDING_SECONDS = 60;
 const NOTE_MAX = 200;
 const MAX_PHOTOS = 3;
 
@@ -102,6 +107,9 @@ export default function RescueDescribeScreen() {
     prefilledVehicle?: string;
     prefilledIssue?: string;
     prefilledNote?: string;
+    prefilledSymptom?: string; // mô tả gốc khách gõ ở màn chẩn đoán AI
+    prefilledAi?: string; // JSON AiDiagnosisResponse — giữ khung kết quả chẩn đoán
+    prefilledPhotos?: string; // JSON [{ uri, url }]: ảnh local + URL đã tải lên lúc chẩn đoán
     garageId?: string;
     garageName?: string;
   }>();
@@ -116,8 +124,11 @@ export default function RescueDescribeScreen() {
   const [customModel, setCustomModel] = useState('');
   const [photos, setPhotos] = useState<string[]>([]);
   const [photoStatus, setPhotoStatus] = useState<Record<string, PhotoStatus>>({});
+  // Ảnh local → URL đã tải lên (lúc chẩn đoán AI), để chẩn đoán lại / gửi đơn không phải tải ảnh lên lần nữa
+  const uploadedRef = useRef<Record<string, string>>({});
   const [issue, setIssue] = useState<IssueKey | null>(null);
   const [phone, setPhone] = useState(user?.phone ?? '');
+  const [showPhoneVerifyModal, setShowPhoneVerifyModal] = useState(false);
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
 
@@ -125,13 +136,73 @@ export default function RescueDescribeScreen() {
   const [aiSymptom, setAiSymptom] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AiDiagnosisResponse | null>(null);
+  // Backend (Gemini hoặc mô hình tự train) từ chối chẩn đoán: ảnh / mô tả không hợp lệ hoặc mô tả không liên quan
+  const aiRejected = Boolean(
+    aiResult?.invalidImage ||
+    aiResult?.invalidDescription ||
+    aiResult?.diagnosedIssue?.toLowerCase().includes('không liên quan'),
+  );
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isTranscribingVoice, setIsTranscribingVoice] = useState(false);
   const [aiAppliedModal, setAiAppliedModal] = useState<{ visible: boolean; label: string }>({ visible: false, label: '' });
 
+  const [showConsentModal, setShowConsentModal] = useState(false);
+  const pendingAiActionRef = useRef<(() => void) | null>(null);
+
+  const checkConsentAndProceed = async (action: () => void) => {
+    const hasConsent = await getAiConsentStatus();
+    if (hasConsent) {
+      action();
+    } else {
+      pendingAiActionRef.current = action;
+      setShowConsentModal(true);
+    }
+  };
+
+  const handleAcceptConsent = async () => {
+    await setAiConsentStatus(true);
+    setShowConsentModal(false);
+    if (pendingAiActionRef.current) {
+      const act = pendingAiActionRef.current;
+      pendingAiActionRef.current = null;
+      act();
+    }
+  };
+
+  const handleDeclineConsent = async () => {
+    await setAiConsentStatus(false);
+    setShowConsentModal(false);
+    pendingAiActionRef.current = null;
+    Alert.alert(
+      'Từ chối chia sẻ dữ liệu',
+      'Bạn đã chọn không gửi dữ liệu tới AI. Bạn vẫn có thể nhập mô tả và chọn loại sự cố xe thủ công.',
+      [{ text: 'Đã hiểu' }]
+    );
+  };
+
   const recorderRef = useRef<any>(null);
+  const recordingStartTimeRef = useRef<number>(0);
+  const recordingTimerRef = useRef<any>(null);
+  const isRecordingVoiceRef = useRef(false);
+  const stopVoiceRecordingRef = useRef<(autoStopped?: boolean) => Promise<void>>(async () => {});
   const isGoingNextStepRef = useRef(false);
   const lastResetKeyRef = useRef<string | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    visible: boolean;
+    type: AlertType;
+    title: string;
+    message: string;
+    confirmText?: string;
+    cancelText?: string;
+    onConfirm?: () => void;
+  }>({
+    visible: false,
+    type: 'info',
+    title: '',
+    message: '',
+  });
+  const closeConfirmModal = () => setConfirmModal((prev) => ({ ...prev, visible: false }));
 
   // Hàm dọn sạch toàn bộ form về trạng thái trống ban đầu
   const resetAll = useCallback(() => {
@@ -141,13 +212,36 @@ export default function RescueDescribeScreen() {
     setCustomModel('');
     setPhotos([]);
     setPhotoStatus({});
+    uploadedRef.current = {};
     setIssue(null);
     setNote('');
     setAiSymptom('');
     setAiResult(null);
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    isRecordingVoiceRef.current = false;
+    setRecordingSeconds(0);
     setIsRecordingVoice(false);
     setIsTranscribingVoice(false);
     setAiAppliedModal({ visible: false, label: '' });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      isRecordingVoiceRef.current = false;
+      if (recorderRef.current) {
+        try {
+          recorderRef.current.stop?.();
+        } catch {}
+        recorderRef.current = null;
+      }
+    };
   }, []);
 
   // Khi có resetKey mới từ luồng đặt cứu hộ -> tự động dọn sạch form hoặc điền dữ liệu từ AI
@@ -160,14 +254,46 @@ export default function RescueDescribeScreen() {
         setVehicle(params.prefilledVehicle);
       }
       if (params.prefilledIssue) {
-        setIssue(params.prefilledIssue as IssueKey);
+        // AI có thể trả mã ngoài danh sách -> rơi về "Khác" thay vì để trống
+        const known = ISSUES.some((i) => i.key === params.prefilledIssue);
+        setIssue(known ? (params.prefilledIssue as IssueKey) : 'OTHER');
       }
       if (params.prefilledNote) {
         setNote(params.prefilledNote);
-        setAiSymptom(params.prefilledNote);
+      }
+      // Ô mô tả cho AI: mô tả gốc của khách (màn chẩn đoán AI), không có thì lấy ghi chú (trợ lý chat)
+      const symptom = params.prefilledSymptom ?? params.prefilledNote;
+      if (symptom) {
+        setAiSymptom(symptom);
+      }
+      // Từ màn chẩn đoán AI: giữ nguyên ảnh + khung kết quả chẩn đoán
+      try {
+        const prefilledPhotos: { uri: string; url: string }[] = params.prefilledPhotos
+          ? JSON.parse(params.prefilledPhotos)
+          : [];
+        prefilledPhotos.forEach((p) => {
+          uploadedRef.current[p.uri] = p.url;
+        });
+        if (prefilledPhotos.length > 0) {
+          setPhotos(prefilledPhotos.map((p) => p.uri).slice(0, MAX_PHOTOS));
+        }
+        if (params.prefilledAi) {
+          setAiResult(JSON.parse(params.prefilledAi) as AiDiagnosisResponse);
+        }
+      } catch (e) {
+        console.warn('[rescue-describe] Không đọc được kết quả chẩn đoán AI chuyển sang:', e);
       }
     }
-  }, [params.resetKey, params.prefilledVehicle, params.prefilledIssue, params.prefilledNote, resetAll]);
+  }, [
+    params.resetKey,
+    params.prefilledVehicle,
+    params.prefilledIssue,
+    params.prefilledNote,
+    params.prefilledSymptom,
+    params.prefilledAi,
+    params.prefilledPhotos,
+    resetAll,
+  ]);
 
   // Khi người dùng thoát ra trang chủ hoặc rời khỏi màn hình này -> tự động làm sạch form
   useFocusEffect(
@@ -187,104 +313,165 @@ export default function RescueDescribeScreen() {
     router.back();
   };
 
-  const toggleVoiceRecording = async () => {
-    if (isTranscribingVoice) return;
-    if (isRecordingVoice) {
-      try {
-        setIsTranscribingVoice(true);
-        setIsRecordingVoice(false);
-        const rec = recorderRef.current;
-        if (rec) {
-          await rec.stop();
-          const uri = rec.uri;
-          recorderRef.current = null;
+  const stopVoiceRecording = async (autoStopped = false) => {
+    if (!isRecordingVoiceRef.current) return;
+    isRecordingVoiceRef.current = false;
 
-          // Khôi phục audio mode sau khi ghi âm
-          try {
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
-            const expoAudio = require('expo-audio');
-            const setAudioModeFn = expoAudio?.setAudioModeAsync || expoAudio?.AudioModule?.setAudioModeAsync;
-            if (setAudioModeFn) {
-              await setAudioModeFn({ allowsRecording: false });
-            }
-          } catch (modeErr) {}
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
 
-          if (uri) {
-            const text = await aiApi.transcribeVoice(uri);
-            if (text && text.trim()) {
-              setAiSymptom((prev) => (prev.trim() ? `${prev.trim()} ${text.trim()}` : text.trim()));
-              setAiResult(null);
-            } else {
-              Alert.alert('Không nhận diện được', 'Chưa nghe rõ giọng nói. Vui lòng nói to và rõ hơn.');
-            }
-          }
-        }
-      } catch (e: any) {
-        console.error('Lỗi nhận diện giọng nói:', e);
-        Alert.alert(
-          'Lỗi nhận diện giọng nói',
-          e?.response?.data?.message || e?.message || 'Không thể chuyển giọng nói thành văn bản. Vui lòng thử lại.'
-        );
-      } finally {
-        setIsTranscribingVoice(false);
-      }
-    } else {
-      try {
-        // Tải động expo-audio an toàn
-        let expoAudio: any = null;
+    if (autoStopped) {
+      Alert.alert(
+        'Đã đạt giới hạn 60 giây',
+        'Hệ thống đã tự động dừng ghi âm và đang nhận diện đoạn thoại vừa thu.'
+      );
+    }
+
+    try {
+      const duration = Date.now() - (recordingStartTimeRef.current || 0);
+      setIsTranscribingVoice(true);
+      setIsRecordingVoice(false);
+      setRecordingSeconds(0);
+      const rec = recorderRef.current;
+      if (rec) {
+        await rec.stop();
+        const uri = rec.uri;
+        recorderRef.current = null;
+
+        // Khôi phục audio mode sau khi ghi âm
         try {
           // eslint-disable-next-line @typescript-eslint/no-require-imports
-          expoAudio = require('expo-audio');
-        } catch (loadErr) {
-          console.warn('Không tải được expo-audio:', loadErr);
-        }
-
-        const requestPermFn =
-          expoAudio?.requestRecordingPermissionsAsync ||
-          expoAudio?.AudioModule?.requestRecordingPermissionsAsync;
-
-        if (requestPermFn) {
-          const perm = await requestPermFn();
-          if (perm && !perm.granted) {
-            Alert.alert('Cần quyền Micro', 'Vui lòng cho phép quyền truy cập Micro trong Cài đặt để nói sự cố xe.');
-            return;
+          const expoAudio = require('expo-audio');
+          const setAudioModeFn = expoAudio?.setAudioModeAsync || expoAudio?.AudioModule?.setAudioModeAsync;
+          if (setAudioModeFn) {
+            await setAudioModeFn({ allowsRecording: false });
           }
-        }
+        } catch (modeErr) {}
 
-        // BẮT BUỘC TRÊN iOS: Kích hoạt allowsRecording trước khi gọi record()
-        const setAudioModeFn = expoAudio?.setAudioModeAsync || expoAudio?.AudioModule?.setAudioModeAsync;
-        if (setAudioModeFn) {
-          await setAudioModeFn({
-            allowsRecording: true,
-            playsInSilentMode: true,
-          });
-        }
-
-        const preset = expoAudio?.RecordingPresets?.HIGH_QUALITY || {};
-        const AudioRecorderCls =
-          expoAudio?.AudioModule?.AudioRecorder ||
-          expoAudio?.AudioRecorder ||
-          expoAudio?.default?.AudioModule?.AudioRecorder;
-
-        if (!AudioRecorderCls) {
+        // Nếu bấm quá nhanh (< 1.2 giây), không gửi lên server để tránh gửi file rỗng / tiếng ồn
+        if (duration < 1200) {
+          setIsTranscribingVoice(false);
           Alert.alert(
-            'Chức năng Voice',
-            'Không tìm thấy mô-đun ghi âm trên thiết bị này. Bạn có thể chọn nhanh các mẫu câu gợi ý hoặc nhập văn bản.'
+            'Chưa nghe rõ giọng nói',
+            'Thời gian ghi âm quá ngắn. Bạn vui lòng bấm mic, nói rõ tình trạng xe rồi bấm dừng nhé.'
           );
           return;
         }
 
-        const rec = new AudioRecorderCls(preset);
-        if (rec.prepareToRecordAsync) {
-          await rec.prepareToRecordAsync();
+        if (uri) {
+          const text = await aiApi.transcribeVoice(uri);
+          if (text && text.trim()) {
+            // Ghi âm lần mới sẽ thay thế nội dung cũ để tránh cộng dồn câu nói nhầm trước đó vào prompt AI
+            setAiSymptom(text.trim());
+            setAiResult(null);
+          } else {
+            Alert.alert(
+              'Không nhận diện được',
+              'Chưa nghe rõ giọng nói của bạn. Vui lòng nói to, rõ ràng hơn và thử lại nhé.'
+            );
+          }
         }
-        rec.record();
-        recorderRef.current = rec;
-        setIsRecordingVoice(true);
-      } catch (e: any) {
-        console.error('Lỗi khởi động ghi âm:', e);
-        Alert.alert('Không thể ghi âm', e?.message || 'Vui lòng kiểm tra quyền micro trên thiết bị hoặc thử lại.');
       }
+    } catch (e: any) {
+      console.error('Lỗi nhận diện giọng nói:', e);
+      Alert.alert(
+        'Lỗi nhận diện giọng nói',
+        e?.response?.data?.message || e?.message || 'Không thể chuyển giọng nói thành văn bản. Vui lòng thử lại.'
+      );
+    } finally {
+      setIsTranscribingVoice(false);
+      setRecordingSeconds(0);
+    }
+  };
+  stopVoiceRecordingRef.current = stopVoiceRecording;
+
+  const toggleVoiceRecording = async () => {
+    if (isTranscribingVoice) return;
+    if (isRecordingVoiceRef.current) {
+      await stopVoiceRecording(false);
+    } else {
+      checkConsentAndProceed(async () => {
+        try {
+          // Tải động expo-audio an toàn
+          let expoAudio: any = null;
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            expoAudio = require('expo-audio');
+          } catch (loadErr) {
+            console.warn('Không tải được expo-audio:', loadErr);
+          }
+
+          const requestPermFn =
+            expoAudio?.requestRecordingPermissionsAsync ||
+            expoAudio?.AudioModule?.requestRecordingPermissionsAsync;
+
+          if (requestPermFn) {
+            const perm = await requestPermFn();
+            if (perm && !perm.granted) {
+              Alert.alert('Cần quyền Micro', 'Vui lòng cho phép quyền truy cập Micro trong Cài đặt để nói sự cố xe.');
+              return;
+            }
+          }
+
+          // BẮT BUỘC TRÊN iOS: Kích hoạt allowsRecording trước khi gọi record()
+          const setAudioModeFn = expoAudio?.setAudioModeAsync || expoAudio?.AudioModule?.setAudioModeAsync;
+          if (setAudioModeFn) {
+            await setAudioModeFn({
+              allowsRecording: true,
+              playsInSilentMode: true,
+            });
+          }
+
+          const preset = expoAudio?.RecordingPresets?.HIGH_QUALITY || {};
+          const AudioRecorderCls =
+            expoAudio?.AudioModule?.AudioRecorder ||
+            expoAudio?.AudioRecorder ||
+            expoAudio?.default?.AudioModule?.AudioRecorder;
+
+          if (!AudioRecorderCls) {
+            Alert.alert(
+              'Chức năng Voice',
+              'Không tìm thấy mô-đun ghi âm trên thiết bị này. Bạn có thể chọn nhanh các mẫu câu gợi ý hoặc nhập văn bản.'
+            );
+            return;
+          }
+
+          const rec = new AudioRecorderCls(preset);
+          if (rec.prepareToRecordAsync) {
+            await rec.prepareToRecordAsync();
+          }
+          rec.record();
+          recorderRef.current = rec;
+          recordingStartTimeRef.current = Date.now();
+          isRecordingVoiceRef.current = true;
+          setRecordingSeconds(0);
+          setIsRecordingVoice(true);
+
+          // Tự động dừng và nhận diện khi chạm giới hạn 60 giây
+          if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = setInterval(() => {
+            setRecordingSeconds((prev) => {
+              const next = prev + 1;
+              if (next >= MAX_RECORDING_SECONDS) {
+                if (recordingTimerRef.current) {
+                  clearInterval(recordingTimerRef.current);
+                  recordingTimerRef.current = null;
+                }
+                setTimeout(() => {
+                  stopVoiceRecordingRef.current(true);
+                }, 0);
+                return MAX_RECORDING_SECONDS;
+              }
+              return next;
+            });
+          }, 1000);
+        } catch (e: any) {
+          console.error('Lỗi khởi động ghi âm:', e);
+          Alert.alert('Không thể ghi âm', e?.message || 'Vui lòng kiểm tra quyền micro trên thiết bị hoặc thử lại.');
+        }
+      });
     }
   };
 
@@ -359,50 +546,55 @@ export default function RescueDescribeScreen() {
       return;
     }
 
-    const selectedVeh = savedList.find((v) => v.id === selectedVehicleId);
-    const modelName = selectedVeh
-      ? [selectedVeh.brand, selectedVeh.model].filter(Boolean).join(' ')
-      : customModel.trim() || (vehicle === 'CAR' ? 'Ô tô' : 'Xe máy');
+    checkConsentAndProceed(async () => {
+      const selectedVeh = savedList.find((v) => v.id === selectedVehicleId);
+      const modelName = selectedVeh
+        ? [selectedVeh.brand, selectedVeh.model].filter(Boolean).join(' ')
+        : customModel.trim() || (vehicle === 'CAR' ? 'Ô tô' : 'Xe máy');
 
-    try {
-      setAiLoading(true);
+      try {
+        setAiLoading(true);
 
-      // Đảm bảo ảnh được tải lên máy chủ trước để Backend nạp dữ liệu ảnh thật cho Gemini phân tích
-      const uploadedUrls: string[] = [];
-      for (const uri of photos) {
-        if (uri.startsWith('http://') || uri.startsWith('https://') || uri.startsWith('/uploads/') || uri.startsWith('/api/upload/')) {
-          uploadedUrls.push(uri);
-        } else {
-          try {
-            setPhotoStatus((s) => ({ ...s, [uri]: 'uploading' }));
-            const uploadedUrl = await rescueApi.uploadPhoto(uri);
-            if (uploadedUrl) {
-              uploadedUrls.push(uploadedUrl);
-              setPhotoStatus((s) => ({ ...s, [uri]: 'done' }));
+        // Đảm bảo ảnh được tải lên máy chủ trước để Backend nạp dữ liệu ảnh thật cho Gemini phân tích
+        const uploadedUrls: string[] = [];
+        for (const uri of photos) {
+          if (uri.startsWith('http://') || uri.startsWith('https://') || uri.startsWith('/uploads/') || uri.startsWith('/api/upload/')) {
+            uploadedUrls.push(uri);
+          } else if (uploadedRef.current[uri]) {
+            uploadedUrls.push(uploadedRef.current[uri]);
+          } else {
+            try {
+              setPhotoStatus((s) => ({ ...s, [uri]: 'uploading' }));
+              const uploadedUrl = await rescueApi.uploadPhoto(uri);
+              if (uploadedUrl) {
+                uploadedRef.current[uri] = uploadedUrl;
+                uploadedUrls.push(uploadedUrl);
+                setPhotoStatus((s) => ({ ...s, [uri]: 'done' }));
+              }
+            } catch (uploadErr) {
+              console.warn('[AI Diagnosis] Lỗi upload ảnh:', uploadErr);
+              setPhotoStatus((s) => ({ ...s, [uri]: 'error' }));
             }
-          } catch (uploadErr) {
-            console.warn('[AI Diagnosis] Lỗi upload ảnh:', uploadErr);
-            setPhotoStatus((s) => ({ ...s, [uri]: 'error' }));
           }
         }
-      }
 
-      const res = await aiApi.diagnose({
-        vehicleType: vehicle,
-        vehicleModel: modelName,
-        customerVehicleId: selectedVehicleId || undefined,
-        lat: params?.lat ? parseFloat(params.lat) : undefined,
-        lng: params?.lng ? parseFloat(params.lng) : undefined,
-        address: params?.address,
-        symptomDescription: promptSymptom,
-        photoUrls: uploadedUrls,
-      });
-      setAiResult(res);
-    } catch (e: any) {
-      Alert.alert('Chẩn đoán AI', e?.response?.data?.message || 'Không thể kết nối AI. Vui lòng thử lại.');
-    } finally {
-      setAiLoading(false);
-    }
+        const res = await aiApi.diagnose({
+          vehicleType: vehicle,
+          vehicleModel: modelName,
+          customerVehicleId: selectedVehicleId || undefined,
+          lat: params?.lat ? parseFloat(params.lat) : undefined,
+          lng: params?.lng ? parseFloat(params.lng) : undefined,
+          address: params?.address,
+          symptomDescription: promptSymptom,
+          photoUrls: uploadedUrls,
+        });
+        setAiResult(res);
+      } catch (e: any) {
+        Alert.alert('Chẩn đoán AI', e?.response?.data?.message || 'Không thể kết nối AI. Vui lòng thử lại.');
+      } finally {
+        setAiLoading(false);
+      }
+    });
   };
 
   // Áp dụng kết quả chẩn đoán vào đơn cứu hộ
@@ -483,11 +675,18 @@ export default function RescueDescribeScreen() {
     try {
       setSending(true);
 
-      // Upload từng ảnh, cập nhật trạng thái để hiện tiến trình trên từng ảnh.
+      // Upload từng ảnh, cập nhật trạng thái để hiện tiến trình trên từng ảnh. Ảnh đã tải lên lúc chẩn đoán AI thì dùng lại.
       for (const uri of photos) {
+        const cached = uploadedRef.current[uri];
+        if (cached) {
+          urls.push(cached);
+          continue;
+        }
         setPhotoStatus((s) => ({ ...s, [uri]: 'uploading' }));
         try {
-          urls.push(await rescueApi.uploadPhoto(uri));
+          const url = await rescueApi.uploadPhoto(uri);
+          uploadedRef.current[uri] = url;
+          urls.push(url);
           setPhotoStatus((s) => ({ ...s, [uri]: 'done' }));
         } catch {
           setPhotoStatus((s) => ({ ...s, [uri]: 'error' }));
@@ -518,6 +717,11 @@ export default function RescueDescribeScreen() {
         return;
       }
 
+      if (!isPickGarageMode && (!user?.phone || !user?.isPhoneVerified)) {
+        setShowPhoneVerifyModal(true);
+        return;
+      }
+
       const chosenGarageId = params.garageId ? parseInt(String(params.garageId), 10) : undefined;
       const res = await rescueApi.create({
         vehicleType: vehicle!,
@@ -526,7 +730,7 @@ export default function RescueDescribeScreen() {
         pickupLng: lng,
         pickupAddress: params.address || undefined,
         issueType: issue!,
-        contactPhone: phone.trim(),
+        contactPhone: phone.trim() || user?.phone || undefined,
         customerVehicleId: selectedVehicleId ?? undefined,
         photoUrls: urls,
         garageId: chosenGarageId,
@@ -539,8 +743,14 @@ export default function RescueDescribeScreen() {
       for (const u of urls) {
         rescueApi.deletePhoto(u).catch(() => {});
       }
+      uploadedRef.current = {}; // ảnh đã xoá trên máy chủ ⇒ lần gửi lại phải tải lên lại
+      const msg = e?.response?.data?.message || e?.message || '';
+      if (msg.includes('xác thực số điện thoại')) {
+        setShowPhoneVerifyModal(true);
+        return;
+      }
       // Giữ nguyên nội dung đã nhập, cho thử lại.
-      Alert.alert('Không gửi được yêu cầu', e?.response?.data?.message || e?.message || 'Vui lòng thử lại.');
+      Alert.alert('Không gửi được yêu cầu', msg || 'Vui lòng thử lại.');
     } finally {
       setSending(false);
     }
@@ -553,20 +763,26 @@ export default function RescueDescribeScreen() {
       return;
     }
     if (params.garageName) {
-      Alert.alert(
-        'Gửi yêu cầu cứu hộ?',
-        `Yêu cầu sẽ được gửi trực tiếp đến "${params.garageName}". Gara sẽ nhận thông báo và điều thợ tới hỗ trợ bạn ngay.`,
-        [
-          { text: 'Kiểm tra lại', style: 'cancel' },
-          { text: 'Gửi cho gara', onPress: submit },
-        ]
-      );
+      setConfirmModal({
+        visible: true,
+        type: 'info',
+        title: 'Gửi yêu cầu cứu hộ?',
+        message: `Yêu cầu sẽ được gửi trực tiếp đến "${params.garageName}". Gara sẽ nhận thông báo và điều thợ tới hỗ trợ bạn ngay.`,
+        cancelText: 'Kiểm tra lại',
+        confirmText: 'Gửi cho gara',
+        onConfirm: submit,
+      });
       return;
     }
-    Alert.alert('Gửi yêu cầu cứu hộ?', 'Hệ thống sẽ tìm gara gần nhất và điều tới vị trí của bạn.', [
-      { text: 'Kiểm tra lại', style: 'cancel' },
-      { text: 'Gửi ngay', onPress: submit },
-    ]);
+    setConfirmModal({
+      visible: true,
+      type: 'info',
+      title: 'Gửi yêu cầu cứu hộ?',
+      message: 'Hệ thống sẽ tìm gara gần nhất và điều tới vị trí của bạn.',
+      cancelText: 'Kiểm tra lại',
+      confirmText: 'Gửi ngay',
+      onConfirm: submit,
+    });
   };
 
   return (
@@ -854,7 +1070,7 @@ export default function RescueDescribeScreen() {
             </View>
 
             <View style={styles.aiInputWrap}>
-              {/* Toolbar chức năng: Voice và Ảnh */}
+              {/* Toolbar chức năng: Voice và Ảnh (Chia đều 2 nút 50% - 50% vừa vặn mọi màn hình) */}
               <View style={styles.aiToolbar}>
                 {/* Nút Voice chuyển thành Text */}
                 <TouchableOpacity
@@ -866,18 +1082,24 @@ export default function RescueDescribeScreen() {
                   {isTranscribingVoice ? (
                     <>
                       <ActivityIndicator size="small" color={AI_COLOR} />
-                      <Text style={styles.aiToolBtnText}>AI đang dịch lời nói...</Text>
+                      <Text style={styles.aiToolBtnText} numberOfLines={1}>
+                        Đang nhận diện...
+                      </Text>
                     </>
                   ) : isRecordingVoice ? (
                     <>
                       <View style={styles.aiPulseDot} />
-                      <MicOff size={15} color="#ffffff" strokeWidth={2.4} />
-                      <Text style={[styles.aiToolBtnText, { color: '#ffffff' }]}>Đang ghi âm... (Bấm dừng)</Text>
+                      <MicOff size={14} color="#ffffff" strokeWidth={2.4} />
+                      <Text style={[styles.aiToolBtnText, styles.aiToolBtnTextActive]} numberOfLines={1}>
+                        Đang ghi ({recordingSeconds}s/{MAX_RECORDING_SECONDS}s)
+                      </Text>
                     </>
                   ) : (
                     <>
-                      <Mic size={15} color={AI_COLOR} strokeWidth={2.2} />
-                      <Text style={styles.aiToolBtnText}>Nói sự cố (Voice)</Text>
+                      <Mic size={14} color={AI_COLOR} strokeWidth={2.2} />
+                      <Text style={styles.aiToolBtnText} numberOfLines={1}>
+                        Nói sự cố (Voice)
+                      </Text>
                     </>
                   )}
                 </TouchableOpacity>
@@ -889,25 +1111,50 @@ export default function RescueDescribeScreen() {
                   activeOpacity={0.8}
                   disabled={photos.length >= MAX_PHOTOS}
                 >
-                  <Camera size={15} color={photos.length > 0 ? '#16a34a' : AI_COLOR} strokeWidth={2.2} />
-                  <Text style={[styles.aiToolBtnText, photos.length > 0 && { color: '#16a34a' }]}>
-                    {photos.length > 0 ? `Đã đính kèm (${photos.length}/${MAX_PHOTOS} ảnh)` : 'Chụp / Thêm ảnh'}
+                  <Camera size={14} color={photos.length > 0 ? '#16a34a' : AI_COLOR} strokeWidth={2.2} />
+                  <Text style={[styles.aiToolBtnText, photos.length > 0 && { color: '#16a34a' }]} numberOfLines={1}>
+                    {photos.length > 0 ? `Đã thêm (${photos.length}/${MAX_PHOTOS})` : 'Chụp / Thêm ảnh'}
                   </Text>
                 </TouchableOpacity>
               </View>
 
               {/* Ô nhập Text mô tả triệu chứng */}
-              <TextInput
-                placeholder="Nhập mô tả triệu chứng hoặc bấm micro để nói (ví dụ: xe bấm đề tạch tạch rồi lịm dần, còi yếu, đang đi bị giật khựng...)"
-                placeholderTextColor="#94a3b8"
-                value={aiSymptom}
-                onChangeText={(text) => {
-                  setAiSymptom(text);
-                  if (aiResult) setAiResult(null);
-                }}
-                style={styles.aiInput}
-                multiline
-              />
+              <View style={{ position: 'relative' }}>
+                <TextInput
+                  placeholder="Nhập mô tả triệu chứng hoặc bấm micro để nói (ví dụ: xe bấm đề tạch tạch rồi lịm dần, còi yếu, đang đi bị giật khựng...)"
+                  placeholderTextColor="#94a3b8"
+                  value={aiSymptom}
+                  onChangeText={(text) => {
+                    setAiSymptom(text);
+                    if (aiResult) setAiResult(null);
+                  }}
+                  style={[styles.aiInput, aiSymptom.trim().length > 0 && { paddingRight: 34 }]}
+                  multiline
+                />
+                {aiSymptom.trim().length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setAiSymptom('');
+                      if (aiResult) setAiResult(null);
+                    }}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    style={{
+                      position: 'absolute',
+                      top: 8,
+                      right: 8,
+                      width: 22,
+                      height: 22,
+                      borderRadius: 11,
+                      backgroundColor: '#e2e8f0',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                    accessibilityLabel="Xóa mô tả triệu chứng"
+                  >
+                    <X size={13} color="#475569" strokeWidth={2.6} />
+                  </TouchableOpacity>
+                )}
+              </View>
 
               {/* Gợi ý nói nhanh (Voice sample chips) */}
               <View style={styles.voiceSampleRow}>
@@ -1023,86 +1270,100 @@ export default function RescueDescribeScreen() {
                 {/* Thanh tiến trình độ tin cậy */}
                 <View style={styles.aiConfidenceWrap}>
                   <View style={styles.aiScoreRow}>
-                    <Text style={styles.aiScoreText}>🎯 Độ tin cậy: {aiResult.confidenceScore || 85}%</Text>
+                    <Text style={styles.aiScoreText}>🎯 Độ tin cậy: {aiResult.confidenceScore ?? 85}%</Text>
                     <Text style={styles.aiServiceText}>Gợi ý: {aiResult.suggestedService}</Text>
                   </View>
                   <View style={styles.aiConfBarTrack}>
                     <View
                       style={[
                         styles.aiConfBarFill,
-                        { width: `${Math.min(100, Math.max(10, aiResult.confidenceScore || 85))}%` },
+                        { width: `${Math.min(100, Math.max(10, aiResult.confidenceScore ?? 85))}%` },
                       ]}
                     />
                   </View>
                 </View>
 
-                {/* Cảnh báo khi hình ảnh hoặc mô tả không liên quan */}
-                {((aiResult.confidenceScore && aiResult.confidenceScore < 40) ||
-                  (aiResult.diagnosedIssue && aiResult.diagnosedIssue.toLowerCase().includes('không liên quan'))) && (
-                  <View style={styles.aiIrrelevantBox}>
-                    <AlertTriangle size={18} color="#c2410c" strokeWidth={2.4} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.aiIrrelevantTitle}>Ảnh hoặc triệu chứng chưa rõ ràng</Text>
-                      <Text style={styles.aiIrrelevantSub}>
-                        AI nhận thấy ảnh bạn gửi có thể không thể hiện sự cố xe hoặc chưa đủ thông tin. Bạn có thể chụp lại ảnh cận cảnh xe bị hỏng hoặc tự chọn nhanh sự cố bên dưới.
-                      </Text>
-                    </View>
-                  </View>
-                )}
+                {/* Cảnh báo: Nếu hình ảnh / mô tả không liên quan hoặc độ tin cậy < 40% -> CHỈ HIỆN 1 Ô DUY NHẤT và ẨN nút Áp dụng */}
+                {(() => {
+                  const issueLower = (aiResult.diagnosedIssue || '').toLowerCase();
+                  const isLowConfidenceOrInvalid =
+                    aiRejected ||
+                    Boolean(aiResult.invalidImage) ||
+                    Boolean(aiResult.invalidDescription) ||
+                    Boolean(aiResult.multipleVehicleTypesInPhotos) ||
+                    Boolean(aiResult.hasIrrelevantPhotoInBatch) ||
+                    (aiResult.confidenceScore != null && aiResult.confidenceScore < 40) ||
+                    issueLower.includes('không liên quan') ||
+                    issueLower.includes('không hợp lệ') ||
+                    issueLower.includes('không gửi ảnh khác') ||
+                    issueLower.includes('không phát hiện dấu hiệu hư hỏng');
 
-                {/* Thẻ Cá nhân hoá hồ sơ xe & Cảnh báo cung đường sự cố >= 2 lần */}
-                {aiResult.personalizationNote ? (
-                  <View style={{
-                    flexDirection: 'row',
-                    alignItems: 'flex-start',
-                    backgroundColor: '#fff7ed',
-                    borderWidth: 1,
-                    borderColor: '#fdba74',
-                    borderRadius: 10,
-                    padding: 10,
-                    marginBottom: 10,
-                    gap: 8,
-                  }}>
-                    <Sparkles size={16} color="#ea580c" strokeWidth={2.2} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#c2410c', marginBottom: 2 }}>
-                        {aiResult.isFrequentBreakdownLocation ? `⚠️ ĐIỂM ĐEN SỰ CỐ CÁ NHÂN (${aiResult.locationIncidentCount || 2} LẦN)` : 'GHI CHÚ CÁ NHÂN HÓA'}
-                      </Text>
-                      <Text style={{ fontSize: 12, color: '#9a3412', lineHeight: 17 }}>
-                        {aiResult.personalizationNote}
-                      </Text>
-                    </View>
-                  </View>
-                ) : null}
+                  return (
+                    <>
+                      {isLowConfidenceOrInvalid ? (
+                        <View style={styles.aiIrrelevantBox}>
+                          <AlertTriangle size={18} color="#c2410c" strokeWidth={2.4} style={{ marginTop: 2 }} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.aiIrrelevantTitle}>
+                              {issueLower.includes('tạm bận')
+                                ? 'AI đọc ảnh tạm bận'
+                                : issueLower.includes('ảnh và mô tả không khớp')
+                                ? 'Ảnh và mô tả không khớp trên 1 loại phương tiện'
+                                : aiResult.hasIrrelevantPhotoInBatch || issueLower.includes('không gửi ảnh khác')
+                                ? 'Chỉ gửi ảnh phương tiện gặp vấn đề'
+                                : aiResult.multipleVehicleTypesInPhotos
+                                ? 'Vui lòng chỉ gửi ảnh 1 xe duy nhất'
+                                : aiResult.noDamageDetectedInPhoto && aiResult.invalidImage
+                                ? 'Chưa thấy dấu hiệu hư hỏng trong ảnh'
+                                : aiResult.invalidImage
+                                ? 'Ảnh không hợp lệ'
+                                : aiResult.invalidDescription
+                                ? 'Mô tả không hợp lệ'
+                                : 'Độ tin cậy thấp · Chưa rõ sự cố xe'}
+                            </Text>
+                            <Text style={styles.aiIrrelevantSub}>
+                              {/* Ca bị từ chối có sẵn lời nhắc chụp lại / sửa mô tả. ML chỉ "chưa chắc" thì lời khuyên là của
+                                  nhãn sự cố, không hợp ô này → dùng câu mặc định */}
+                              {((aiRejected || aiResult.diagnosisSource !== 'ML') && aiResult.emergencyAdvice) ||
+                                'AI nhận thấy ảnh hoặc mô tả chưa thể hiện rõ sự cố xe. Vui lòng chụp lại cận cảnh bộ phận xe bị hỏng hoặc mô tả triệu chứng bằng chữ/giọng nói.'}
+                              {' Bạn cũng có thể tự chọn nhanh danh mục sự cố ở bên dưới.'}
+                            </Text>
+                          </View>
+                        </View>
+                      ) : aiResult.emergencyAdvice ? (
+                        /* Trường hợp sự cố xe hợp lệ: Hiện lời khuyên xử lý an toàn tại chỗ */
+                        <View style={styles.aiAdviceBox}>
+                          <ShieldAlert
+                            size={16}
+                            color={aiResult.severity === 'NGUY_HIEM' ? DANGER : BRAND}
+                            strokeWidth={2.2}
+                          />
+                          <Text style={styles.aiAdviceText}>{aiResult.emergencyAdvice}</Text>
+                        </View>
+                      ) : null}
 
-                {aiResult.emergencyAdvice ? (
-                  <View style={styles.aiAdviceBox}>
-                    <ShieldAlert
-                      size={16}
-                      color={aiResult.severity === 'NGUY_HIEM' ? DANGER : BRAND}
-                      strokeWidth={2.2}
-                    />
-                    <Text style={styles.aiAdviceText}>{aiResult.emergencyAdvice}</Text>
-                  </View>
-                ) : null}
+                      {aiResult.troubleshootingSteps && aiResult.troubleshootingSteps.length > 0 ? (
+                        <View style={styles.aiStepsBox}>
+                          <Text style={styles.aiStepsTitle}>Kiểm tra nhanh tại chỗ:</Text>
+                          {aiResult.troubleshootingSteps.map((step, idx) => (
+                            <View key={idx} style={styles.aiStepItemRow}>
+                              <CheckCircle2 size={13} color="#64748b" strokeWidth={2.4} />
+                              <Text style={styles.aiStepItem}>{step}</Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
 
-                {aiResult.troubleshootingSteps && aiResult.troubleshootingSteps.length > 0 ? (
-                  <View style={styles.aiStepsBox}>
-                    <Text style={styles.aiStepsTitle}>Kiểm tra nhanh tại chỗ:</Text>
-                    {aiResult.troubleshootingSteps.map((step, idx) => (
-                      <View key={idx} style={styles.aiStepItemRow}>
-                        <CheckCircle2 size={13} color="#64748b" strokeWidth={2.4} />
-                        <Text style={styles.aiStepItem}>{step}</Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-
-                <TouchableOpacity style={styles.aiApplyBtn} onPress={applyAiDiagnosis} activeOpacity={0.85}>
-                  <CheckCircle2 size={18} color="#ffffff" strokeWidth={2.4} />
-                  <Text style={styles.aiApplyBtnText}>Áp dụng vào yêu cầu cứu hộ</Text>
-                  <ArrowRight size={16} color="#ffffff" strokeWidth={2.4} />
-                </TouchableOpacity>
+                      {!isLowConfidenceOrInvalid && (
+                        <TouchableOpacity style={styles.aiApplyBtn} onPress={applyAiDiagnosis} activeOpacity={0.85}>
+                          <CheckCircle2 size={18} color="#ffffff" strokeWidth={2.4} />
+                          <Text style={styles.aiApplyBtnText}>Áp dụng vào yêu cầu cứu hộ</Text>
+                          <ArrowRight size={16} color="#ffffff" strokeWidth={2.4} />
+                        </TouchableOpacity>
+                      )}
+                    </>
+                  );
+                })()}
               </View>
             )}
           </View>
@@ -1268,6 +1529,43 @@ export default function RescueDescribeScreen() {
         onClose={() => setShowAddVehicleModal(false)}
         onSuccess={handleVehicleAdded}
         initialVehicleType={vehicle || 'MOTORBIKE'}
+      />
+
+      {/* MODAL XIN PHÉP CHIA SẺ DỮ LIỆU VỚI AI (Apple Guideline 5.1.1 & 5.1.2) */}
+      <AiConsentModal
+        visible={showConsentModal}
+        onAccept={handleAcceptConsent}
+        onDecline={handleDeclineConsent}
+        onViewPrivacyPolicy={() => {
+          setShowConsentModal(false);
+          router.push('/privacy-policy' as any);
+        }}
+      />
+
+      <CustomAlert
+        visible={confirmModal.visible}
+        type={confirmModal.type}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmText={confirmModal.confirmText}
+        cancelText={confirmModal.cancelText}
+        onCancel={closeConfirmModal}
+        onClose={closeConfirmModal}
+        onConfirm={() => {
+          const action = confirmModal.onConfirm;
+          closeConfirmModal();
+          action?.();
+        }}
+      />
+
+      <PhoneVerificationModal
+        visible={showPhoneVerifyModal}
+        initialPhone={phone.trim()}
+        onClose={() => setShowPhoneVerifyModal(false)}
+        onSuccess={() => {
+          setShowPhoneVerifyModal(false);
+          submit();
+        }}
       />
     </View>
   );
@@ -1546,27 +1844,30 @@ const styles = StyleSheet.create({
   aiSub: { fontSize: 12, fontWeight: '500', color: '#9a3412', marginTop: 4, lineHeight: 18 },
 
   aiInputWrap: { gap: 12 },
-  aiToolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  aiToolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, width: '100%' },
   aiToolBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
     backgroundColor: CARD,
     borderWidth: 1.5,
     borderColor: '#fed7aa',
     borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 8,
+    paddingVertical: 9,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.03,
     shadowRadius: 3,
     elevation: 1,
   },
-  aiToolBtnActive: { backgroundColor: DANGER, borderColor: DANGER },
+  aiToolBtnActive: { backgroundColor: DANGER, borderColor: '#b91c1c' },
   aiToolBtnHasPhoto: { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' },
   aiToolBtnText: { fontSize: 12, fontWeight: '700', color: BRAND },
-  aiPulseDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#ffffff' },
+  aiToolBtnTextActive: { color: '#ffffff', fontWeight: '800' },
+  aiPulseDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#ffffff' },
 
   aiInput: {
     backgroundColor: CARD,

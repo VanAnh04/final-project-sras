@@ -1,6 +1,7 @@
 import { NavLink } from 'react-router-dom';
 import { 
   LayoutDashboard, 
+  Radio,
   Store, 
   UserCheck, 
   Wallet, 
@@ -10,6 +11,7 @@ import {
   Settings, 
   LogOut,
   Layers,
+  Package,
   Star
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -19,10 +21,12 @@ export default function Sidebar() {
 
   const navItems = [
     { name: 'Bảng điều khiển', path: '/admin-dashboard', icon: LayoutDashboard },
+    { name: 'Bản đồ sự cố Live', path: '/admin/live-map', icon: Radio },
     { name: 'Gara đối tác', path: '/admin/garages', icon: Store },
     { name: 'Kỹ thuật viên', path: '/admin/technicians', icon: UserCheck },
     { name: 'Tài chính', path: '/admin/finance', icon: Wallet },
     { name: 'Dịch vụ & Bảng giá', path: '/admin/services', icon: Layers },
+    { name: 'Kho vật tư Gara', path: '/admin/inventory', icon: Package },
     { name: 'Báo cáo', path: '/admin/reports', icon: BarChart3 },
     { name: 'Khiếu nại', path: '/admin/complaints', icon: AlertTriangle },
     { name: 'Đánh giá', path: '/admin/ratings', icon: Star },
@@ -41,7 +45,7 @@ export default function Sidebar() {
       </div>
 
       {/* Navigation Links */}
-      <nav className="flex-1 px-4 space-y-1.5 overflow-y-auto">
+      <nav className="flex-1 px-4 space-y-1.5 overflow-y-auto no-scrollbar">
         {navItems.map((item) => {
           const Icon = item.icon;
           return (

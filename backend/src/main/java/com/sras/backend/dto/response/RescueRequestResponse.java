@@ -25,9 +25,12 @@ public class RescueRequestResponse {
     private Double pickupLng;
     private String pickupAddress;
     private String locationNote;
+    private String contactPhone;
 
     private RequestPaymentMethod paymentMethod;
     private Boolean cashConfirmedByCustomer;
+    private Boolean cashSettled;
+    private OffsetDateTime cashSettledAt;
     private String quoteStatus;
     private String quoteType;
     private String towingReason;
@@ -46,6 +49,7 @@ public class RescueRequestResponse {
     private OffsetDateTime enRouteAt;
     private OffsetDateTime arrivedAt;
     private OffsetDateTime completedAt;
+    private OffsetDateTime estimatedCompletionAt;
 
     /** Vị trí xe cứu hộ theo thời gian thực (khách poll để cập nhật marker trên map). */
     private Double rescuerLat;
@@ -121,6 +125,11 @@ public class RescueRequestResponse {
         private Short quantity;
         private Long amount;
         private String status;
+        private String phase;
+        private String approvedBy;
+        private String approvalNote;
+        private String evidencePhotoUrl;
+        private OffsetDateTime respondedAt;
     }
 
     @Data
@@ -129,6 +138,7 @@ public class RescueRequestResponse {
         private Long id;
         private String name;
         private String phone;
+        private String avatarUrl;
     }
 
     @Data
@@ -144,6 +154,7 @@ public class RescueRequestResponse {
         private Integer ratingCount;
         private Double lat;
         private Double lng;
+        private String avatarUrl;
     }
 
     @Data
@@ -156,6 +167,7 @@ public class RescueRequestResponse {
         private BigDecimal rating;
         /** Số lượt đánh giá thật của nhân viên. */
         private Integer ratingCount;
+        private String avatarUrl;
     }
 
     @Data

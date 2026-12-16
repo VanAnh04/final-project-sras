@@ -2,7 +2,7 @@ import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LayoutDashboard, Wrench, Wallet, MessageCircle, User } from 'lucide-react-native';
+import { LayoutDashboard, Wrench, Wallet, MessageCircle, User, Compass } from 'lucide-react-native';
 import IncomingRescueModal from '../../components/IncomingRescueModal';
 import { GarageSettingsProvider } from '../../contexts/GarageSettingsContext';
 import { GarageOrdersProvider } from '../../contexts/GarageOrdersContext';
@@ -119,6 +119,7 @@ export default function GarageOwnerTabsLayout() {
         {/* Popup "cuốc cứu hộ mới" kiểu Grab — hiện ở mọi tab của gara */}
         <IncomingRescueModal />
         <Tabs
+          backBehavior="history"
           tabBar={(props) => <CustomGarageTabBar {...props} />}
           screenOptions={{
             headerShown: false,
@@ -171,6 +172,13 @@ export default function GarageOwnerTabsLayout() {
             }}
           />
           <Tabs.Screen
+            name="inventory"
+            options={{
+              title: 'Dịch vụ & Kho Phụ tùng',
+              tabBarStyle: { display: 'none' },
+            }}
+          />
+          <Tabs.Screen
             name="service-pricing"
             options={{
               title: 'Thiết lập bảng giá',
@@ -195,6 +203,13 @@ export default function GarageOwnerTabsLayout() {
             name="order-detail"
             options={{
               title: 'Chi tiết cứu hộ',
+              tabBarStyle: { display: 'none' },
+            }}
+          />
+          <Tabs.Screen
+            name="repair-progress"
+            options={{
+              title: 'Tiến độ sửa chữa tại xưởng',
               tabBarStyle: { display: 'none' },
             }}
           />

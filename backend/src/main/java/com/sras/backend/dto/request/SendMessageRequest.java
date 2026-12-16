@@ -11,6 +11,12 @@ public class SendMessageRequest {
     @NotBlank(message = "Thiếu người nhận")
     private String peer;
 
+    /**
+     * Id người nhận (tuỳ chọn). Có thì gửi đúng người này (chat từ danh bạ / hộp thư, kể cả người không
+     * thuộc đơn mỏ neo); không có thì suy người nhận từ {@link #peer} trong đơn như cũ.
+     */
+    private Long peerUserId;
+
     /** Nội dung text (có thể trống nếu chỉ gửi ảnh). */
     private String content;
 

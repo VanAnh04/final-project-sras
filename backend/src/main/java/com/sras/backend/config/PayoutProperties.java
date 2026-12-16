@@ -48,6 +48,21 @@ public class PayoutProperties {
     /** MOCK: lệnh chốt kết quả sau bấy nhiêu giây. */
     private int mockSettleSeconds = 3;
 
+    /**
+     * Bật/tắt job đối soát tự động chạy nền. Tắt (false) để tiết kiệm quota proxy tĩnh (1 lần rút = đúng 1 request;
+     * khi cần kiểm tra lệnh đang xử lý, Admin bấm nút đối soát thủ công).
+     */
+    private boolean autoReconcileEnabled = true;
+
+    /** Giới hạn số lần job tự động gọi cổng cho mỗi lệnh (chống vòng lặp vô hạn đốt quota proxy). */
+    private int maxAutoReconcileAttempts = 1;
+
+    /** Gọi GET /balance kiểm tra quỹ trước khi tạo lệnh chi. Tắt (false) để tiết kiệm 1 request mỗi lần rút. */
+    private boolean checkBalanceBeforePayout = true;
+
+    /** Thời gian cache số dư tài khoản chi cho Admin (giây). 0 = không cache. */
+    private int balanceCacheTtlSeconds = 0;
+
     private PayOS payos = new PayOS();
 
     @Getter
@@ -63,5 +78,8 @@ public class PayoutProperties {
 
         private int connectTimeoutMs = 5_000;
         private int readTimeoutMs = 20_000;
+
+        /** URL HTTP Proxy có IPv4 tĩnh (vd Fixie: http://fixie:pass@velodrome.usefixie.com:80). Để trống = gọi thẳng. */
+        private String proxyUrl;
     }
 }

@@ -35,6 +35,7 @@ import com.sras.backend.repository.SystemWalletRepository;
 import com.sras.backend.repository.WalletTransactionRepository;
 import com.sras.backend.dto.response.GarageWalletOverviewResponse;
 import com.sras.backend.service.FinanceService;
+import com.sras.backend.service.InventoryService;
 import com.sras.backend.service.NotificationService;
 import com.sras.backend.service.PayOSService;
 import com.sras.backend.service.RescueRequestService;
@@ -88,6 +89,7 @@ public class PayOSServiceImpl implements PayOSService {
     private final RescueStatusHistoryRepository statusHistoryRepository;
     private final RescueRequestService rescueRequestService;
     private final NotificationService notificationService;
+    private final InventoryService inventoryService;
     private final EntityManager entityManager;
     @Lazy
     private final FinanceService financeService;
@@ -213,6 +215,7 @@ public class PayOSServiceImpl implements PayOSService {
                 req.setDepositPaymentLink(checkoutUrl);
             } else {
                 req.setPaymentMethod(RequestPaymentMethod.BANK_TRANSFER);
+                req.setCashConfirmedByCustomer(false);
             }
             rescueRequestRepository.save(req);
 
@@ -270,6 +273,35 @@ public class PayOSServiceImpl implements PayOSService {
         }
 
         return rescueRequestService.getRequest(user, req.getId());
+    }
+
+    @Override
+    @Transactional
+    public RescueRequestResponse fulfillPendingTransferIfPaid(User actor, Long requestId) {
+        RescueRequest req = rescueRequestRepository.findByIdAndIsDeletedFalse(requestId).orElse(null);
+        if (req == null || req.getStatus() == RescueStatus.PAID || req.getStatus() == RescueStatus.RATED) {
+            // Để confirmCashPaid tự báo lỗi đúng ngữ cảnh (không tìm thấy / đã thanh toán)
+            return null;
+        }
+        boolean isStaff = req.getStaff() != null && req.getStaff().getUser() != null
+                && req.getStaff().getUser().getId().equals(actor.getId());
+        boolean isGarageOwner = req.getGarage() != null && req.getGarage().getOwner() != null
+                && req.getGarage().getOwner().getId().equals(actor.getId());
+        if (!isStaff && !isGarageOwner) {
+            return null;
+        }
+        for (Payment p : paymentRepository.findByRequestOrderByCreatedAtDesc(req)) {
+            if (p.getPaymentType() == PaymentType.RESCUE_ORDER && p.getStatus() == PaymentStatus.PENDING
+                    && verifyPaidWithPayOS(p)) {
+                fulfillPaymentSuccess(p, req, "PayOS Query Before Cash Confirm");
+                if (req.getStatus() == RescueStatus.PAID) {
+                    log.warn("Đơn #{}: nhân viên định chốt tiền mặt nhưng khách đã chuyển khoản payOS orderCode={} — chốt theo chuyển khoản",
+                            req.getId(), p.getProviderOrderCode());
+                    return rescueRequestService.getRequest(actor, req.getId());
+                }
+            }
+        }
+        return null;
     }
 
     private boolean queryPayOSAndFulfillIfPaid(Payment payment, RescueRequest req) {
@@ -339,7 +371,7 @@ public class PayOSServiceImpl implements PayOSService {
     private boolean lockForFulfillment(Payment payment) {
         paymentRepository.findWithLockById(payment.getId());
         entityManager.refresh(payment);
-        return payment.getStatus() != PaymentStatus.SUCCESS;
+        return payment.getStatus() == PaymentStatus.PENDING;
     }
 
     private Garage lockGarage(Garage garage) {
@@ -429,6 +461,14 @@ public class PayOSServiceImpl implements PayOSService {
         if (!lockForFulfillment(payment)) {
             return;
         }
+        // Chặn trường hợp đơn đã thanh toán xong (vd: đã chốt tiền mặt trước đó) -> không ghi đè & không cộng tiền trùng
+        if (req.getStatus() == RescueStatus.PAID || req.getStatus() == RescueStatus.RATED) {
+            log.warn("Đơn #{} đã ở trạng thái {} (paymentMethod={}), bỏ qua giao dịch PayOS orderCode={} để tránh thanh toán trùng",
+                    req.getId(), req.getStatus(), req.getPaymentMethod(), payment.getProviderOrderCode());
+            payment.setStatus(PaymentStatus.CANCELLED);
+            paymentRepository.save(payment);
+            return;
+        }
         OffsetDateTime now = OffsetDateTime.now();
 
         // 1. Cập nhật Payment
@@ -449,16 +489,28 @@ public class PayOSServiceImpl implements PayOSService {
         RescueStatus from = req.getStatus();
         req.setStatus(RescueStatus.PAID);
         req.setPaymentMethod(RequestPaymentMethod.BANK_TRANSFER);
+        req.setCashConfirmedByCustomer(false);
+        req.setPaidAt(now);
         if (req.getCompletedAt() == null) {
             req.setCompletedAt(now);
         }
 
-        // 3. Giải phóng nhân viên và xe cứu hộ
-        if (req.getStaff() != null) {
+        if ("APPROVED".equalsIgnoreCase(req.getQuoteStatus())) {
+            try {
+                inventoryService.commitReservedStockForOrder(req, payment.getPaidByUser());
+            } catch (Exception e) {
+                log.error("Lỗi tự động xuất kho khi thanh toán PayOS thành công đơn #{}: {}", req.getId(), e.getMessage());
+            }
+        }
+
+        // 3. Giải phóng nhân viên và xe cứu hộ AN TOÀN (chỉ nhả về FREE nếu không còn đơn hiện trường nào khác đang chạy)
+        if (req.getStaff() != null
+                && !rescueRequestRepository.existsFieldBusyOrderForStaff(req.getStaff(), req.getId())) {
             req.getStaff().setStatus(WorkStatus.FREE);
             garageStaffRepository.save(req.getStaff());
         }
-        if (req.getRescueVehicle() != null) {
+        if (req.getRescueVehicle() != null
+                && !rescueRequestRepository.existsFieldBusyOrderForVehicle(req.getRescueVehicle(), req.getId())) {
             req.getRescueVehicle().setStatus(WorkStatus.FREE);
             rescueVehicleRepository.save(req.getRescueVehicle());
         }

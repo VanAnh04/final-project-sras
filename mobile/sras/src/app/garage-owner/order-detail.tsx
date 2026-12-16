@@ -14,8 +14,9 @@ import {
   BackHandler,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
 import { WebView } from 'react-native-webview';
+const RNWebView = WebView as any;
 import {
   ChevronLeft,
   Phone,
@@ -34,17 +35,21 @@ import {
   CheckCircle2,
   ZoomIn,
   ShieldCheck,
+  Star,
+  QrCode,
 } from 'lucide-react-native';
 import { rescueApi, RescueRequestDto, RescueStatus } from '../../api/rescueApi';
 import { goongApi } from '../../api/goongApi';
 import { GOONG_MAPTILES_KEY } from '../../config/goong';
-import { resolveFileUrl } from '../../api/axiosClient';
+import axiosClient, { resolveFileUrl } from '../../api/axiosClient';
 import { canFreeCall } from '../../utils/call';
 import { callManager } from '../../realtime/callManager';
+import PayOSQrModal from '../../components/PayOSQrModal';
+import ConfirmCashModal from '../../components/ConfirmCashModal';
 
 const POLL_MS = 4000;
 const STEPS = ['Đã nhận', 'Đã phân công', 'Đang tới', 'Đã đến'];
-const TERMINAL: RescueStatus[] = ['NO_GARAGE_FOUND', 'DECLINED', 'COMPLETED', 'PAID', 'RATED', 'CANCELLED'];
+const TERMINAL: RescueStatus[] = ['NO_GARAGE_FOUND', 'DECLINED', 'PAID', 'RATED', 'CANCELLED'];
 
 const VEHICLE_LABEL: Record<string, string> = { CAR: 'Ô tô', MOTORBIKE: 'Xe máy' };
 
@@ -151,6 +156,7 @@ const STATUS_TEXT: Record<string, string> = {
   DIAGNOSED: 'Đã kiểm tra · chờ duyệt báo giá',
   REPAIRING_ONSITE: 'Đang sửa chữa tại chỗ',
   TOWING: 'Đang kéo xe về xưởng',
+  TOW_TO_GARAGE: 'Đã về xưởng · Đang sửa chữa',
   AWAITING_PAYMENT: 'Chờ thanh toán',
   COMPLETED: 'Đã hoàn thành',
   PAID: 'Đã thanh toán',
@@ -168,21 +174,73 @@ export default function GarageOrderDetailScreen() {
   const [data, setData] = useState<RescueRequestDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewPhoto, setViewPhoto] = useState<string | null>(null);
+  const [qrModalVisible, setQrModalVisible] = useState(false);
+  const [cashModalVisible, setCashModalVisible] = useState(false);
   const [routeInfo, setRouteInfo] = useState<{ distanceKm: number; durationMin: number } | null>(null);
+  const [ratingData, setRatingData] = useState<any>(null);
   const routeCoordsRef = useRef<[number, number][] | null>(null);
   const lastOriginRef = useRef<{ lat: number; lng: number } | null>(null);
 
+  const navigation = useNavigation<any>();
+
   const handleBack = useCallback(() => {
-    if (params.from === 'reviews') {
-      router.replace('/garage-owner/reviews');
-    } else if (params.from === 'index') {
-      router.replace('/garage-owner');
-    } else if (params.from === 'settings') {
-      router.replace('/garage-owner/settings');
-    } else {
-      router.replace('/garage-owner/orders');
+    // 1. Ưu tiên kiểm tra `params.from` để quay về đúng trang trước đó đã truyền sang
+    if (params.from) {
+      if (params.from === 'notifications' || params.from === 'index_notif') {
+        router.replace({ pathname: '/garage-owner', params: { openNotif: '1' } });
+        return;
+      }
+      if (params.from === 'settings_notif') {
+        router.replace({ pathname: '/garage-owner/settings', params: { openNotif: '1' } });
+        return;
+      }
+      if (params.from === 'orders') {
+        router.replace('/garage-owner/orders');
+        return;
+      }
+      if (params.from === 'reviews') {
+        router.replace('/garage-owner/reviews');
+        return;
+      }
+      if (params.from === 'settings') {
+        router.replace('/garage-owner/settings');
+        return;
+      }
+      if (params.from === 'index') {
+        router.replace('/garage-owner');
+        return;
+      }
+      if (params.from === 'wallet') {
+        router.replace('/garage-owner/wallet');
+        return;
+      }
+      if (params.from === 'staff') {
+        router.replace('/garage-owner/staff');
+        return;
+      }
+      if (typeof params.from === 'string' && params.from.startsWith('/')) {
+        router.replace(params.from as any);
+        return;
+      }
     }
-  }, [params.from]);
+
+    // 2. Nếu không có params.from, kiểm tra lịch sử tab navigation để quay về tab trước
+    try {
+      const state = navigation.getState();
+      const history = state?.history;
+      if (Array.isArray(history) && history.length > 1) {
+        const prevKey = history[history.length - 2]?.key;
+        const prevRoute = state.routes?.find((r: any) => r.key === prevKey);
+        if (prevRoute?.name && prevRoute.name !== 'order-detail') {
+          navigation.navigate(prevRoute.name);
+          return;
+        }
+      }
+    } catch {}
+
+    // 3. Fallback mặc định về quản lý đơn cứu hộ nếu không xác định được
+    router.replace('/garage-owner/orders');
+  }, [params.from, router, navigation]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -200,7 +258,7 @@ export default function GarageOrderDetailScreen() {
   }, [data?.diagnosisPhotos]);
 
   const customerPhotos = useMemo(() => {
-    if (data?.customerPhotos && data.customerPhotos.length > 0) {
+    if (Array.isArray(data?.customerPhotos)) {
       return data.customerPhotos;
     }
     if (data?.photos && data.photos.length > 0) {
@@ -216,6 +274,7 @@ export default function GarageOrderDetailScreen() {
   useEffect(() => {
     // Reset dữ liệu đơn cũ ngay lập tức để không bị chớp hiển thị đơn A khi mở đơn B
     setData(null);
+    setRatingData(null);
     setLoading(true);
     setRouteInfo(null);
     routeCoordsRef.current = null;
@@ -240,6 +299,20 @@ export default function GarageOrderDetailScreen() {
     tick();
     return () => { alive = false; if (timer) clearTimeout(timer); };
   }, [requestId]);
+
+  useEffect(() => {
+    if (!requestId || Number.isNaN(requestId)) return;
+    if (data?.status === 'RATED' || (data as any)?.rated) {
+      axiosClient
+        .get(`/ratings/request/${requestId}`)
+        .then((res: any) => {
+          if (res?.data) {
+            setRatingData(res.data);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [requestId, data?.status, (data as any)?.rated]);
 
   const mapHtml = useMemo(() => {
     if (data?.id === requestId && data?.pickupLat != null && data?.pickupLng != null) {
@@ -332,7 +405,7 @@ export default function GarageOrderDetailScreen() {
           {/* Bản đồ định vị */}
           <View style={styles.mapContainer}>
             {mapHtml ? (
-              <WebView
+              <RNWebView
                 ref={webRef}
                 originWhitelist={['*']}
                 source={{ html: mapHtml, baseUrl: 'https://cdn.jsdelivr.net/' }}
@@ -342,7 +415,7 @@ export default function GarageOrderDetailScreen() {
                 startInLoadingState
                 mixedContentMode="always"
                 setSupportMultipleWindows={false}
-                onMessage={(e) => { try { const d = JSON.parse(e.nativeEvent.data); if (d?.type === 'log') console.log('[detail-map]', d.message); } catch { } }}
+                onMessage={(e: any) => { try { const d = JSON.parse(e.nativeEvent.data); if (d?.type === 'log') console.log('[detail-map]', d.message); } catch { } }}
                 onLoadEnd={onMapLoadEnd}
                 androidLayerType={Platform.OS === 'android' ? 'hardware' : undefined}
               />
@@ -495,6 +568,45 @@ export default function GarageOrderDetailScreen() {
                         : data.gasCompensationStatus === 'APPROVED'
                           ? 'Admin hệ thống đã xác minh và giải ngân vào Ví tiền mặt của Gara.'
                           : 'Yêu cầu bồi hoàn không được phê duyệt.'}
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
+
+          {/* Đánh giá từ khách hàng */}
+          {Boolean(ratingData) && (
+            <View style={[styles.card, { borderColor: '#fef08a', backgroundColor: '#fefce8' }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Star size={18} color="#eab308" fill="#eab308" />
+                  <Text style={[styles.cardSectionTitle, { color: '#854d0e', marginBottom: 0 }]}>
+                    Đánh giá từ khách hàng
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                  {[1, 2, 3, 4, 5].map((s) => (
+                    <Star
+                      key={s}
+                      size={14}
+                      color={s <= (ratingData.stars || 0) ? '#eab308' : '#cbd5e1'}
+                      fill={s <= (ratingData.stars || 0) ? '#eab308' : 'none'}
+                    />
+                  ))}
+                </View>
+              </View>
+              {Boolean(ratingData.comment) && (
+                <Text style={{ fontSize: 13, color: '#475569', fontStyle: 'italic', marginTop: 4 }}>
+                  "{ratingData.comment}"
+                </Text>
+              )}
+              {ratingData.staffStars != null && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                  <Text style={{ fontSize: 11.5, color: '#a16207' }}>
+                    Đánh giá thợ ({data?.staff?.name || 'Kỹ thuật viên'}):
+                  </Text>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#a16207' }}>
+                    {ratingData.staffStars} ⭐
                   </Text>
                 </View>
               )}
@@ -837,13 +949,28 @@ export default function GarageOrderDetailScreen() {
                 </View>
               )}
 
-              <View style={styles.payMethodRow}>
-                <CreditCard size={13} color="#64748b" strokeWidth={2.2} />
-                <Text style={styles.payMethodLabel}>Phương thức:</Text>
-                <Text style={styles.payMethodVal}>
-                  {data?.paymentMethod === 'BANK_TRANSFER' ? 'Chuyển khoản ngân hàng' : 'Tiền mặt'}
-                </Text>
-              </View>
+              {(() => {
+                const isOrderPaid = data?.status === 'PAID' || data?.status === 'RATED';
+                const isBank = isOrderPaid && data?.paymentMethod === 'BANK_TRANSFER';
+                const isTow = data?.quoteType === 'TOW' || data?.isTowing === true || (data?.towingFee ?? 0) > 0;
+                const methodLabel = !isOrderPaid
+                  ? 'Chưa thanh toán'
+                  : isBank
+                  ? 'Chuyển khoản VietQR'
+                  : isTow
+                  ? 'Tiền mặt tại gara'
+                  : 'Tiền mặt tại hiện trường';
+                const methodColor = !isOrderPaid ? '#64748b' : isBank ? '#2563eb' : '#16a34a';
+                return (
+                  <View style={styles.payMethodRow}>
+                    <CreditCard size={13} color={methodColor} strokeWidth={2.2} />
+                    <Text style={styles.payMethodLabel}>Phương thức:</Text>
+                    <Text style={[styles.payMethodVal, { color: methodColor }]}>
+                      {methodLabel}
+                    </Text>
+                  </View>
+                );
+              })()}
             </View>
           </View>
 
@@ -887,6 +1014,94 @@ export default function GarageOrderDetailScreen() {
             </View>
           )}
 
+          {/* Thao tác quản lý sửa chữa & thu tiền tại xưởng (Chủ gara tiếp quản sau khi giải phóng thợ/xe) */}
+          {data && data.status === 'TOW_TO_GARAGE' && (
+            <View style={[styles.card, { borderColor: '#fed7aa', backgroundColor: '#fff7ed' }]}>
+              <Text style={[styles.cardSectionTitle, { color: '#9a3412' }]}>
+                Quản lý sửa chữa tại xưởng
+              </Text>
+              <Text style={{ fontSize: 12.5, color: '#7c2d12', lineHeight: 18 }}>
+                Xe đã được bàn giao về gara và nhân viên/xe cứu hộ đã được giải phóng để nhận đơn mới. Chủ gara có thể tiếp tục cập nhật tiến độ, thêm phụ tùng phát sinh, hẹn ngày giao xe và chốt hoàn thành tại đây.
+              </Text>
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  backgroundColor: '#ea580c',
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                  marginTop: 2,
+                }}
+                activeOpacity={0.85}
+                onPress={() => {
+                  router.push({
+                    pathname: '/garage-owner/repair-progress',
+                    params: {
+                      id: String(data.id),
+                      fromOwner: '1',
+                      selectedServices: JSON.stringify(data.repairItems || []),
+                    },
+                  } as any);
+                }}
+              >
+                <Wrench size={15} color="#ffffff" strokeWidth={2.4} />
+                <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>
+                  Mở tiến độ sửa chữa tại xưởng
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {data && (data.status === 'COMPLETED' || data.status === 'AWAITING_PAYMENT') && (
+            <View style={[styles.card, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}>
+              <Text style={[styles.cardSectionTitle, { color: '#166534' }]}>
+                Thanh toán tại quầy Gara
+              </Text>
+              <Text style={{ fontSize: 12.5, color: '#14532d', lineHeight: 18 }}>
+                Đưa mã QR VietQR (PayOS) cho khách quét chuyển khoản tự động hoặc xác nhận đã thu đủ tiền mặt khi bàn giao xe.
+              </Text>
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  backgroundColor: '#2563eb',
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                  marginTop: 2,
+                }}
+                activeOpacity={0.85}
+                onPress={() => setQrModalVisible(true)}
+              >
+                <QrCode size={15} color="#ffffff" strokeWidth={2.4} />
+                <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>
+                  Hiện mã QR cho khách thanh toán
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  backgroundColor: '#16a34a',
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                }}
+                activeOpacity={0.85}
+                onPress={() => setCashModalVisible(true)}
+              >
+                <CheckCircle2 size={15} color="#ffffff" strokeWidth={2.4} />
+                <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>
+                  Xác nhận đã thu tiền mặt
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
           <View style={{ height: 20 }} />
         </ScrollView>
       )}
@@ -905,6 +1120,24 @@ export default function GarageOrderDetailScreen() {
           {!!viewPhoto && <Image source={{ uri: viewPhoto }} style={styles.lightboxImg} resizeMode="contain" />}
         </TouchableOpacity>
       </Modal>
+
+      <PayOSQrModal
+        visible={qrModalVisible}
+        requestId={data?.id ?? null}
+        orderCodeLabel={data?.code}
+        fallbackAmount={data?.totalAmount ?? ((data?.rescueFee || 0) + (data?.towingFee || 0) + (data?.serviceFee || 0))}
+        onClose={() => setQrModalVisible(false)}
+        onPaid={(updated) => setData(updated)}
+      />
+
+      <ConfirmCashModal
+        visible={cashModalVisible}
+        requestId={data?.id ?? null}
+        orderCode={data?.code}
+        amount={data?.totalAmount ?? ((data?.rescueFee || 0) + (data?.towingFee || 0) + (data?.serviceFee || 0))}
+        onClose={() => setCashModalVisible(false)}
+        onConfirmed={(updated) => setData(updated)}
+      />
     </View>
   );
 }

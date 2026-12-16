@@ -37,9 +37,12 @@ export interface IceServerDto {
 export const callApi = {
   // axiosClient interceptor trả về body (ApiResponse), nên res.data là payload bên trong.
 
-  /** Bắt đầu gọi cho `peer` (role của người nhận trong đơn). */
-  start: async (rescueRequestId: number, peer: ChatPeer): Promise<CallDto> => {
-    const res: any = await axiosClient.post('/calls', { rescueRequestId, peer });
+  /**
+   * Bắt đầu gọi cho `peer` (role của người nhận trong đơn). `peerUserId` (tuỳ chọn): người nhận phải đúng
+   * người này, sai thì backend báo lỗi thay vì gọi nhầm người khác cùng vai.
+   */
+  start: async (rescueRequestId: number, peer: ChatPeer, peerUserId?: number): Promise<CallDto> => {
+    const res: any = await axiosClient.post('/calls', { rescueRequestId, peer, peerUserId });
     return res.data;
   },
 

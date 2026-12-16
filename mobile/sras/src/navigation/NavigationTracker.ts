@@ -19,9 +19,9 @@ const OFF_ROUTE_FIXES = 3;
 const BACK_WINDOW_M = 40;
 const MIN_FORWARD_WINDOW_M = 300;
 const BEARING_LOOKAHEAD_M = 20;
-// Dưới tốc độ này la bàn GPS không đáng tin.
-const MIN_HEADING_SPEED_MPS = 1;
-const MIN_MOVE_FOR_BEARING_M = 3;
+// Dưới tốc độ này la bàn GPS không đáng tin nếu không có cảm biến la bàn riêng.
+const MIN_HEADING_SPEED_MPS = 0.5;
+const MIN_MOVE_FOR_BEARING_M = 2;
 
 export interface GpsFix extends LatLng {
   heading?: number | null;
@@ -63,6 +63,7 @@ export class NavigationTracker {
   private anchored = false;
   private offRouteFixes = 0;
   private lastFix: GpsFix | null = null;
+  private bearingFix: GpsFix | null = null;
   private lastBearing = 0;
   private lastRemainingSec = 0;
 
@@ -83,6 +84,7 @@ export class NavigationTracker {
     this.anchored = false;
     this.offRouteFixes = 0;
     this.lastFix = null;
+    this.bearingFix = null;
     this.lastRemainingSec = 0;
   }
 
@@ -97,6 +99,7 @@ export class NavigationTracker {
     this.alongM = 0;
     this.anchored = false;
     this.offRouteFixes = 0;
+    this.bearingFix = null;
     this.lastRemainingSec = route.durationSec;
   }
 
@@ -135,7 +138,7 @@ export class NavigationTracker {
       // GPS nhiễu lùi vài mét thì giữ nguyên, xe không chạy giật lùi trên tuyến.
       this.alongM = Math.max(this.alongM, projection.alongM);
     }
-    return this.onRouteFrame(route);
+    return this.onRouteFrame(route, fix);
   }
 
   /** [từ, tới, vị trí dự kiến] trên tuyến cho điểm GPS này. */
@@ -156,9 +159,27 @@ export class NavigationTracker {
     return distanceM(this.lastFix, fix);
   }
 
-  private onRouteFrame(route: RouteIndex): NavFrame {
+  private onRouteFrame(route: RouteIndex, fix: GpsFix): NavFrame {
     const point = pointAlong(route, this.alongM);
-    this.lastBearing = bearingDeg(point, pointAlong(route, this.alongM + BEARING_LOOKAHEAD_M));
+    const geomBearing = bearingDeg(point, pointAlong(route, this.alongM + BEARING_LOOKAHEAD_M));
+
+    // Cập nhật hướng di chuyển theo thứ tự ưu tiên:
+    // 1. Heading thực tế từ cảm biến la bàn hoặc GPS của thiết bị (khi xoay máy hoặc rẽ)
+    if (fix.heading != null && fix.heading >= 0) {
+      this.lastBearing = fix.heading;
+      this.bearingFix = fix;
+    }
+    // 2. Hướng tính từ chuyển động thực tế tích luỹ giữa các điểm GPS
+    else if (this.bearingFix && distanceM(this.bearingFix, fix) >= MIN_MOVE_FOR_BEARING_M) {
+      this.lastBearing = bearingDeg(this.bearingFix, fix);
+      this.bearingFix = fix;
+    }
+    // 3. Nếu chưa có chuyển động đủ lớn hoặc mới khởi tạo, lấy theo góc cung đường
+    else if (!this.anchored || this.lastBearing === 0) {
+      this.lastBearing = geomBearing;
+      if (!this.bearingFix) this.bearingFix = fix;
+    }
+
     const remainingM = Math.max(0, route.totalM - this.alongM);
     this.lastRemainingSec = route.totalM > 0 ? (this.durationSec * remainingM) / route.totalM : 0;
     return {
@@ -188,11 +209,20 @@ export class NavigationTracker {
   }
 
   private bearingFromMotion(fix: GpsFix): number {
-    if (fix.heading != null && fix.heading >= 0 && (fix.speed ?? 0) >= MIN_HEADING_SPEED_MPS) {
+    if (fix.heading != null && fix.heading >= 0) {
+      this.lastBearing = fix.heading;
+      this.bearingFix = fix;
       return fix.heading;
     }
-    if (this.lastFix && distanceM(this.lastFix, fix) >= MIN_MOVE_FOR_BEARING_M) {
-      return bearingDeg(this.lastFix, fix);
+    if (this.bearingFix) {
+      const d = distanceM(this.bearingFix, fix);
+      if (d >= MIN_MOVE_FOR_BEARING_M) {
+        this.lastBearing = bearingDeg(this.bearingFix, fix);
+        this.bearingFix = fix;
+        return this.lastBearing;
+      }
+    } else {
+      this.bearingFix = fix;
     }
     return this.lastBearing;
   }

@@ -50,7 +50,13 @@ export interface RescueRequestItemDto {
   quantity?: number;
   amount?: number;
   done?: boolean;
+  note?: string;
   status?: 'PENDING' | 'APPROVED' | 'REJECTED' | string;
+  phase?: 'ONSITE' | 'AT_GARAGE' | string;
+  approvedBy?: 'CUSTOMER' | 'STAFF_VERIFIED' | 'STAFF_REJECTED' | string;
+  approvalNote?: string | null;
+  evidencePhotoUrl?: string | null;
+  respondedAt?: string | null;
   serviceId?: number;
 }
 
@@ -67,11 +73,13 @@ export interface RescueRequestDto {
   rescueFee?: number;
   totalAmount?: number;
   dispatchDistanceKm?: number;
-  customer?: { id: number; name: string; phone: string } | null;
+  contactPhone?: string;
+  customer?: { id: number; name: string; phone: string; avatarUrl?: string | null } | null;
   createdAt?: string;
   enRouteAt?: string;
   arrivedAt?: string;
   completedAt?: string;
+  estimatedCompletionAt?: string | null;
   rescuerLat?: number | null;
   rescuerLng?: number | null;
   rescuerLocationAt?: string | null;
@@ -93,6 +101,7 @@ export interface RescueRequestDto {
     ratingCount?: number | null;
     lat?: number;
     lng?: number;
+    avatarUrl?: string | null;
   } | null;
   staff?: {
     id: number;
@@ -102,6 +111,7 @@ export interface RescueRequestDto {
     rating?: number | null;
     /** Số lượt đánh giá thật. */
     ratingCount?: number | null;
+    avatarUrl?: string | null;
   } | null;
   rescueVehicle?: { id: number; licensePlate: string; vehicleKind?: string } | null;
   photos?: string[];
@@ -109,6 +119,8 @@ export interface RescueRequestDto {
   diagnosisPhotos?: string[];
   paymentMethod?: 'CASH' | 'BANK_TRANSFER';
   cashConfirmedByCustomer?: boolean;
+  cashSettled?: boolean;
+  cashSettledAt?: string;
   inspectionFee?: number;
   repairFee?: number;
   towingFee?: number;
@@ -232,8 +244,8 @@ export const rescueApi = {
   },
 
   // Nhân viên/gara đẩy vị trí xe cứu hộ theo thời gian thực.
-  updateLocation: async (id: number, lat: number, lng: number): Promise<RescueRequestDto> => {
-    const res: any = await axiosClient.post(`/rescue-requests/${id}/location`, { lat, lng });
+  updateLocation: async (id: number, lat: number, lng: number, heading?: number): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/location`, { lat, lng, heading });
     return res.data;
   },
 
@@ -270,12 +282,19 @@ export const rescueApi = {
     return (res?.data ?? res) as RescueRequestDto;
   },
 
-  // Nhân viên: đơn đang được gán cho mình (null nếu không có).
+  // Nhân viên: đơn cứu hộ hiện trường đang được gán cho mình (null nếu không có).
   staffActive: async (): Promise<RescueRequestDto | null> => {
     const res: any = await axiosClient.get('/rescue-requests/staff/active');
     if (!res) return null;
     const payload = res.data !== undefined ? res.data : res;
     return payload && payload.id ? (payload as RescueRequestDto) : null;
+  },
+
+  // Nhân viên: danh sách các đơn đã kéo về xưởng đang sửa / chờ thanh toán tại xưởng.
+  staffWorkshop: async (): Promise<RescueRequestDto[]> => {
+    const res: any = await axiosClient.get('/rescue-requests/staff/workshop');
+    const data = res?.data ?? res;
+    return Array.isArray(data) ? (data as RescueRequestDto[]) : [];
   },
 
   // Đẩy trạng thái tuần tự: EN_ROUTE / ARRIVED / COMPLETED.
@@ -284,21 +303,9 @@ export const rescueApi = {
     return (res?.data ?? res) as RescueRequestDto;
   },
 
-  // Khách thanh toán chuyển khoản (mock trừ ngân hàng) → PAID.
-  payTransfer: async (id: number): Promise<RescueRequestDto> => {
-    const res: any = await axiosClient.post(`/rescue-requests/${id}/pay`);
-    return (res?.data ?? res) as RescueRequestDto;
-  },
-
   // Nhân viên/gara xác nhận đã nhận tiền mặt → PAID.
   confirmCash: async (id: number): Promise<RescueRequestDto> => {
     const res: any = await axiosClient.post(`/rescue-requests/${id}/confirm-cash`);
-    return (res?.data ?? res) as RescueRequestDto;
-  },
-
-  // Khách hàng xác nhận chọn thanh toán bằng tiền mặt trực tiếp cho thợ.
-  selectCash: async (id: number): Promise<RescueRequestDto> => {
-    const res: any = await axiosClient.post(`/rescue-requests/${id}/select-cash`);
     return (res?.data ?? res) as RescueRequestDto;
   },
 
@@ -338,8 +345,89 @@ export const rescueApi = {
     quantity?: number;
     serviceId?: number;
     note?: string;
+    requiresApproval?: boolean;
   }): Promise<RescueRequestDto> => {
     const res: any = await axiosClient.post(`/rescue-requests/${id}/add-item`, payload);
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Thợ xóa hạng mục sửa chữa phát sinh (lỡ thêm nhầm)
+  deleteRepairItem: async (id: number, itemId: number): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.delete(`/rescue-requests/${id}/items/${itemId}`);
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Cập nhật thời gian dự kiến hoàn thành sửa chữa (hẹn giờ bàn giao xe)
+  updateEstimatedCompletion: async (
+    id: number,
+    payload: string | { estimatedCompletionAt: string }
+  ): Promise<RescueRequestDto> => {
+    const estimatedCompletionAt = typeof payload === 'string' ? payload : payload.estimatedCompletionAt;
+    const res: any = await axiosClient.put(`/rescue-requests/${id}/estimated-completion`, {
+      estimatedCompletionAt,
+    });
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Khách hàng đồng ý duyệt phụ tùng phát sinh giá trị cao tại xưởng
+  approveRepairItem: async (id: number, itemId: number): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/items/${itemId}/approve`);
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Khách hàng từ chối phụ tùng phát sinh
+  rejectRepairItem: async (id: number, itemId: number): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/items/${itemId}/reject`);
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Thợ xác nhận phụ tùng theo thỏa thuận trực tiếp / qua điện thoại kèm bằng chứng
+  staffConfirmRepairItem: async (
+    id: number,
+    itemId: number,
+    payload?: { note?: string; evidencePhotoUrl?: string }
+  ): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/items/${itemId}/staff-confirm`, payload || {});
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Thợ hủy bỏ / từ chối hạng mục phát sinh (do khách không đồng ý hoặc không làm nữa)
+  staffRejectRepairItem: async (
+    id: number,
+    itemId: number,
+    payload?: { note?: string }
+  ): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/items/${itemId}/staff-reject`, payload || {});
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Khách hàng duyệt TOÀN BỘ phụ tùng phát sinh tại xưởng
+  approveAllRepairItems: async (id: number): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/items/approve-all`);
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Khách hàng từ chối TOÀN BỘ phụ tùng phát sinh tại xưởng
+  rejectAllRepairItems: async (id: number): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/items/reject-all`);
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Thợ xác nhận TOÀN BỘ phụ tùng theo thỏa thuận trực tiếp kèm bằng chứng
+  staffConfirmAllRepairItems: async (
+    id: number,
+    payload?: { note?: string; evidencePhotoUrl?: string }
+  ): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/items/staff-confirm-all`, payload || {});
+    return (res?.data ?? res) as RescueRequestDto;
+  },
+
+  // Thợ hủy bỏ / từ chối TOÀN BỘ hạng mục phát sinh tại xưởng
+  staffRejectAllRepairItems: async (
+    id: number,
+    payload?: { note?: string }
+  ): Promise<RescueRequestDto> => {
+    const res: any = await axiosClient.post(`/rescue-requests/${id}/items/staff-reject-all`, payload || {});
     return (res?.data ?? res) as RescueRequestDto;
   },
 

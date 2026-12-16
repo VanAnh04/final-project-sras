@@ -43,6 +43,9 @@ import {
 import { garageApi, NearbyGarageDto } from '../../api/garageApi';
 import { rescueApi, VehicleType, CheckDepositStatusDto } from '../../api/rescueApi';
 import { resolveGarageCover } from '../../utils/garageMedia';
+import CustomAlert, { AlertType } from '../../components/ui/CustomAlert';
+import { useAuth } from '../../contexts/AuthContext';
+import { PhoneVerificationModal } from '../../components/PhoneVerificationModal';
 
 const BRAND = '#ea580c';
 const BRAND_DEEP = '#c2410c';
@@ -93,6 +96,24 @@ export default function RescueGarageSelectScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [depositCheck, setDepositCheck] = useState<CheckDepositStatusDto | null>(null);
+  const { user } = useAuth();
+  const [showPhoneVerifyModal, setShowPhoneVerifyModal] = useState(false);
+  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    visible: boolean;
+    type: AlertType;
+    title: string;
+    message: string;
+    confirmText?: string;
+    cancelText?: string;
+    onConfirm?: () => void;
+  }>({
+    visible: false,
+    type: 'info',
+    title: '',
+    message: '',
+  });
+  const closeConfirmModal = () => setConfirmModal((prev) => ({ ...prev, visible: false }));
 
   useEffect(() => {
     rescueApi
@@ -234,10 +255,13 @@ export default function RescueGarageSelectScreen() {
 
     if (!garage.available) {
       if (garage.availabilityStatus === 'LOW_BALANCE') {
-        Alert.alert(
-          'Gara chưa sẵn sàng tiếp nhận',
-          `${garage.name} hiện chưa đủ điều kiện tiếp nhận ca cứu hộ mới. Vui lòng chọn Gara khác đang sẵn sàng.`
-        );
+        setConfirmModal({
+          visible: true,
+          type: 'warning',
+          title: 'Gara chưa sẵn sàng tiếp nhận',
+          message: `${garage.name} hiện chưa đủ điều kiện tiếp nhận ca cứu hộ mới. Vui lòng chọn Gara khác đang sẵn sàng.`,
+          confirmText: 'Đã hiểu',
+        });
         return;
       }
 
@@ -248,34 +272,35 @@ export default function RescueGarageSelectScreen() {
             ? 'hiện đang hết xe cứu hộ rảnh phù hợp với phương tiện của bạn'
             : 'hiện đang bận phục vụ';
 
-      Alert.alert(
-        `Gara đang bận phục vụ`,
-        `${garage.name} ${reason}.\n\nThời gian tiếp nhận có thể lâu hơn hoặc gara có thể từ chối ca này. Bạn vẫn muốn gửi yêu cầu tới gara?`,
-        [
-          { text: 'Chọn Gara khác', style: 'cancel' },
-          {
-            text: 'Vẫn gửi yêu cầu',
-            onPress: () => confirmSubmit(garage.id),
-          },
-        ]
-      );
+      setConfirmModal({
+        visible: true,
+        type: 'warning',
+        title: 'Gara đang bận phục vụ',
+        message: `${garage.name} ${reason}.\n\nThời gian tiếp nhận có thể lâu hơn hoặc gara có thể từ chối ca này. Bạn vẫn muốn gửi yêu cầu tới gara?`,
+        cancelText: 'Chọn Gara khác',
+        confirmText: 'Vẫn gửi yêu cầu',
+        onConfirm: () => confirmSubmit(garage.id),
+      });
       return;
     }
 
-    Alert.alert(
-      `Gửi yêu cầu tới Gara?`,
-      `Bạn đang chọn ${garage.name}.\nGara đang sẵn sàng cả thợ và xe cứu hộ, sẽ có 90 giây để phản hồi tiếp nhận.\n\nPhí di chuyển, kiểm tra xe: ${feeText}`,
-      [
-        { text: 'Chọn lại', style: 'cancel' },
-        {
-          text: 'Xác nhận gửi',
-          onPress: () => confirmSubmit(garage.id),
-        },
-      ]
-    );
+    setConfirmModal({
+      visible: true,
+      type: 'info',
+      title: 'Gửi yêu cầu tới Gara?',
+      message: `Bạn đang chọn ${garage.name}.\nGara đang sẵn sàng cả thợ và xe cứu hộ, sẽ có 90 giây để phản hồi tiếp nhận.\n\nPhí di chuyển, kiểm tra xe: ${feeText}`,
+      cancelText: 'Chọn lại',
+      confirmText: 'Xác nhận gửi',
+      onConfirm: () => confirmSubmit(garage.id),
+    });
   };
 
   const confirmSubmit = async (garageId: number) => {
+    if (!user?.phone || !user?.isPhoneVerified) {
+      setPendingAction(() => () => confirmSubmit(garageId));
+      setShowPhoneVerifyModal(true);
+      return;
+    }
     try {
       setSubmitting(true);
       const res = await rescueApi.create({
@@ -285,7 +310,7 @@ export default function RescueGarageSelectScreen() {
         pickupLng: lng,
         pickupAddress: params.address || undefined,
         issueType: params.issueType || undefined,
-        contactPhone: params.contactPhone || undefined,
+        contactPhone: params.contactPhone || user?.phone || undefined,
         paymentMethod: (params.paymentMethod as any) || 'CASH',
         customerVehicleId: params.customerVehicleId ? parseInt(params.customerVehicleId, 10) : undefined,
         photoUrls: parsedPhotoUrls,
@@ -297,10 +322,53 @@ export default function RescueGarageSelectScreen() {
         params: { id: String(res.id) },
       } as any);
     } catch (e: any) {
+      const msg = e?.response?.data?.message || e?.message || '';
+      if (msg.includes('xác thực số điện thoại')) {
+        setPendingAction(() => () => confirmSubmit(garageId));
+        setShowPhoneVerifyModal(true);
+        return;
+      }
       Alert.alert(
         'Không thể gửi yêu cầu',
-        e?.response?.data?.message || e?.message || 'Vui lòng thử lại sau.'
+        msg || 'Vui lòng thử lại sau.'
       );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const executeEmergencySubmit = async () => {
+    if (!user?.phone || !user?.isPhoneVerified) {
+      setPendingAction(() => () => executeEmergencySubmit());
+      setShowPhoneVerifyModal(true);
+      return;
+    }
+    try {
+      setSubmitting(true);
+      const res = await rescueApi.create({
+        vehicleType,
+        symptom: params.symptom || 'Cần cứu hộ khẩn cấp',
+        pickupLat: lat,
+        pickupLng: lng,
+        pickupAddress: params.address || undefined,
+        issueType: params.issueType || undefined,
+        contactPhone: params.contactPhone || user?.phone || undefined,
+        paymentMethod: (params.paymentMethod as any) || 'CASH',
+        customerVehicleId: params.customerVehicleId ? parseInt(params.customerVehicleId, 10) : undefined,
+        photoUrls: parsedPhotoUrls,
+      });
+      router.replace({
+        pathname: '/customer/rescue-tracking',
+        params: { id: String(res.id) },
+      } as any);
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || '';
+      if (msg.includes('xác thực số điện thoại')) {
+        setPendingAction(() => () => executeEmergencySubmit());
+        setShowPhoneVerifyModal(true);
+        return;
+      }
+      Alert.alert('Không thể gửi yêu cầu', msg || 'Thử lại');
     } finally {
       setSubmitting(false);
     }
@@ -314,34 +382,19 @@ export default function RescueGarageSelectScreen() {
         { text: 'Huỷ', style: 'cancel' },
         {
           text: 'Gửi cứu hộ khẩn cấp',
-          onPress: async () => {
-            try {
-              setSubmitting(true);
-              const res = await rescueApi.create({
-                vehicleType,
-                symptom: params.symptom || 'Cần cứu hộ khẩn cấp',
-                pickupLat: lat,
-                pickupLng: lng,
-                pickupAddress: params.address || undefined,
-                issueType: params.issueType || undefined,
-                contactPhone: params.contactPhone || undefined,
-                paymentMethod: (params.paymentMethod as any) || 'CASH',
-                customerVehicleId: params.customerVehicleId ? parseInt(params.customerVehicleId, 10) : undefined,
-                photoUrls: parsedPhotoUrls,
-              });
-              router.replace({
-                pathname: '/customer/rescue-tracking',
-                params: { id: String(res.id) },
-              } as any);
-            } catch (err: any) {
-              Alert.alert('Không thể gửi yêu cầu', err?.response?.data?.message || err?.message || 'Thử lại');
-            } finally {
-              setSubmitting(false);
-            }
-          },
+          onPress: () => executeEmergencySubmit(),
         },
       ]
     );
+  };
+
+  const handlePhoneVerified = () => {
+    setShowPhoneVerifyModal(false);
+    if (pendingAction) {
+      const act = pendingAction;
+      setPendingAction(null);
+      act();
+    }
   };
 
   return (
@@ -876,6 +929,32 @@ export default function RescueGarageSelectScreen() {
           </View>
         </View>
       )}
+
+      <CustomAlert
+        visible={confirmModal.visible}
+        type={confirmModal.type}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmText={confirmModal.confirmText}
+        cancelText={confirmModal.cancelText}
+        onCancel={closeConfirmModal}
+        onClose={closeConfirmModal}
+        onConfirm={() => {
+          const action = confirmModal.onConfirm;
+          closeConfirmModal();
+          action?.();
+        }}
+      />
+
+      <PhoneVerificationModal
+        visible={showPhoneVerifyModal}
+        initialPhone={params.contactPhone ? String(params.contactPhone).trim() : undefined}
+        onClose={() => {
+          setShowPhoneVerifyModal(false);
+          setPendingAction(null);
+        }}
+        onSuccess={handlePhoneVerified}
+      />
     </View>
   );
 }

@@ -53,6 +53,15 @@ export interface GarageServiceItemDto {
   holidaySurgeEnabled?: boolean;
   holidaySurgePercent?: number;
   isConfigured?: boolean;
+  itemType?: 'LABOR' | 'PART' | string;
+  unitLabel?: string;
+  inventoryItemId?: number | null;
+  onHandQty?: number | null;
+  reservedQty?: number | null;
+  availableQty?: number | null;
+  minStockQty?: number | null;
+  lowStock?: boolean;
+  outOfStock?: boolean;
 }
 
 export interface GarageRatingDto {
@@ -138,6 +147,13 @@ export interface GarageStaffDto {
   ratingCount?: number | null;
   /** Mật khẩu khởi tạo ngẫu nhiên trả về khi vừa tạo tài khoản thợ mới. */
   tempPassword?: string;
+  invitationStatus?: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+  isNewUser?: boolean;
+  unsettledCash?: number;
+  unsettledCashOrdersCount?: number;
+  garageName?: string;
+  garageAddress?: string;
+  garagePhone?: string;
 }
 
 export interface RescueVehicleDto {
@@ -147,6 +163,10 @@ export interface RescueVehicleDto {
   imageUrl?: string | null;
   status?: string;
   isActive?: boolean;
+  aiVerificationStatus?: 'VERIFIED' | 'WARNING' | 'REJECTED' | 'UNVERIFIED';
+  aiDetectedPlate?: string;
+  aiConfidenceScore?: number;
+  aiNotes?: string;
 }
 
 export interface CreateStaffPayload {
@@ -223,6 +243,25 @@ export const garageApi = {
     const res: any = await axiosClient.post('/garages/me/staff', payload);
     return res.data;
   },
+  getPendingStaffInvitation: async (): Promise<GarageStaffDto | null> => {
+    const res: any = await axiosClient.get('/garages/staff-invitation/pending');
+    return res.data;
+  },
+  acceptStaffInvitation: async (staffId: number, payload?: { newPassword?: string }): Promise<void> => {
+    await axiosClient.post(`/garages/staff-invitation/${staffId}/accept`, payload || {});
+  },
+  rejectStaffInvitation: async (staffId: number): Promise<void> => {
+    await axiosClient.post(`/garages/staff-invitation/${staffId}/reject`);
+  },
+  // Quyết toán tiền mặt thợ nộp cho chủ gara
+  getUnsettledCashOrders: async (staffId: number): Promise<any[]> => {
+    const res: any = await axiosClient.get(`/garages/me/staff/${staffId}/unsettled-cash-orders`);
+    return res.data || [];
+  },
+  settleStaffCash: async (staffId: number, orderIds?: number[]): Promise<any> => {
+    const res: any = await axiosClient.post(`/garages/me/staff/${staffId}/settle-cash`, orderIds && orderIds.length > 0 ? { orderIds } : {});
+    return res.data;
+  },
 
   // Xe cứu hộ
   listVehicles: async (): Promise<RescueVehicleDto[]> => {
@@ -230,7 +269,11 @@ export const garageApi = {
     return res.data;
   },
   createVehicle: async (licensePlate: string, vehicleKind: string, imageUrl?: string): Promise<RescueVehicleDto> => {
-    const res: any = await axiosClient.post('/garages/me/rescue-vehicles', { licensePlate, vehicleKind, imageUrl });
+    const res: any = await axiosClient.post(
+      '/garages/me/rescue-vehicles',
+      { licensePlate, vehicleKind, imageUrl },
+      { timeout: 45000 }
+    );
     return res.data;
   },
   deleteVehicle: async (id: number): Promise<void> => {
@@ -283,6 +326,39 @@ export const garageApi = {
   getPublicServices: async (garageId: number): Promise<GarageServiceItemDto[]> => {
     const res: any = await axiosClient.get(`/garages/${garageId}/services`);
     return res.data || [];
+  },
+
+  // Quản lý Kho Phụ tùng & Vật tư Gara
+  getMyInventory: async (): Promise<any> => {
+    const res: any = await axiosClient.get('/garages/me/inventory');
+    return res?.data || res;
+  },
+  createInventoryItem: async (payload: any): Promise<any> => {
+    const res: any = await axiosClient.post('/garages/me/inventory/items', payload);
+    return res?.data || res;
+  },
+  updateInventoryItem: async (itemId: number, payload: any): Promise<any> => {
+    const res: any = await axiosClient.put(`/garages/me/inventory/items/${itemId}`, payload);
+    return res?.data || res;
+  },
+  adjustInventoryStock: async (
+    itemId: number,
+    payload: {
+      txType: 'INBOUND' | 'ADJUSTMENT' | 'DAMAGED';
+      quantity: number;
+      unitCost?: number;
+      sellingPrice?: number;
+      minStockQty?: number;
+      supplierName?: string;
+      note?: string;
+    }
+  ): Promise<any> => {
+    const res: any = await axiosClient.post(`/garages/me/inventory/items/${itemId}/adjust`, payload);
+    return res?.data || res;
+  },
+  syncInventoryCatalog: async (): Promise<any> => {
+    const res: any = await axiosClient.post('/garages/me/inventory/sync-catalog');
+    return res?.data || res;
   },
 
   // Đánh giá của Gara (lấy đánh giá thật từ hệ thống)

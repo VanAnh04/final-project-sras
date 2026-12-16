@@ -265,11 +265,25 @@ export default function ComplaintsPage() {
     fetchComplaints();
   }, [fetchComplaints]);
 
+  // Tính đúng mức đề xuất 30% theo cước (không bị kẹt mức sàn cũ 20.000đ = 100% cước với các đơn 20k cũ trong DB)
+  const getEffectiveSuggestedAmount = (c: ComplaintDto | null | undefined): number => {
+    if (!c) return 0;
+    const baseFee = c.orderRescueFee || c.orderTotalAmount || 0;
+    if (baseFee > 0) {
+      const exact30 = Math.round(baseFee * 0.3);
+      if (c.suggestedCompensationAmount != null && c.suggestedCompensationAmount <= exact30) {
+        return c.suggestedCompensationAmount;
+      }
+      return exact30;
+    }
+    return c.suggestedCompensationAmount || 0;
+  };
+
   const handleOpenDetail = (item: ComplaintDto) => {
     setSelectedComplaint(item);
     setResolvingStatus(item.status === 'OPEN' ? 'IN_REVIEW' : item.status);
     setResolutionText(item.resolution || '');
-    setCompensationAmount(item.approvedCompensationAmount ?? item.suggestedCompensationAmount ?? '');
+    setCompensationAmount(item.approvedCompensationAmount ?? getEffectiveSuggestedAmount(item));
     setActionSuccessMsg('');
     setActionErrorMsg('');
   };
@@ -567,10 +581,10 @@ export default function ComplaintsPage() {
                             {item.status === 'RESOLVED' ? (
                               <div className="text-[11px] leading-tight">
                                 <span className="font-extrabold text-emerald-700 block">
-                                  Đã hoàn: +{formatVnd(item.approvedCompensationAmount || item.suggestedCompensationAmount)}
+                                  Đã hoàn: +{formatVnd(item.approvedCompensationAmount ?? getEffectiveSuggestedAmount(item))}
                                 </span>
                                 <span className="font-bold text-rose-600 block text-[10px]">
-                                  Trừ Ví tổng: -{formatVnd(item.approvedCompensationAmount || item.suggestedCompensationAmount)}
+                                  Trừ Ví tổng: -{formatVnd(item.approvedCompensationAmount ?? getEffectiveSuggestedAmount(item))}
                                 </span>
                               </div>
                             ) : item.status === 'REJECTED' ? (
@@ -579,7 +593,7 @@ export default function ComplaintsPage() {
                               </div>
                             ) : (
                               <div className="text-[11px] font-bold text-amber-800">
-                                Đề xuất hoàn: {formatVnd(item.suggestedCompensationAmount)}
+                                Đề xuất hoàn: {formatVnd(getEffectiveSuggestedAmount(item))}
                               </div>
                             )}
                           </div>
@@ -820,12 +834,36 @@ export default function ComplaintsPage() {
                         {formatVnd(selectedComplaint.orderTotalAmount || selectedComplaint.orderRescueFee)}
                       </span>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200">
-                      <span className="text-amber-800 font-medium block">Đề xuất bồi hoàn 30% xăng xe:</span>
-                      <span className="text-lg font-black text-amber-700 mt-0.5 block">
-                        {formatVnd(selectedComplaint.suggestedCompensationAmount)}
-                      </span>
-                    </div>
+                    {(() => {
+                      const effectiveSuggested = getEffectiveSuggestedAmount(selectedComplaint);
+                      const parsedInput =
+                        compensationAmount !== '' && !Number.isNaN(Number(compensationAmount))
+                          ? Math.max(0, Number(compensationAmount))
+                          : effectiveSuggested;
+                      const displayCompAmount = isResolved
+                        ? (selectedComplaint.approvedCompensationAmount ?? effectiveSuggested)
+                        : parsedInput;
+                      const isCustomAmount = !isResolved && displayCompAmount !== effectiveSuggested;
+                      return (
+                        <div className={`p-3.5 rounded-xl border ${isResolved ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}`}>
+                          <span className={`font-medium block ${isResolved ? 'text-emerald-800' : 'text-amber-800'}`}>
+                            {isResolved
+                              ? 'Số tiền bồi hoàn đã duyệt:'
+                              : isCustomAmount
+                                ? 'Số tiền bồi hoàn (Admin điều chỉnh):'
+                                : 'Đề xuất bồi hoàn 30% xăng xe:'}
+                          </span>
+                          <span className={`text-lg font-black mt-0.5 block ${isResolved ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            {formatVnd(displayCompAmount)}
+                          </span>
+                          {isCustomAmount && (
+                            <span className="text-[11px] text-amber-700/80 font-medium block mt-0.5">
+                              Mức đề xuất 30%: {formatVnd(effectiveSuggested)}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Địa chỉ & Triệu chứng sự cố */}
@@ -980,9 +1018,9 @@ export default function ComplaintsPage() {
                   </div>
 
                   {/* 2 Cột Đối Soát */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs items-stretch">
                     {/* Cột trái: Phía Thợ cứu hộ / Gara */}
-                    <div className="bg-white p-4 rounded-xl border border-amber-200 shadow-2xs space-y-2">
+                    <div className="bg-white p-4 rounded-xl border border-amber-200 shadow-2xs flex flex-col gap-2.5">
                       <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                         <span className="font-black text-slate-900 text-xs flex items-center gap-1.5">
                           <Camera className="w-4 h-4 text-amber-600" />
@@ -995,12 +1033,12 @@ export default function ComplaintsPage() {
                         )}
                       </div>
 
-                      <p className="text-slate-800 font-medium leading-relaxed bg-amber-50/50 p-3 rounded-lg border border-amber-100 italic">
+                      <p className="flex-1 text-slate-800 font-medium leading-relaxed bg-amber-50/50 p-3 rounded-lg border border-amber-100 italic">
                         "{selectedComplaint.content}"
                       </p>
 
                       {selectedComplaint.attachmentUrl ? (
-                        <div>
+                        <div className="mt-auto">
                           <span className="text-slate-500 text-[11px] font-bold block mb-1.5">
                             Ảnh hiện trường chụp lúc báo bom đơn (Click để phóng to):
                           </span>
@@ -1012,14 +1050,14 @@ export default function ComplaintsPage() {
                           />
                         </div>
                       ) : (
-                        <div className="p-3 bg-slate-50 rounded-lg text-slate-400 text-center italic">
+                        <div className="mt-auto h-44 flex items-center justify-center p-3 bg-slate-50 rounded-xl border border-slate-100 text-slate-400 text-center italic">
                           Thợ không đính kèm ảnh hiện trường
                         </div>
                       )}
                     </div>
 
                     {/* Cột phải: Phía Khách hàng giải trình */}
-                    <div className="bg-white p-4 rounded-xl border border-amber-200 shadow-2xs space-y-2">
+                    <div className="bg-white p-4 rounded-xl border border-amber-200 shadow-2xs flex flex-col gap-2.5">
                       <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                         <span className="font-black text-slate-900 text-xs flex items-center gap-1.5">
                           <User className="w-4 h-4 text-blue-600" />
@@ -1034,12 +1072,12 @@ export default function ComplaintsPage() {
 
                       {selectedComplaint.customerCounterExplanation ? (
                         <>
-                          <p className="text-slate-800 font-medium leading-relaxed bg-blue-50/50 p-3 rounded-lg border border-blue-100 italic">
+                          <p className="flex-1 text-slate-800 font-medium leading-relaxed bg-blue-50/50 p-3 rounded-lg border border-blue-100 italic">
                             "{selectedComplaint.customerCounterExplanation}"
                           </p>
 
                           {selectedComplaint.customerCounterAttachmentUrl ? (
-                            <div>
+                            <div className="mt-auto">
                               <span className="text-slate-500 text-[11px] font-bold block mb-1.5">
                                 Ảnh khách cung cấp đối chứng (Click để phóng to):
                               </span>
@@ -1051,13 +1089,13 @@ export default function ComplaintsPage() {
                               />
                             </div>
                           ) : (
-                            <div className="p-3 bg-slate-50 rounded-lg text-slate-400 text-center italic">
+                            <div className="mt-auto h-44 flex items-center justify-center p-3 bg-slate-50 rounded-xl border border-slate-100 text-slate-400 text-center italic">
                               Khách không đính kèm hình ảnh
                             </div>
                           )}
                         </>
                       ) : (
-                        <div className="p-8 bg-amber-50/60 rounded-xl border border-amber-200/80 text-center space-y-1">
+                        <div className="flex-1 flex flex-col items-center justify-center p-8 bg-amber-50/60 rounded-xl border border-amber-200/80 text-center space-y-1">
                           <span className="block font-bold text-amber-900 text-sm">Khách chưa gửi giải trình</span>
                           <p className="text-[11px] text-amber-800/80 leading-relaxed">
                             Hệ thống đã gửi cảnh báo nhưng khách hàng chưa nhập ý kiến phản hồi hoặc đã quá thời hạn giải trình.
@@ -1076,7 +1114,7 @@ export default function ComplaintsPage() {
                           Số tiền bồi hoàn xăng xe đã duyệt & giải ngân vào Ví tiền mặt Gara:
                         </label>
                         <span className="text-base font-black text-emerald-700">
-                          +{formatVnd(selectedComplaint.approvedCompensationAmount || selectedComplaint.suggestedCompensationAmount)}
+                          +{formatVnd(selectedComplaint.approvedCompensationAmount ?? getEffectiveSuggestedAmount(selectedComplaint))}
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-xs font-bold text-rose-700 bg-white/90 p-2.5 rounded-lg border border-rose-200 shadow-2xs">
@@ -1084,7 +1122,7 @@ export default function ComplaintsPage() {
                           <span>⛽ Số tiền trích trừ từ Ví tổng Hệ Thống (System Wallet):</span>
                         </span>
                         <span className="text-sm font-black text-rose-600">
-                          -{formatVnd(selectedComplaint.approvedCompensationAmount || selectedComplaint.suggestedCompensationAmount)}
+                          -{formatVnd(selectedComplaint.approvedCompensationAmount ?? getEffectiveSuggestedAmount(selectedComplaint))}
                         </span>
                       </div>
                       <p className="text-[11px] text-emerald-800 leading-normal">
@@ -1098,13 +1136,13 @@ export default function ComplaintsPage() {
                           Số tiền bồi hoàn xăng xe giải ngân vào Ví tiền mặt Gara:
                         </label>
                         <span className="text-xs text-amber-800 font-bold">
-                          Mức hệ thống đề xuất (30% cước): {formatVnd(selectedComplaint.suggestedCompensationAmount)}
+                          Mức hệ thống đề xuất (30% cước): {formatVnd(getEffectiveSuggestedAmount(selectedComplaint))}
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
                         <input
                           type="number"
-                          step={5000}
+                          step={1000}
                           min={0}
                           value={compensationAmount}
                           onChange={(e) => setCompensationAmount(e.target.value)}
@@ -1113,7 +1151,7 @@ export default function ComplaintsPage() {
                         />
                         <button
                           type="button"
-                          onClick={() => setCompensationAmount(selectedComplaint.suggestedCompensationAmount || 0)}
+                          onClick={() => setCompensationAmount(getEffectiveSuggestedAmount(selectedComplaint))}
                           className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg border border-slate-200 transition"
                         >
                           Dùng số đề xuất
@@ -1214,7 +1252,7 @@ export default function ComplaintsPage() {
                     </div>
                     <p className="text-xs text-emerald-800 leading-relaxed">
                       {isBomComplaint(selectedComplaint)
-                        ? `Ban quản trị đã phê duyệt giải quyết khiếu nại và giải ngân số tiền bồi hoàn ${formatVnd(selectedComplaint.approvedCompensationAmount || selectedComplaint.suggestedCompensationAmount)} vào ví Gara. Quyết định đã thực thi và được khóa để tránh hoàn trùng lần 2.`
+                        ? `Ban quản trị đã phê duyệt giải quyết khiếu nại và giải ngân số tiền bồi hoàn ${formatVnd(selectedComplaint.approvedCompensationAmount ?? getEffectiveSuggestedAmount(selectedComplaint))} vào ví Gara. Quyết định đã thực thi và được khóa để tránh hoàn trùng lần 2.`
                         : 'Khiếu nại này đã được Ban quản trị giải quyết và đóng hồ sơ thành công.'}
                     </p>
                   </div>

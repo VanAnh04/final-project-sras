@@ -4,6 +4,7 @@ import axiosClient, { BASE_URL, getAccessToken } from './axiosClient';
 export interface AiDiagnosisRequest {
   vehicleType: 'CAR' | 'MOTORBIKE';
   vehicleModel?: string;
+  fuelType?: 'ELECTRIC' | 'DIESEL' | 'GASOLINE';
   customerVehicleId?: number;
   lat?: number;
   lng?: number;
@@ -25,6 +26,30 @@ export interface AiDiagnosisResponse {
   personalizationNote?: string;
   isFrequentBreakdownLocation?: boolean;
   locationIncidentCount?: number;
+  imageVehicleType?: 'CAR' | 'MOTORBIKE' | 'NOT_VEHICLE' | 'UNCLEAR' | 'NO_PHOTO';
+  /** Ảnh không khớp loại xe đã chọn hoặc không liên quan đến xe → không có kết quả chẩn đoán */
+  invalidImage?: boolean;
+  symptomVehicleType?: 'CAR' | 'MOTORBIKE' | 'NOT_MENTIONED';
+  /** Mô tả nói về loại xe khác loại đã chọn → không có kết quả chẩn đoán */
+  invalidDescription?: boolean;
+  /** Nguồn kết luận: ML (mô hình tự train) | GEMINI | RULE_BASED (bộ dò từ khóa dự phòng) */
+  diagnosisSource?: 'ML' | 'GEMINI' | 'RULE_BASED';
+  /** Cờ của mô hình tự train; ESCALATED = mô hình chưa chắc nên Gemini kết luận thay */
+  aiFlags?: ('LOW_CONFIDENCE' | 'CONFLICT' | 'INVALID_IMAGE' | 'IRRELEVANT_TEXT' | 'ESCALATED')[];
+  /** Phân loại dòng xe máy nhận diện trong ảnh */
+  imageMotorbikeSubtype?: 'SCOOTER' | 'UNDERBONE' | 'CLUTCH' | 'ELECTRIC_BIKE' | 'UNCLEAR' | 'NOT_APPLICABLE';
+  /** Phân loại dòng xe máy nhận diện trong mô tả */
+  symptomMotorbikeSubtype?: 'SCOOTER' | 'UNDERBONE' | 'CLUTCH' | 'ELECTRIC_BIKE' | 'NOT_MENTIONED';
+  /** Loại nhiên liệu/động cơ nhận diện trong ảnh */
+  imageEnergyType?: 'ELECTRIC' | 'FUEL' | 'UNCLEAR' | 'NOT_APPLICABLE';
+  /** Loại nhiên liệu/động cơ nhận diện trong mô tả/voice */
+  symptomEnergyType?: 'ELECTRIC' | 'FUEL' | 'NOT_MENTIONED';
+  /** true nếu gửi nhiều ảnh thuộc nhiều loại xe khác nhau */
+  multipleVehicleTypesInPhotos?: boolean;
+  /** true nếu trong các ảnh gửi lên có lẫn ảnh không liên quan đến phương tiện */
+  hasIrrelevantPhotoInBatch?: boolean;
+  /** true nếu ảnh xe nguyên vẹn không có dấu hiệu hư hỏng */
+  noDamageDetectedInPhoto?: boolean;
 }
 
 export interface PastIncidentSummary {

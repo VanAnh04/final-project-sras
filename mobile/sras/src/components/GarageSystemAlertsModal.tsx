@@ -11,6 +11,7 @@ import {
 import {
   AlertTriangle,
   Bell,
+  Boxes,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -35,21 +36,75 @@ interface Props {
   onMarkAllRead: () => Promise<void>;
   onRefresh?: () => Promise<void>;
   initialSelected?: NotificationDto | null;
+  from?: string;
 }
 
 export function isGarageWarningNotification(n: NotificationDto): boolean {
   if (!n) return false;
-  if (n.type === 'SYSTEM_WARNING') return true;
-  if (n.refType === 'GARAGE') return true;
   const titleLower = (n.title || '').toLowerCase();
   const bodyLower = (n.body || '').toLowerCase();
+  const text = `${titleLower} ${bodyLower}`;
+
+  // 1. Mọi cảnh báo vận hành do Admin/AI phân tích gửi với type SYSTEM_WARNING
+  // luôn 100% thuộc mục Cảnh báo & Đề xuất khắc phục (không bao giờ lọt sang Thông báo hệ thống)
+  if (n.type === 'SYSTEM_WARNING') return true;
+
+  // 2. Tuyệt đối không xếp thông báo về tuyển dụng/nhân sự/lời mời/thôi việc vào mục Cảnh báo & Đề xuất khắc phục
+  if (
+    n.refType === 'GARAGE_STAFF' ||
+    n.refType === 'STAFF_INVITATION' ||
+    n.type === 'STAFF_ASSIGNED' ||
+    n.type === 'STAFF_INVITATION' ||
+    text.includes('lời mời') ||
+    text.includes('gia nhập') ||
+    text.includes('từ chối lời mời') ||
+    text.includes('thôi việc') ||
+    text.includes('rời khỏi')
+  ) {
+    return false;
+  }
+
+  // 3. Thông báo cấp GARAGE
+  if (n.refType === 'GARAGE') return true;
+
+  // 4. Các thông báo có tiêu đề/nội dung chứa từ khóa cảnh báo, vận hành, nhắc nhở, khắc phục
   return (
     titleLower.includes('cảnh báo') ||
     titleLower.includes('nhắc nhở') ||
     titleLower.includes('khắc phục') ||
     titleLower.includes('chấn chỉnh') ||
     titleLower.includes('đề xuất') ||
-    bodyLower.includes('đề xuất khắc phục')
+    titleLower.includes('vận hành') ||
+    bodyLower.includes('đề xuất khắc phục') ||
+    bodyLower.includes('cảnh báo vận hành')
+  );
+}
+
+export function cleanNotificationText(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\s*\([A-Z0-9_-]+\)/g, '')   // Xóa các mã trong ngoặc: (PT-0138), (SKU-123), etc.
+    .replace(/\s*\(Mã[^)]*\)/gi, '')      // Xóa (Mã: ...)
+    .replace(/\s*\((?:[^)]{12,}|Dream|Wave|Air Blade|Winner|Sirius|Jupiter|Future|Viva|SH|PCX|Lead|Vario|Tối thiểu|Tối đa|chưa gồm)[^)]*\)/gi, '') // Xóa các mô tả xe trong ngoặc
+    .replace(/\s{2,}/g, ' ')              // Chuẩn hóa khoảng trắng
+    .trim();
+}
+
+export function isInventoryNotification(n: NotificationDto): boolean {
+  if (!n) return false;
+  const refType = String(n.refType || '').toUpperCase();
+  const type = String(n.type || '').toUpperCase();
+  const text = `${n.title || ''} ${n.body || ''}`.toLowerCase();
+  return (
+    refType === 'INVENTORY' ||
+    type === 'INVENTORY' ||
+    type.includes('INVENTORY') ||
+    text.includes('phụ tùng') ||
+    text.includes('tồn kho') ||
+    text.includes('hết hàng') ||
+    text.includes('sắp hết') ||
+    text.includes('nhập bổ sung kho') ||
+    text.includes('kho hàng')
   );
 }
 
@@ -70,6 +125,79 @@ export function formatRelativeTime(iso?: string): string {
 
 export function getWarningCategoryInfo(n: NotificationDto) {
   const text = `${n.title || ''} ${n.body || ''}`.toLowerCase();
+
+  // 1. CẢNH BÁO KHO PHỤ TÙNG & ĐỀ XUẤT NHẬP HÀNG / BẬT DỊCH VỤ PHỤ TÙNG
+  if (isInventoryNotification(n)) {
+    const isAdminGarageSuggestion =
+      String(n.refType || '').toUpperCase() === 'GARAGE' ||
+      String(n.type || '').toUpperCase() === 'SYSTEM_WARNING';
+
+    if (isAdminGarageSuggestion) {
+      return {
+        category: 'INVENTORY',
+        badgeLabel: 'Đề xuất Phụ tùng & Dịch vụ',
+        badgeBg: '#fff7ed',
+        badgeColor: '#ea580c',
+        actionLabel: 'Quản lý kho & Phụ tùng',
+        actionRoute: {
+          pathname: '/garage-owner/inventory',
+          params: {
+            tab: 'STOCK',
+            from: 'warning_modal',
+          },
+        },
+        ActionIcon: Boxes,
+        steps: [
+          'Kiểm tra các phụ tùng cứu hộ đang có nhu cầu cao được Quản trị viên đề cập trong thông báo.',
+          'Bật cung cấp dịch vụ đối với các phụ tùng Gara chưa kích hoạt để tăng khả năng nhận đơn cứu hộ.',
+          'Chủ động kiểm tra tồn kho và nhập bổ sung kịp thời để duy trì nguồn hàng ổn định.',
+        ],
+      };
+    }
+
+    const isOut = text.includes('đã hết') || text.includes('hết hàng') || text.includes('còn 0');
+
+    // Trích xuất tên mặt hàng từ thông báo để truyền sang kho
+    let itemName = '';
+    const quoteMatch = (n.body || '').match(/"([^"]+)"/);
+    if (quoteMatch && quoteMatch[1]) {
+      itemName = quoteMatch[1].trim();
+    } else if (n.title && n.title.includes(':')) {
+      itemName = n.title.split(':').slice(1).join(':').trim();
+    }
+    itemName = cleanNotificationText(itemName);
+
+    return {
+      category: 'INVENTORY',
+      badgeLabel: isOut ? 'Cảnh báo Hết Hàng' : 'Cảnh báo Sắp Hết Hàng',
+      badgeBg: isOut ? '#fef2f2' : '#fffbeb',
+      badgeColor: isOut ? '#dc2626' : '#d97706',
+      actionLabel: 'Quản lý kho',
+      actionRoute: {
+        pathname: '/garage-owner/inventory',
+        params: {
+          tab: 'STOCK',
+          itemId: n.refId != null ? String(n.refId) : undefined,
+          search: itemName || undefined,
+          openAdjust: '1',
+          from: 'warning_modal',
+        },
+      },
+      ActionIcon: Boxes,
+      steps: isOut
+        ? [
+            'Mặt hàng này hiện đã hết hàng trong kho. Vui lòng liên hệ nhà cung cấp để nhập thêm hàng gấp, tránh làm gián đoạn việc cứu hộ.',
+            'Sau khi nhận hàng, bấm nút "Quản lý kho" bên dưới để cập nhật lại số lượng tồn kho khả dụng mới.',
+            'Đảm bảo cài đặt định mức tồn tối thiểu để hệ thống kịp thời nhắc nhở trước khi hết hàng.',
+          ]
+        : [
+            'Mặt hàng này sắp hết (hiện chỉ còn 1 - 3 cái). Vui lòng kiểm tra và lên đơn nhập thêm hàng sớm.',
+            'Nhập bổ sung kho kịp thời giúp gara luôn sẵn sàng nhận các cuốc cứu hộ cần thay phụ tùng này.',
+            'Bấm nút "Quản lý kho" bên dưới để kiểm tra và cập nhật nhanh số lượng nhập kho.',
+          ],
+    };
+  }
+
   if (
     text.includes('tài chính') ||
     text.includes('ví') ||
@@ -132,6 +260,52 @@ export function getWarningCategoryInfo(n: NotificationDto) {
     };
   }
 
+  if (
+    n.refType === 'GARAGE_STAFF' ||
+    n.refType === 'STAFF_INVITATION' ||
+    n.type === 'STAFF_ASSIGNED' ||
+    n.type === 'STAFF_INVITATION' ||
+    text.includes('nhân viên') ||
+    text.includes('kỹ thuật viên') ||
+    text.includes('thợ') ||
+    text.includes('gia nhập') ||
+    text.includes('lời mời') ||
+    text.includes('thôi việc') ||
+    text.includes('rời khỏi')
+  ) {
+    const isLeave = text.includes('rời khỏi') || text.includes('thôi việc');
+    const isRejected = text.includes('từ chối');
+    return {
+      category: 'STAFF',
+      badgeLabel: isLeave
+        ? 'Kỹ thuật viên Thôi việc'
+        : isRejected
+        ? 'Từ chối Lời mời Gia nhập'
+        : 'Kỹ thuật viên Gia nhập',
+      badgeBg: isLeave || isRejected ? '#fef2f2' : '#ecfdf5',
+      badgeColor: isLeave || isRejected ? '#dc2626' : '#059669',
+      actionLabel: 'Quản lý Đội ngũ Kỹ thuật viên',
+      actionRoute: '/garage-owner/staff',
+      ActionIcon: Users,
+      steps: isLeave
+        ? [
+            'Kỹ thuật viên đã xin thôi việc và rời khỏi Gara của bạn.',
+            'Hệ thống đã tự động đưa nhân viên này ra khỏi danh sách thợ cứu hộ của Gara.',
+            'Bạn có thể kiểm tra lại ca trực và tuyển thêm kỹ thuật viên mới trong mục Quản lý Nhân viên.',
+          ]
+        : isRejected
+        ? [
+            'Ứng viên đã từ chối lời mời gia nhập làm kỹ thuật viên của Gara.',
+            'Bạn có thể liên hệ trực tiếp hoặc gửi lời mời cho nhân viên khác trong mục Quản lý Nhân viên.',
+          ]
+        : [
+            'Nhân viên đã được kích hoạt vào danh sách thợ cứu hộ của Gara.',
+            'Kiểm tra lại ca trực và phân công phương tiện cứu hộ cho nhân viên mới.',
+            'Hướng dẫn thợ mở ứng dụng bật trạng thái sẵn sàng để bắt đầu tiếp nhận các ca cứu hộ.',
+          ],
+    };
+  }
+
   return {
     category: 'OPERATIONS',
     badgeLabel: 'Cảnh báo Vận hành & Đơn hàng',
@@ -148,6 +322,178 @@ export function getWarningCategoryInfo(n: NotificationDto) {
   };
 }
 
+export function getGarageNotificationRoute(item: NotificationDto, fromScreen = 'index'): { route: any; label: string } {
+  const type = String(item.type || '').toUpperCase();
+  const refType = String(item.refType || '').toUpperCase();
+  const title = (item.title || '').toLowerCase();
+  const body = (item.body || '').toLowerCase();
+  const text = `${title} ${body}`;
+  const refId = item.refId != null && String(item.refId).trim() !== '' ? String(item.refId) : undefined;
+  const fromParam = fromScreen === 'settings' ? 'settings_notif' : 'notifications';
+
+  // 0. CẢNH BÁO KHO PHỤ TÙNG (ƯU TIÊN TUYỆT ĐỐI TRƯỚC ĐƠN CỨU HỘ)
+  if (isInventoryNotification(item)) {
+    let itemName = '';
+    const quoteMatch = (item.body || '').match(/"([^"]+)"/);
+    if (quoteMatch && quoteMatch[1]) {
+      itemName = quoteMatch[1].trim();
+    } else if (item.title && item.title.includes(':')) {
+      itemName = item.title.split(':').slice(1).join(':').trim();
+    }
+    itemName = cleanNotificationText(itemName);
+
+    return {
+      route: {
+        pathname: '/garage-owner/inventory',
+        params: {
+          tab: 'STOCK',
+          itemId: refId,
+          search: itemName || undefined,
+          openAdjust: '1',
+          from: fromParam,
+        },
+      },
+      label: 'Quản lý kho',
+    };
+  }
+
+  // 1. ĐƠN CỨU HỘ (ƯU TIÊN TUYỆT ĐỐI)
+  // Bất kỳ thông báo nào liên quan đến một đơn cụ thể:
+  // - Tự động nhận đơn ("Đã tự động nhận đơn", "Đơn ... đã được tự động nhận. Hãy gán nhân viên...")
+  // - Thu tiền mặt ("Nhân viên đã thu tiền mặt", "Đã thu ... tiền mặt cho đơn...")
+  // - Đánh giá sao ("Khách hàng vừa đánh giá dịch vụ", "đánh giá ... sao cho đơn...")
+  // - Bồi hoàn đơn ("Bồi hoàn xăng xe đơn #...", "Trích ví bồi hoàn xăng đơn #...", "báo bom", "bom đơn")
+  // - Báo giá, Hủy đơn, Đã thanh toán, v.v.
+  const isOrderRelated =
+    refType === 'RESCUE_REQUEST' ||
+    type === 'NEW_ORDER' ||
+    type === 'ORDER_ACCEPTED' ||
+    type === 'ORDER_CANCELLED' ||
+    type === 'QUOTE_RESPONDED' ||
+    type === 'RESCUE_COMPLETED' ||
+    type === 'CUSTOMER_PAID' ||
+    type === 'GARAGE_REVIEWED' ||
+    text.includes('tự động nhận') ||
+    text.includes('thu tiền mặt') ||
+    text.includes('bồi hoàn') ||
+    text.includes('báo bom') ||
+    text.includes('bom đơn') ||
+    text.includes('đơn cứu hộ') ||
+    text.includes('cuốc cứu hộ') ||
+    text.includes('báo giá') ||
+    text.includes('đánh giá dịch vụ') ||
+    (Boolean(refId) && (text.includes('đơn #') || text.includes('cuốc #') || text.includes('sao')));
+
+  if (isOrderRelated) {
+    if (refId) {
+      return {
+        route: { pathname: '/garage-owner/order-detail', params: { id: refId, from: fromParam } },
+        label: text.includes('tự động nhận')
+          ? 'Gán nhân viên & xe'
+          : text.includes('thu tiền mặt')
+          ? 'Xem đơn đã thu tiền'
+          : text.includes('bồi hoàn')
+          ? 'Xem bồi hoàn đơn'
+          : text.includes('đánh giá')
+          ? 'Xem đánh giá đơn'
+          : 'Xem đơn cứu hộ',
+      };
+    }
+    return {
+      route: { pathname: '/garage-owner/orders', params: { from: fromParam } },
+      label: 'Danh sách đơn cứu hộ',
+    };
+  }
+
+  // 2. Rút tiền
+  if (
+    refType === 'WITHDRAWAL' ||
+    type.includes('WITHDRAWAL') ||
+    text.includes('rút tiền')
+  ) {
+    if (refId) {
+      return {
+        route: { pathname: '/garage-owner/withdrawals', params: { id: refId, from: fromParam } },
+        label: 'Xem lịch sử rút tiền',
+      };
+    }
+    return {
+      route: { pathname: '/garage-owner/withdrawals', params: { from: fromParam } },
+      label: 'Xem lịch sử rút tiền',
+    };
+  }
+
+  // 3. Nhân sự / Lời mời / Thôi việc (CHỈ khi không liên quan đến đơn cứu hộ)
+  if (
+    refType === 'GARAGE_STAFF' ||
+    refType === 'STAFF_INVITATION' ||
+    type === 'STAFF_INVITATION' ||
+    type === 'STAFF_ASSIGNED' ||
+    type === 'TASK_ASSIGNED' ||
+    text.includes('lời mời') ||
+    text.includes('gia nhập') ||
+    text.includes('thôi việc') ||
+    text.includes('rời khỏi')
+  ) {
+    return {
+      route: { pathname: '/garage-owner/staff', params: { from: fromParam } },
+      label: 'Quản lý nhân viên',
+    };
+  }
+
+  // 4. Bảng giá dịch vụ
+  if (
+    refType === 'GARAGE_SERVICE' ||
+    text.includes('bảng giá') ||
+    text.includes('dịch vụ gara')
+  ) {
+    return {
+      route: { pathname: '/garage-owner/service-pricing', params: { from: fromParam } },
+      label: 'Bảng giá dịch vụ',
+    };
+  }
+
+  // 5. Ví & Giao dịch thanh toán / Nạp tiền (CHỈ các giao dịch nạp tiền hoặc số dư chung của gara)
+  if (
+    refType === 'WALLET' ||
+    type === 'WALLET_TOPUP' ||
+    type === 'PAYMENT_RECEIVED' ||
+    text.includes('nạp tiền') ||
+    text.includes('ví tín dụng') ||
+    text.includes('ví tiền mặt')
+  ) {
+    return {
+      route: { pathname: '/garage-owner/wallet', params: { from: fromParam } },
+      label: 'Kiểm tra ví gara',
+    };
+  }
+
+  // 6. Đánh giá khách hàng chung (nếu không có mã đơn cụ thể)
+  if (
+    type === 'NEW_REVIEW' ||
+    text.includes('đánh giá') ||
+    text.includes('sao') ||
+    text.includes('khiếu nại')
+  ) {
+    return {
+      route: { pathname: '/garage-owner/reviews', params: { from: fromParam } },
+      label: 'Xem đánh giá',
+    };
+  }
+
+  // Fallback
+  if (refId) {
+    return {
+      route: { pathname: '/garage-owner/order-detail', params: { id: refId, from: fromParam } },
+      label: 'Xem chi tiết đơn',
+    };
+  }
+  return {
+    route: { pathname: '/garage-owner/orders', params: { from: fromParam } },
+    label: 'Xem chi tiết',
+  };
+}
+
 export default function GarageSystemAlertsModal({
   visible,
   onClose,
@@ -156,52 +502,84 @@ export default function GarageSystemAlertsModal({
   onMarkRead,
   onMarkAllRead,
   initialSelected = null,
+  from = 'index',
 }: Props) {
   const router = useRouter();
   const [filter, setFilter] = useState<'ALL' | 'WARNINGS' | 'SYSTEM'>('ALL');
-  const [selectedNotif, setSelectedNotif] = useState<NotificationDto | null>(initialSelected);
+  const [selectedNotif, setSelectedNotif] = useState<NotificationDto | null>(
+    initialSelected && isGarageWarningNotification(initialSelected) ? initialSelected : null
+  );
   const [submittingId, setSubmittingId] = useState<number | null>(null);
 
   React.useEffect(() => {
     if (visible) {
-      setSelectedNotif(initialSelected || null);
+      if (initialSelected && isGarageWarningNotification(initialSelected)) {
+        setSelectedNotif(initialSelected);
+      } else {
+        setSelectedNotif(null);
+      }
     }
   }, [visible, initialSelected]);
 
   const warningList = useMemo(
-    () => notifications.filter((n) => isGarageWarningNotification(n)),
+    () => (notifications || []).filter((n) => isGarageWarningNotification(n)),
     [notifications]
   );
 
   const systemList = useMemo(
-    () => notifications.filter((n) => !isGarageWarningNotification(n)),
+    () => (notifications || []).filter((n) => !isGarageWarningNotification(n)),
     [notifications]
   );
 
   const filteredList = useMemo(() => {
     if (filter === 'WARNINGS') return warningList;
     if (filter === 'SYSTEM') return systemList;
-    return notifications;
+    return notifications || [];
   }, [notifications, warningList, systemList, filter]);
 
   const unreadCount = useMemo(
-    () => notifications.filter((n) => !n.isRead).length,
+    () => (notifications || []).filter((n) => !n.isRead).length,
     [notifications]
   );
 
   const handleSelectNotification = async (item: NotificationDto) => {
-    setSelectedNotif(item);
+    const isWarning = isGarageWarningNotification(item);
+
+    // Phần đề xuất & cảnh báo: giữ nguyên không động chạm, mở xem chi tiết & hướng dẫn khắc phục
+    if (isWarning) {
+      setSelectedNotif(item);
+      if (!item.isRead) {
+        try {
+          setSubmittingId(item.id);
+          await onMarkRead(item.id);
+        } catch (e) {
+          console.log('Error marking warning read:', e);
+        } finally {
+          setSubmittingId(null);
+        }
+      }
+      return;
+    }
+
+    // Phần thông báo hệ thống: điều hướng trực tiếp đến nơi thích hợp, không mở xem chi tiết
+    const dest = getGarageNotificationRoute(item, from);
     if (!item.isRead) {
       try {
         setSubmittingId(item.id);
         await onMarkRead(item.id);
+      } catch (e) {
+        console.log('Error marking notification read:', e);
       } finally {
         setSubmittingId(null);
       }
     }
+    onClose();
+    if (dest?.route) {
+      router.push(dest.route as any);
+    }
   };
 
-  const handleActionNavigate = async (item: NotificationDto, route: string) => {
+  const handleActionNavigate = async (item: NotificationDto, route: any) => {
     if (!item.isRead) {
       try {
         await onMarkRead(item.id);
@@ -209,7 +587,11 @@ export default function GarageSystemAlertsModal({
     }
     setSelectedNotif(null);
     onClose();
-    router.push(route as any);
+    if (typeof route === 'string') {
+      router.push(route as any);
+    } else if (route && typeof route === 'object') {
+      router.push(route as any);
+    }
   };
 
   return (
@@ -272,6 +654,7 @@ export default function GarageSystemAlertsModal({
           {/* Body: Chi tiết 1 đề xuất/cảnh báo */}
           {selectedNotif ? (
             <ScrollView
+              style={{ flex: 1 }}
               contentContainerStyle={styles.detailContent}
               showsVerticalScrollIndicator={false}
             >
@@ -310,7 +693,7 @@ export default function GarageSystemAlertsModal({
                       </View>
                     </View>
 
-                    <Text style={styles.detailTitle}>{selectedNotif.title}</Text>
+                    <Text style={styles.detailTitle}>{cleanNotificationText(selectedNotif.title)}</Text>
 
                     <View style={styles.analysisBox}>
                       <Text style={styles.analysisLabel}>
@@ -318,21 +701,48 @@ export default function GarageSystemAlertsModal({
                           ? 'NỘI DUNG PHÂN TÍCH & NHẮC NHỞ TỪ QUẢN TRỊ VIÊN:'
                           : 'NỘI DUNG THÔNG BÁO TỪ HỆ THỐNG:'}
                       </Text>
-                      <Text style={styles.analysisBody}>{selectedNotif.body}</Text>
+                      <Text style={styles.analysisBody}>{cleanNotificationText(selectedNotif.body)}</Text>
                     </View>
 
                     {isSelectedWarning && (
                       <View style={styles.stepsCard}>
                         <View style={styles.stepsHeader}>
-                          <Wrench size={16} color="#ea580c" strokeWidth={2.4} />
-                          <Text style={styles.stepsTitle}>
-                            Hướng dẫn khắc phục đề xuất cho Gara
+                          {info.category === 'INVENTORY' ? (
+                            <Boxes size={16} color={info.badgeColor} strokeWidth={2.4} />
+                          ) : (
+                            <Wrench size={16} color="#ea580c" strokeWidth={2.4} />
+                          )}
+                          <Text
+                            style={[
+                              styles.stepsTitle,
+                              info.category === 'INVENTORY' && { color: info.badgeColor },
+                            ]}
+                          >
+                            {info.category === 'INVENTORY'
+                              ? 'Gợi ý nhập hàng cho Gara'
+                              : 'Hướng dẫn khắc phục đề xuất cho Gara'}
                           </Text>
                         </View>
                         {info.steps.map((step, index) => (
                           <View key={index} style={styles.stepRow}>
-                            <View style={styles.stepIndex}>
-                              <Text style={styles.stepIndexText}>{index + 1}</Text>
+                            <View
+                              style={[
+                                styles.stepIndex,
+                                info.category === 'INVENTORY' && {
+                                  backgroundColor: info.badgeBg,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.stepIndexText,
+                                  info.category === 'INVENTORY' && {
+                                    color: info.badgeColor,
+                                  },
+                                ]}
+                              >
+                                {index + 1}
+                              </Text>
                             </View>
                             <Text style={styles.stepText}>{step}</Text>
                           </View>
@@ -341,7 +751,7 @@ export default function GarageSystemAlertsModal({
                     )}
 
                     <View style={styles.detailActions}>
-                      {isSelectedWarning && (
+                      {Boolean(isSelectedWarning || info.actionRoute) && (
                         <TouchableOpacity
                           style={styles.primaryActionBtn}
                           activeOpacity={0.88}
@@ -446,12 +856,12 @@ export default function GarageSystemAlertsModal({
 
               {/* List */}
               {loading ? (
-                <View style={styles.emptyWrap}>
+                <View style={[styles.emptyWrap, { flex: 1 }]}>
                   <ActivityIndicator size="large" color="#ea580c" />
                   <Text style={styles.emptyTitle}>Đang tải thông báo...</Text>
                 </View>
               ) : filteredList.length === 0 ? (
-                <View style={styles.emptyWrap}>
+                <View style={[styles.emptyWrap, { flex: 1 }]}>
                   <View style={styles.emptyIconCircle}>
                     <CheckCircle2 size={32} color="#16a34a" />
                   </View>
@@ -472,12 +882,14 @@ export default function GarageSystemAlertsModal({
                 </View>
               ) : (
                 <ScrollView
+                  style={{ flex: 1 }}
                   contentContainerStyle={styles.listContent}
                   showsVerticalScrollIndicator={false}
                 >
                   {filteredList.map((item) => {
                     const isWarning = isGarageWarningNotification(item);
                     const info = getWarningCategoryInfo(item);
+                    const dest = !isWarning ? getGarageNotificationRoute(item, from) : null;
                     return (
                       <TouchableOpacity
                         key={item.id}
@@ -526,10 +938,10 @@ export default function GarageSystemAlertsModal({
                         </View>
 
                         <Text style={styles.itemTitle} numberOfLines={2}>
-                          {item.title}
+                          {cleanNotificationText(item.title)}
                         </Text>
                         <Text style={styles.itemBody} numberOfLines={3}>
-                          {item.body}
+                          {cleanNotificationText(item.body)}
                         </Text>
 
                         <View style={styles.itemFooter}>
@@ -538,7 +950,7 @@ export default function GarageSystemAlertsModal({
                               ? 'Đang mở...'
                               : isWarning
                               ? 'Xem chi tiết & Hướng khắc phục'
-                              : 'Xem chi tiết thông báo'}
+                              : dest?.label || 'Xem ngay'}
                           </Text>
                           <ChevronRight size={15} color="#ea580c" />
                         </View>
@@ -565,8 +977,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
     borderTopLeftRadius: 26,
     borderTopRightRadius: 26,
+    height: '88%',
     maxHeight: '88%',
-    minHeight: '55%',
     paddingBottom: 24,
   },
   header: {

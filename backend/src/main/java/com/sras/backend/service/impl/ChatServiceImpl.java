@@ -19,6 +19,7 @@ import com.sras.backend.repository.ChatMessageRepository;
 import com.sras.backend.repository.GarageRepository;
 import com.sras.backend.repository.GarageStaffRepository;
 import com.sras.backend.repository.RescueRequestRepository;
+import com.sras.backend.repository.UserRepository;
 import com.sras.backend.service.ChatService;
 import com.sras.backend.service.push.PushService;
 import com.sras.backend.websocket.ChatWebSocketHandler;
@@ -30,10 +31,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -45,6 +48,8 @@ public class ChatServiceImpl implements ChatService {
     private final GarageRepository garageRepository;
     private final GarageStaffRepository garageStaffRepository;
     private final RescueParticipants participants;
+    private final ChatPermissions chatPermissions;
+    private final UserRepository userRepository;
     private final ChatWebSocketHandler chatWebSocketHandler;
     private final PushService pushService;
 
@@ -52,27 +57,33 @@ public class ChatServiceImpl implements ChatService {
     @Transactional
     public ChatMessageResponse sendMessage(User sender, Long rescueRequestId, SendMessageRequest req) {
         RescueRequest request = requireRequest(rescueRequestId);
-
-        String senderRole = participants.roleOf(request, sender);
-        if (senderRole == null) {
+        if (!chatPermissions.isLinkedToRequest(request, sender)) {
             throw new UnauthorizedException("Bạn không thuộc đơn cứu hộ này");
         }
+        String senderRole = roleInChat(request, sender);
 
-        String peerRole = participants.normalizeRole(req.getPeer());
-        User recipient = participants.resolvePeer(request, peerRole);
-        // Nếu người gửi là khách hàng: luôn định tuyến tới người đang trực tiếp phụ trách đơn (ưu tiên Thợ nếu đã gán, hoặc Chủ Gara)
-        if (RescueParticipants.CUSTOMER.equals(senderRole)) {
+        String rawPeer = req.getPeer();
+        String peerRole;
+        if (rawPeer != null && !rawPeer.isBlank()) {
+            peerRole = participants.normalizeRole(rawPeer);
+        } else if (RescueParticipants.CUSTOMER.equals(senderRole)) {
+            // Nếu khách hàng không truyền cụ thể: ưu tiên Thợ nếu đã gán, hoặc Chủ Gara
             if (request.getStaff() != null && request.getStaff().getUser() != null) {
-                recipient = request.getStaff().getUser();
                 peerRole = RescueParticipants.STAFF;
-            } else if (request.getGarage() != null && request.getGarage().getOwner() != null) {
-                recipient = request.getGarage().getOwner();
+            } else {
                 peerRole = RescueParticipants.GARAGE;
             }
+        } else {
+            peerRole = RescueParticipants.CUSTOMER;
         }
 
+        User recipient = resolveRecipient(request, sender, senderRole, peerRole, req.getPeerUserId());
         if (recipient.getId().equals(sender.getId())) {
             throw new BadRequestException("Không thể tự gửi tin cho chính mình");
+        }
+        requireCanChat(request, sender, recipient);
+        if (req.getPeerUserId() != null) {
+            peerRole = roleInChat(request, recipient);
         }
 
         String content = req.getContent() != null ? req.getContent().trim() : null;
@@ -106,39 +117,30 @@ public class ChatServiceImpl implements ChatService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<ChatMessageResponse> getThread(User user, Long rescueRequestId, String peer) {
+    public List<ChatMessageResponse> getThread(User user, Long rescueRequestId, String peer, Long peerUserId) {
         RescueRequest request = requireRequest(rescueRequestId);
-
-        String myRole = participants.roleOf(request, user);
-        if (myRole == null) {
+        if (!chatPermissions.isLinkedToRequest(request, user)) {
             throw new UnauthorizedException("Bạn không thuộc đơn cứu hộ này");
         }
-        String peerRole = participants.normalizeRole(peer);
-        User other = participants.resolvePeer(request, peerRole);
+        String myRole = roleInChat(request, user);
+
+        String requestedRole = participants.normalizeRole(peer);
+        User other = resolveRecipient(request, user, myRole, requestedRole, peerUserId);
         if (other.getId().equals(user.getId())) {
             throw new BadRequestException("Đối phương không hợp lệ");
         }
+        requireCanChat(request, user, other);
+        String peerRole = peerUserId != null ? roleInChat(request, other) : requestedRole;
 
-        List<ChatMessage> list = chatMessageRepository.findThread(request.getId(), user.getId(), other.getId());
-        if (list.isEmpty()) {
-            // Fallback 1: Tin nhắn liên quan tới user trong đơn này
-            List<ChatMessage> fallback = chatMessageRepository.findByRescueRequestInvolvingUser(request.getId(), user.getId());
-            if (!fallback.isEmpty()) {
-                list = fallback;
-            } else {
-                // Fallback 2: Toàn bộ tin nhắn trao đổi trong đơn cứu hộ này
-                List<ChatMessage> allReq = chatMessageRepository.findByRescueRequestId(request.getId());
-                if (!allReq.isEmpty()) {
-                    list = allReq;
-                }
-            }
-        }
+        // Hội thoại theo cặp người (gộp mọi đơn) — đã kiểm quyền ở trên nên chỉ trả tin của chính mình.
+        List<ChatMessage> list = chatMessageRepository.findThreadBetweenUsers(user.getId(), other.getId());
 
+        String finalMyRole = myRole;
         return list.stream()
                 .map(m -> {
                     boolean mineIsSender = m.getSender().getId().equals(user.getId());
-                    String sRole = mineIsSender ? myRole : (participants.roleOf(request, m.getSender()) != null ? participants.roleOf(request, m.getSender()) : peerRole);
-                    String rRole = mineIsSender ? (participants.roleOf(request, m.getRecipient()) != null ? participants.roleOf(request, m.getRecipient()) : peerRole) : myRole;
+                    String sRole = mineIsSender ? finalMyRole : peerRole;
+                    String rRole = mineIsSender ? peerRole : finalMyRole;
                     return toResponse(m, sRole, rRole, m.getSender(), m.getRecipient());
                 })
                 .toList();
@@ -149,8 +151,9 @@ public class ChatServiceImpl implements ChatService {
     public List<ConversationResponse> listConversations(User user) {
         List<ChatMessage> all = chatMessageRepository.findAllInvolvingUser(user.getId());
 
-        // Gom theo (đơn, đối phương). Vì repo trả mới → cũ, tin đầu tiên gặp là tin mới nhất.
+        // Gom theo đối phương. Vì repo trả mới → cũ, tin đầu tiên gặp là tin mới nhất.
         Map<String, ConversationResponse> byThread = new LinkedHashMap<>();
+        Set<Long> notAllowed = new HashSet<>();
         for (ChatMessage m : all) {
             RescueRequest request = m.getRescueRequest();
             if (request == null || Boolean.TRUE.equals(request.getIsDeleted())) continue;
@@ -158,10 +161,15 @@ public class ChatServiceImpl implements ChatService {
             boolean iAmSender = m.getSender().getId().equals(user.getId());
             User peer = iAmSender ? m.getRecipient() : m.getSender();
             String key = String.valueOf(peer.getId());
-            if (byThread.containsKey(key)) continue; // đã có tin mới hơn của người này
+            if (byThread.containsKey(key) || notAllowed.contains(peer.getId())) continue; // đã có tin mới hơn của người này
 
-            String peerRole = participants.roleOf(request, peer);
-            if (peerRole == null) continue; // đối phương không còn thuộc đơn
+            // Bỏ hội thoại không còn được nhắn (vd. giữa hai nhân viên, nhân viên đã rời gara) — mở ra cũng bị chặn.
+            if (!chatPermissions.canChat(user, peer)) {
+                notAllowed.add(peer.getId());
+                continue;
+            }
+
+            String peerRole = roleInChat(request, peer);
 
             Map<String, Object> onlineInfo = resolveOnlineStatus(peer, peerRole);
             boolean isOnline = Boolean.TRUE.equals(onlineInfo.get("isOnline"));
@@ -246,7 +254,7 @@ public class ChatServiceImpl implements ChatService {
                 }
             });
         }
-        // 2. Phía NHÂN VIÊN GARA: Gợi ý Chủ gara, đồng nghiệp & khách hàng
+        // 2. Phía NHÂN VIÊN GARA: Gợi ý Chủ gara & khách hàng (nhân viên không nhắn tin với nhau)
         else if (user.getRole() == UserRole.GARAGE_STAFF) {
             garageStaffRepository.findByUserAndIsDeletedFalse(user).ifPresent(staff -> {
                 Garage garage = staff.getGarage();
@@ -271,26 +279,6 @@ public class ChatServiceImpl implements ChatService {
                             .rescueRequestId(reqId)
                             .rescueCode(code)
                             .build());
-                }
-
-                if (garage != null) {
-                    List<GarageStaff> staffList = garageStaffRepository.findByGarageAndIsDeletedFalseOrderByCreatedAtDesc(garage);
-                    for (GarageStaff s : staffList) {
-                        if (s.getUser() == null || s.getUser().getId().equals(user.getId()) || map.containsKey(s.getUser().getId())) continue;
-                        boolean isOnline = Boolean.TRUE.equals(s.getIsActive());
-                        String statusText = s.getStatus() == WorkStatus.BUSY ? "Đang bận cứu hộ" : (isOnline ? "Đang hoạt động" : "Ngoại tuyến");
-                        map.put(s.getUser().getId(), ChatContactResponse.builder()
-                                .userId(s.getUser().getId())
-                                .name(s.getUser().getFullName())
-                                .phone(s.getUser().getPhone())
-                                .avatarUrl(s.getUser().getAvatarUrl())
-                                .role(RescueParticipants.STAFF)
-                                .roleLabel("Đồng nghiệp")
-                                .garageName(garage.getName())
-                                .isOnline(isOnline)
-                                .onlineStatusText(statusText)
-                                .build());
-                    }
                 }
 
                 List<RescueRequest> jobs = rescueRequestRepository.findByStaffAndIsDeletedFalseOrderByCreatedAtDesc(staff);
@@ -416,6 +404,7 @@ public class ChatServiceImpl implements ChatService {
         data.put("type", "CHAT_MESSAGE");
         data.put("rescueRequestId", request.getId());
         data.put("peer", senderRole);
+        data.put("peerUserId", sender.getId());
         data.put("peerName", senderName);
         if (sender.getPhone() != null) data.put("peerPhone", sender.getPhone());
         if (sender.getAvatarUrl() != null) data.put("peerAvatar", sender.getAvatarUrl());
@@ -425,6 +414,38 @@ public class ChatServiceImpl implements ChatService {
     private RescueRequest requireRequest(Long id) {
         return rescueRequestRepository.findByIdAndIsDeletedFalse(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy yêu cầu cứu hộ"));
+    }
+
+    /**
+     * Người nhận: theo {@code peerUserId} nếu có (chat từ danh bạ / hộp thư), không thì suy từ vai trong đơn.
+     * Khách nhắn vai nhân viên thì phải là nhân viên được gán — không lấy đại nhân viên đầu tiên của gara.
+     */
+    private User resolveRecipient(RescueRequest request, User me, String myRole, String peerRole, Long peerUserId) {
+        if (peerUserId != null) {
+            return userRepository.findById(peerUserId)
+                    .filter(u -> !Boolean.TRUE.equals(u.getIsDeleted()))
+                    .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy người nhận"));
+        }
+        if (RescueParticipants.CUSTOMER.equals(myRole)) {
+            return participants.resolveAssignedPeer(request, peerRole);
+        }
+        return participants.resolvePeer(request, peerRole);
+    }
+
+    /** Đối phương phải liên quan tới đơn mỏ neo và có quan hệ chat với mình ({@link ChatPermissions}). */
+    private void requireCanChat(RescueRequest request, User me, User other) {
+        if (!chatPermissions.isLinkedToRequest(request, other) || !chatPermissions.canChat(me, other)) {
+            throw new UnauthorizedException("Bạn không thể nhắn tin với người này");
+        }
+    }
+
+    /** Vai của {@code user} để hiển thị: vai trong đơn, không có thì suy từ loại tài khoản. Không dùng để phân quyền. */
+    private String roleInChat(RescueRequest request, User user) {
+        String role = participants.roleOf(request, user);
+        if (role != null) return role;
+        if (user.getRole() == UserRole.GARAGE_OWNER) return RescueParticipants.GARAGE;
+        if (user.getRole() == UserRole.GARAGE_STAFF) return RescueParticipants.STAFF;
+        return RescueParticipants.CUSTOMER;
     }
 
     private ChatMessageResponse toResponse(ChatMessage m, String senderRole, String recipientRole,

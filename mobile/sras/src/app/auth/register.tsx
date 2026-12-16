@@ -11,16 +11,19 @@ import {
   ActivityIndicator,
   StatusBar,
   Modal,
-  FlatList
+  FlatList,
+  Alert
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useForm, Controller } from 'react-hook-form';
 import * as WebBrowser from 'expo-web-browser';
-import * as AuthSession from 'expo-auth-session';
-import { useSSO, useAuth as useClerkAuth, useUser } from '@clerk/expo';
+import { useSSO, useAuth as useClerkAuth, useClerk } from '@clerk/expo';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axiosClient from '../../api/axiosClient';
 import { useAuth } from '../../contexts/AuthContext';
+import { useAppleSignIn } from '../../hooks/use-apple-sign-in';
+import AppleSignInButton from '../../components/AppleSignInButton';
+import { runClerkSsoFlow, cleanupClerkSession } from '../../utils/clerkSso';
 
 WebBrowser.maybeCompleteAuthSession();
 import {
@@ -45,6 +48,13 @@ const CAR_BRANDS = [
   'Nissan', 'Suzuki', 'Xe máy Honda', 'Xe máy Yamaha', 'Khác'
 ];
 
+const normalizeVnPhone = (raw: string): string => {
+  const cleaned = raw.trim().replace(/[\s\-.]/g, '');
+  if (/^\+84\d{9}$/.test(cleaned)) return '0' + cleaned.slice(3);
+  if (/^84\d{9}$/.test(cleaned)) return '0' + cleaned.slice(2);
+  return cleaned;
+};
+
 export default function RegisterScreen() {
   const insets = useSafeAreaInsets();
   const { control, handleSubmit, watch, formState: { errors } } = useForm();
@@ -63,45 +73,33 @@ export default function RegisterScreen() {
 
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const { startSSOFlow } = useSSO();
-  const { getToken, signOut: clerkSignOut } = useClerkAuth();
-  const { user: clerkUser } = useUser();
+  const { getToken, signOut: clerkSignOut, isSignedIn: isClerkSignedIn } = useClerkAuth();
+  const clerk = useClerk();
+  const { signInWithApple, isAppleLoading } = useAppleSignIn(setErrorMsg);
 
   const signInWithGoogle = useCallback(async () => {
     try {
       setErrorMsg('');
       setIsGoogleLoading(true);
 
-      // Clerk lưu session vào tokenCache (còn nguyên qua các lần mở lại app). Nếu còn
-      // session cũ "treo", startSSOFlow sẽ báo "You're already signed in". LUÔN signOut
-      // trước khi bắt đầu flow mới (không dựa vào isSignedIn vì cache có thể chưa load kịp).
-      await clerkSignOut().catch(() => {});
-
-      const { createdSessionId, setActive } = await startSSOFlow({
+      const sso = await runClerkSsoFlow({
         strategy: 'oauth_google',
-        redirectUrl: AuthSession.makeRedirectUri(),
+        startSSOFlow,
+        clerk,
+        isSignedIn: Boolean(isClerkSignedIn),
+        getToken,
+        clerkSignOut,
+        providerLabel: 'Google',
       });
+      if (!sso) return;
 
-      if (!createdSessionId || !setActive) {
-        return;
-      }
-
-      await setActive({ session: createdSessionId });
-      const clerkToken = await getToken();
-      if (!clerkToken) {
-        throw new Error('Không lấy được phiên đăng nhập Google.');
-      }
-
-      const payload: any = { clerkToken };
-      if (clerkUser) {
-        payload.email = clerkUser.primaryEmailAddress?.emailAddress;
-        payload.fullName = clerkUser.fullName || `${clerkUser.firstName || ''} ${clerkUser.lastName || ''}`.trim();
-        payload.avatarUrl = clerkUser.imageUrl;
-      }
+      const payload: any = { clerkToken: sso.clerkToken };
+      if (sso.email) payload.email = sso.email;
+      if (sso.fullName) payload.fullName = sso.fullName;
+      if (sso.avatarUrl) payload.avatarUrl = sso.avatarUrl;
 
       const response: any = await axiosClient.post('/auth/clerk/exchange', payload);
       const result = response?.data || response;
-
-      await clerkSignOut().catch(() => {});
 
       if (result.exists && result.auth) {
         const authData = result.auth;
@@ -112,7 +110,11 @@ export default function RegisterScreen() {
         } else if (role === 'GARAGE_STAFF') {
           router.replace('/garage-staff/home');
         } else {
-          router.replace('/customer');
+          router.replace(
+            result.isNewUser
+              ? ({ pathname: '/customer', params: { welcome: '1' } } as any)
+              : '/customer',
+          );
         }
       } else {
         router.push({
@@ -130,9 +132,10 @@ export default function RegisterScreen() {
         error.response?.data?.message || error.message || 'Đăng ký Google thất bại. Vui lòng thử lại.',
       );
     } finally {
+      await cleanupClerkSession(clerk, clerkSignOut);
       setIsGoogleLoading(false);
     }
-  }, [startSSOFlow, getToken, clerkSignOut, login, router]);
+  }, [startSSOFlow, clerk, isClerkSignedIn, getToken, clerkSignOut, login, router]);
 
   const onSubmit = async (data: any) => {
     if (!agreeTerms) {
@@ -144,30 +147,63 @@ export default function RegisterScreen() {
       setIsLoading(true);
       setErrorMsg('');
 
-      const isEmail = data.phoneOrEmail.includes('@');
-      const phone = isEmail ? '' : data.phoneOrEmail;
-      const email = isEmail ? data.phoneOrEmail : null;
+      const val = (data.phoneOrEmail || '').trim();
+      const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+      const isPhone = /^0[35789]\d{8}$/.test(normalizeVnPhone(val));
 
-      // Chuẩn bị payload đăng ký
-      await axiosClient.post('/auth/register', {
-        fullName: data.fullName,
-        phone: phone || data.phoneOrEmail,
-        email: email,
-        password: data.password,
-        role: 'CUSTOMER',
-        vehicleBrand: selectedBrand,
-        vehicleModel: data.vehicleModel || null,
-      });
+      if (!isEmail && !isPhone) {
+        setErrorMsg('Vui lòng nhập số điện thoại Việt Nam (VD: 0901234567) hoặc email hợp lệ.');
+        return;
+      }
 
-      router.push({
-        pathname: '/auth/verify-otp',
-        params: {
-          phone: phone || data.phoneOrEmail,
-          email: email || '',
-          identifier: data.phoneOrEmail,
-          isRegister: 'true',
+      if (isEmail) {
+        // Đăng ký bằng Email (Tuân thủ Apple Guideline 5.1.1(v) - SĐT là tùy chọn lúc đăng ký)
+        await axiosClient.post('/auth/register', {
+          fullName: data.fullName,
+          phone: null,
+          email: val.toLowerCase(),
+          password: data.password,
+          role: 'CUSTOMER',
+          vehicleBrand: selectedBrand,
+          vehicleModel: data.vehicleModel || null,
+        });
+
+        // Đăng nhập tự động sau khi đăng ký thành công
+        const loginRes: any = await axiosClient.post('/auth/login', {
+          email: val.toLowerCase(),
+          password: data.password,
+          rememberMe: true,
+        });
+        const authData = loginRes?.data || loginRes;
+        if (authData?.accessToken) {
+          await login(authData.accessToken, authData.refreshToken, authData.user);
+          router.replace('/customer');
+        } else {
+          router.replace('/auth/login');
         }
-      });
+      } else {
+        // Đăng ký bằng Số điện thoại
+        const cleanPhone = normalizeVnPhone(val);
+        await axiosClient.post('/auth/register', {
+          fullName: data.fullName,
+          phone: cleanPhone,
+          email: null,
+          password: data.password,
+          role: 'CUSTOMER',
+          vehicleBrand: selectedBrand,
+          vehicleModel: data.vehicleModel || null,
+        });
+
+        router.push({
+          pathname: '/auth/verify-otp',
+          params: {
+            phone: cleanPhone,
+            email: '',
+            identifier: cleanPhone,
+            isRegister: 'true',
+          }
+        });
+      }
     } catch (error: any) {
       setErrorMsg(error.response?.data?.message || 'Đăng ký thất bại. Vui lòng kiểm tra lại thông tin.');
     } finally {
@@ -251,21 +287,28 @@ export default function RegisterScreen() {
             {errors.fullName && <Text style={styles.fieldErrorText}>{errors.fullName.message as string}</Text>}
           </View>
 
-          {/* Số điện thoại hoặc email */}
+          {/* Số điện thoại hoặc Email */}
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Số điện thoại</Text>
+            <Text style={styles.label}>Số điện thoại hoặc Email</Text>
             <View style={[styles.inputWrapper, errors.phoneOrEmail && styles.inputWrapperError]}>
               <Phone size={18} color="#94a3b8" style={styles.leftIcon} />
               <Controller
                 control={control}
                 rules={{
-                  required: 'Vui lòng nhập số điện thoại hoặc email'
+                  required: 'Vui lòng nhập số điện thoại hoặc email',
+                  validate: (value: string) => {
+                    const raw = (value || '').trim();
+                    const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw);
+                    const isPhone = /^0[35789]\d{8}$/.test(normalizeVnPhone(raw));
+                    return (isEmail || isPhone) || 'Vui lòng nhập số điện thoại (VD: 0901234567) hoặc email hợp lệ';
+                  }
                 }}
                 render={({ field: { onChange, onBlur, value } }) => (
                   <TextInput
                     style={styles.input}
-                    placeholder="0901234567"
+                    placeholder="0901234567 hoặc your@email.com"
                     placeholderTextColor="#94a3b8"
+                    keyboardType="email-address"
                     onBlur={onBlur}
                     onChangeText={onChange}
                     value={value}
@@ -404,15 +447,15 @@ export default function RegisterScreen() {
               {agreeTerms && <Check size={12} color="#ffffff" strokeWidth={3} />}
             </View>
             <Text style={styles.termsText}>
-              Tôi đồng ý với các <Text style={styles.termsLink}>điều khoản</Text> và <Text style={styles.termsLink}>chính sách</Text> của SRAS.
+              Tôi đồng ý với các <Text style={styles.termsLink} onPress={() => router.push('/privacy-policy' as any)}>điều khoản & chính sách</Text> của SRAS.
             </Text>
           </TouchableOpacity>
 
           {/* Submit Button */}
           <TouchableOpacity
-            onPress={handleSubmit(onSubmit)}
-            disabled={isLoading || isGoogleLoading}
-            style={[styles.submitButton, (isLoading || isGoogleLoading) && styles.submitButtonDisabled]}
+            onPress={() => handleSubmit(onSubmit)()}
+            disabled={isLoading || isGoogleLoading || isAppleLoading}
+            style={[styles.submitButton, (isLoading || isGoogleLoading || isAppleLoading) && styles.submitButtonDisabled]}
             activeOpacity={0.85}
           >
             {isLoading ? (
@@ -436,7 +479,7 @@ export default function RegisterScreen() {
           <TouchableOpacity
             style={[styles.googleButton, isGoogleLoading && styles.submitButtonDisabled]}
             onPress={signInWithGoogle}
-            disabled={isLoading || isGoogleLoading}
+            disabled={isLoading || isGoogleLoading || isAppleLoading}
             activeOpacity={0.85}
           >
             {isGoogleLoading ? (
@@ -450,6 +493,15 @@ export default function RegisterScreen() {
               </View>
             )}
           </TouchableOpacity>
+
+          <AppleSignInButton
+            label="Tiếp tục với Apple"
+            onPress={signInWithApple}
+            loading={isAppleLoading}
+            disabled={isLoading || isGoogleLoading}
+            style={styles.appleButton}
+            textStyle={styles.appleButtonText}
+          />
 
         </View>
 
@@ -832,6 +884,16 @@ const styles = StyleSheet.create({
   },
   googleButtonText: {
     color: '#1e293b',
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  appleButton: {
+    width: '100%',
+    marginTop: 10,
+    borderRadius: 10,
+    paddingVertical: 11,
+  },
+  appleButtonText: {
     fontSize: 13.5,
     fontWeight: '600',
   },

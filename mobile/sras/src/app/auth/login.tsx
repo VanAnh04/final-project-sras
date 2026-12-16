@@ -18,10 +18,12 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useForm, Controller } from 'react-hook-form';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as WebBrowser from 'expo-web-browser';
-import * as AuthSession from 'expo-auth-session';
-import { useSSO, useAuth as useClerkAuth, useUser } from '@clerk/expo';
+import { useSSO, useAuth as useClerkAuth, useClerk } from '@clerk/expo';
 import axiosClient from '../../api/axiosClient';
 import { useAuth } from '../../contexts/AuthContext';
+import { useAppleSignIn } from '../../hooks/use-apple-sign-in';
+import AppleSignInButton from '../../components/AppleSignInButton';
+import { runClerkSsoFlow, cleanupClerkSession } from '../../utils/clerkSso';
 
 WebBrowser.maybeCompleteAuthSession();
 import {
@@ -67,7 +69,7 @@ export default function LoginScreen() {
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpError, setOtpError] = useState('');
   const [otpSuccess, setOtpSuccess] = useState('');
-  const otpInputRefs = useRef<Array<TextInput | null>>([]);
+  const otpInputRefs = useRef<any[]>([]);
 
   // Đồng bộ prefill thông tin tài khoản và thông báo đăng ký thành công
   useEffect(() => {
@@ -107,51 +109,35 @@ export default function LoginScreen() {
 
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const { startSSOFlow } = useSSO();
-  const { getToken, signOut: clerkSignOut } = useClerkAuth();
-  const { user: clerkUser } = useUser();
+  const { getToken, signOut: clerkSignOut, isSignedIn: isClerkSignedIn } = useClerkAuth();
+  const clerk = useClerk();
+  const { signInWithApple, isAppleLoading } = useAppleSignIn(setErrorMsg);
 
   const signInWithGoogle = useCallback(async () => {
     try {
       setErrorMsg('');
       setIsGoogleLoading(true);
 
-      // Clerk lưu session vào tokenCache (còn nguyên qua các lần mở lại app). Nếu lần
-      // trước OAuth đã xong phía Clerk nhưng exchange với backend fail, session cũ vẫn
-      // "treo" → startSSOFlow báo "You're already signed in". LUÔN signOut trước khi bắt
-      // đầu flow mới (không dựa vào isSignedIn vì cache có thể chưa load kịp lúc bấm nút).
-      await clerkSignOut().catch(() => { });
-
-      // 1. Clerk lo toàn bộ Google OAuth (mở browser → Google → quay lại app)
-      const { createdSessionId, setActive } = await startSSOFlow({
+      // 1. Chạy Google OAuth qua Clerk an toàn (tránh lỗi "You are signed out" trên iOS)
+      const sso = await runClerkSsoFlow({
         strategy: 'oauth_google',
-        redirectUrl: AuthSession.makeRedirectUri(),
+        startSSOFlow,
+        clerk,
+        isSignedIn: Boolean(isClerkSignedIn),
+        getToken,
+        clerkSignOut,
+        providerLabel: 'Google',
       });
+      if (!sso) return;
 
-      // Người dùng huỷ, hoặc cần bước bổ sung (MFA...) → không có session
-      if (!createdSessionId || !setActive) {
-        return;
-      }
-
-      // 2. Kích hoạt session Clerk rồi lấy session token gửi cho backend
-      await setActive({ session: createdSessionId });
-      const clerkToken = await getToken();
-      if (!clerkToken) {
-        throw new Error('Không lấy được phiên đăng nhập Google.');
-      }
-
-      // 3. Đổi Clerk token lấy JWT của hệ thống (backend verify + map user)
-      const payload: any = { clerkToken };
-      if (clerkUser) {
-        payload.email = clerkUser.primaryEmailAddress?.emailAddress;
-        payload.fullName = clerkUser.fullName || `${clerkUser.firstName || ''} ${clerkUser.lastName || ''}`.trim();
-        payload.avatarUrl = clerkUser.imageUrl;
-      }
+      // 2. Đổi Clerk token lấy JWT của hệ thống (backend verify + map user)
+      const payload: any = { clerkToken: sso.clerkToken };
+      if (sso.email) payload.email = sso.email;
+      if (sso.fullName) payload.fullName = sso.fullName;
+      if (sso.avatarUrl) payload.avatarUrl = sso.avatarUrl;
 
       const response: any = await axiosClient.post('/auth/clerk/exchange', payload);
       const result = response?.data || response;
-
-      // App chỉ mượn Clerk để xác thực Google → xong thì thoát Clerk, dùng JWT riêng
-      await clerkSignOut().catch(() => { });
 
       if (result.exists && result.auth) {
         const authData = result.auth;
@@ -162,7 +148,11 @@ export default function LoginScreen() {
         } else if (role === 'GARAGE_STAFF') {
           router.replace('/garage-staff/home');
         } else {
-          router.replace('/customer');
+          router.replace(
+            result.isNewUser
+              ? ({ pathname: '/customer', params: { welcome: '1' } } as any)
+              : '/customer',
+          );
         }
       } else {
         // Customer mới → bổ sung số điện thoại + OTP
@@ -181,9 +171,11 @@ export default function LoginScreen() {
         error.response?.data?.message || error.message || 'Đăng nhập Google thất bại. Vui lòng thử lại.',
       );
     } finally {
+      // App chỉ mượn Clerk để xác thực Google → xong thì dọn phiên Clerk an toàn
+      await cleanupClerkSession(clerk, clerkSignOut);
       setIsGoogleLoading(false);
     }
-  }, [startSSOFlow, getToken, clerkSignOut, login, router]);
+  }, [startSSOFlow, clerk, isClerkSignedIn, getToken, clerkSignOut, login, router]);
 
   const onSubmit = async (data: any) => {
     try {
@@ -370,12 +362,12 @@ export default function LoginScreen() {
           </Text>
         </View>
 
-        {/* Social Login Button (Google) */}
+        {/* Social Login Buttons (Google & Apple - 1 hàng ngang) */}
         <View style={styles.socialRow}>
           <TouchableOpacity
-            style={styles.googleBtnFull}
+            style={styles.googleBtnHalf}
             onPress={signInWithGoogle}
-            disabled={isLoading || isGoogleLoading}
+            disabled={isLoading || isGoogleLoading || isAppleLoading}
             activeOpacity={0.8}
           >
             {isGoogleLoading ? (
@@ -385,10 +377,19 @@ export default function LoginScreen() {
                 <View style={styles.googleIconBox}>
                   <Text style={styles.googleIconText}>G</Text>
                 </View>
-                <Text style={styles.googleBtnText}>Đăng nhập bằng Google</Text>
+                <Text style={styles.googleBtnText}>Google</Text>
               </View>
             )}
           </TouchableOpacity>
+
+          <AppleSignInButton
+            label="Apple"
+            onPress={signInWithApple}
+            loading={isAppleLoading}
+            disabled={isLoading || isGoogleLoading}
+            style={styles.appleBtnHalf}
+            textStyle={styles.appleBtnText}
+          />
         </View>
 
         {/* Divider */}
@@ -497,9 +498,9 @@ export default function LoginScreen() {
 
           {/* Submit Button */}
           <TouchableOpacity
-            onPress={handleSubmit(onSubmit)}
-            disabled={isLoading || isGoogleLoading}
-            style={[styles.submitButton, (isLoading || isGoogleLoading) && styles.submitButtonDisabled]}
+            onPress={() => handleSubmit(onSubmit)()}
+            disabled={isLoading || isGoogleLoading || isAppleLoading}
+            style={[styles.submitButton, (isLoading || isGoogleLoading || isAppleLoading) && styles.submitButtonDisabled]}
             activeOpacity={0.85}
           >
             {isLoading ? (
@@ -641,11 +642,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 10,
-    shadowColor: '#f95700',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 6,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 2,
   },
   brandLogo: {
     width: 90,
@@ -668,15 +669,18 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   socialRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     marginBottom: 20,
   },
-  googleBtnFull: {
-    width: '100%',
+  googleBtnHalf: {
+    flex: 1,
+    height: 48,
     backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     borderRadius: 14,
-    paddingVertical: 13,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',
@@ -689,7 +693,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 8,
   },
   googleIconBox: {
     width: 22,
@@ -705,9 +709,22 @@ const styles = StyleSheet.create({
     fontWeight: '900',
   },
   googleBtnText: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '700',
     color: '#1e293b',
+  },
+  appleBtnHalf: {
+    flex: 1,
+    height: 48,
+    paddingVertical: 0,
+    marginTop: 0,
+    borderRadius: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  appleBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
   },
   dividerRow: {
     flexDirection: 'row',

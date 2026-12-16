@@ -15,6 +15,7 @@ import com.sras.backend.exception.BadRequestException;
 import com.sras.backend.exception.UnauthorizedException;
 import com.sras.backend.repository.UserRepository;
 import com.sras.backend.service.ChatService;
+import com.sras.backend.service.PayOSService;
 import com.sras.backend.service.RescueRequestService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -40,6 +42,7 @@ public class RescueRequestController {
 
     private final RescueRequestService rescueRequestService;
     private final ChatService chatService;
+    private final PayOSService payOSService;
     private final UserRepository userRepository;
 
     /** Khách gửi yêu cầu cứu hộ. */
@@ -110,11 +113,18 @@ public class RescueRequestController {
         return ResponseEntity.ok(ApiResponse.success(rescueRequestService.listGarageHistory(user)));
     }
 
-    /** Đơn đang gán cho nhân viên đăng nhập (null nếu không có). */
+    /** Đơn cứu hộ hiện trường đang gán cho nhân viên đăng nhập (null nếu không có). */
     @GetMapping("/staff/active")
     public ResponseEntity<ApiResponse<RescueRequestResponse>> staffActive(Authentication authentication) {
         User user = getCurrentUser(authentication);
         return ResponseEntity.ok(ApiResponse.success(rescueRequestService.getStaffActive(user)));
+    }
+
+    /** Danh sách đơn đã kéo về xưởng đang sửa chữa / chờ thanh toán tại xưởng của nhân viên. */
+    @GetMapping("/staff/workshop")
+    public ResponseEntity<ApiResponse<List<RescueRequestResponse>>> staffWorkshop(Authentication authentication) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success(rescueRequestService.listStaffWorkshop(user)));
     }
 
     /** Lịch sử đơn đã hoàn thành của nhân viên đăng nhập. */
@@ -214,11 +224,20 @@ public class RescueRequestController {
         return ResponseEntity.ok(ApiResponse.success("Đã thanh toán", rescueRequestService.payByTransfer(user, id)));
     }
 
-    /** Nhân viên/gara xác nhận đã nhận tiền mặt → PAID. */
+    /**
+     * Nhân viên/gara xác nhận đã nhận tiền mặt → PAID. Trước đó hỏi payOS: nếu khách thực ra đã chuyển khoản
+     * (webhook chưa kịp về) thì đơn được chốt theo chuyển khoản và báo nhân viên KHÔNG thu thêm tiền mặt.
+     */
     @PostMapping("/{id}/confirm-cash")
     public ResponseEntity<ApiResponse<RescueRequestResponse>> confirmCash(
             Authentication authentication, @PathVariable Long id) {
         User user = getCurrentUser(authentication);
+        RescueRequestResponse paidByTransfer = payOSService.fulfillPendingTransferIfPaid(user, id);
+        if (paidByTransfer != null) {
+            return ResponseEntity.ok(ApiResponse.success(
+                    "Khách đã chuyển khoản thành công qua mã QR — đơn đã hoàn tất, không thu thêm tiền mặt",
+                    paidByTransfer));
+        }
         return ResponseEntity.ok(ApiResponse.success("Đã xác nhận thu tiền mặt", rescueRequestService.confirmCashPaid(user, id)));
     }
 
@@ -285,6 +304,107 @@ public class RescueRequestController {
                 rescueRequestService.addRepairItem(user, id, request)));
     }
 
+    /** Thợ xóa hạng mục sửa chữa phát sinh (lỡ thêm nhầm). */
+    @DeleteMapping("/{id}/items/{itemId}")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> deleteRepairItem(
+            Authentication authentication, @PathVariable Long id, @PathVariable Long itemId) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã xóa hạng mục phát sinh",
+                rescueRequestService.deleteRepairItem(user, id, itemId)));
+    }
+
+    /** Cập nhật thời gian dự kiến hoàn thành sửa chữa (hẹn giờ lấy xe). */
+    @PutMapping("/{id}/estimated-completion")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> updateEstimatedCompletion(
+            Authentication authentication, @PathVariable Long id,
+            @Valid @RequestBody com.sras.backend.dto.request.UpdateEstimatedCompletionRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã cập nhật thời gian dự kiến hoàn thành",
+                rescueRequestService.updateEstimatedCompletion(user, id, request)));
+    }
+
+    /** Khách hàng đồng ý duyệt hạng mục phụ tùng phát sinh giá trị cao tại xưởng. */
+    @PostMapping("/{id}/items/{itemId}/approve")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> approveRepairItem(
+            Authentication authentication, @PathVariable Long id, @PathVariable Long itemId) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã đồng ý thay thế phụ tùng",
+                rescueRequestService.approveRepairItem(user, id, itemId)));
+    }
+
+    /** Khách hàng từ chối hạng mục phụ tùng phát sinh. */
+    @PostMapping("/{id}/items/{itemId}/reject")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> rejectRepairItem(
+            Authentication authentication, @PathVariable Long id, @PathVariable Long itemId) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã từ chối thay thế phụ tùng",
+                rescueRequestService.rejectRepairItem(user, id, itemId)));
+    }
+
+    /** Thợ xác nhận phụ tùng phát sinh theo thỏa thuận trực tiếp / qua điện thoại kèm bằng chứng. */
+    @PostMapping("/{id}/items/{itemId}/staff-confirm")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> staffConfirmRepairItem(
+            Authentication authentication,
+            @PathVariable Long id,
+            @PathVariable Long itemId,
+            @RequestBody(required = false) com.sras.backend.dto.request.StaffConfirmItemRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã xác nhận phụ tùng theo thỏa thuận",
+                rescueRequestService.staffConfirmRepairItem(user, id, itemId, request)));
+    }
+
+    /** Thợ hủy bỏ / từ chối hạng mục phát sinh (do khách không đồng ý hoặc không làm nữa). */
+    @PostMapping("/{id}/items/{itemId}/staff-reject")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> staffRejectRepairItem(
+            Authentication authentication,
+            @PathVariable Long id,
+            @PathVariable Long itemId,
+            @RequestBody(required = false) com.sras.backend.dto.request.StaffConfirmItemRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã hủy bỏ hạng mục phát sinh",
+                rescueRequestService.staffRejectRepairItem(user, id, itemId, request)));
+    }
+
+    /** Khách hàng đồng ý duyệt TOÀN BỘ hạng mục phụ tùng phát sinh tại xưởng. */
+    @PostMapping("/{id}/items/approve-all")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> approveAllRepairItems(
+            Authentication authentication, @PathVariable Long id) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã đồng ý toàn bộ hạng mục phát sinh",
+                rescueRequestService.approveAllRepairItems(user, id)));
+    }
+
+    /** Khách hàng từ chối TOÀN BỘ hạng mục phụ tùng phát sinh tại xưởng. */
+    @PostMapping("/{id}/items/reject-all")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> rejectAllRepairItems(
+            Authentication authentication, @PathVariable Long id) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã từ chối các hạng mục phát sinh",
+                rescueRequestService.rejectAllRepairItems(user, id)));
+    }
+
+    /** Thợ xác nhận TOÀN BỘ phụ tùng phát sinh theo thỏa thuận trực tiếp kèm bằng chứng. */
+    @PostMapping("/{id}/items/staff-confirm-all")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> staffConfirmAllRepairItems(
+            Authentication authentication,
+            @PathVariable Long id,
+            @RequestBody(required = false) com.sras.backend.dto.request.StaffConfirmItemRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã xác nhận toàn bộ phụ tùng theo thỏa thuận",
+                rescueRequestService.staffConfirmAllRepairItems(user, id, request)));
+    }
+
+    /** Thợ hủy bỏ / từ chối TOÀN BỘ hạng mục phát sinh tại xưởng. */
+    @PostMapping("/{id}/items/staff-reject-all")
+    public ResponseEntity<ApiResponse<RescueRequestResponse>> staffRejectAllRepairItems(
+            Authentication authentication,
+            @PathVariable Long id,
+            @RequestBody(required = false) com.sras.backend.dto.request.StaffConfirmItemRequest request) {
+        User user = getCurrentUser(authentication);
+        return ResponseEntity.ok(ApiResponse.success("Đã hủy toàn bộ hạng mục phát sinh",
+                rescueRequestService.staffRejectAllRepairItems(user, id, request)));
+    }
+
     // ─────────────────────────── Chat 1-1 theo đơn ───────────────────────────
 
     /** Hộp thư: danh sách hội thoại của người dùng hiện tại (mỗi đơn × đối phương một dòng). */
@@ -310,20 +430,24 @@ public class RescueRequestController {
         return ResponseEntity.ok(ApiResponse.success(chatService.sendMessage(user, id, request)));
     }
 
-    /** Lịch sử tin nhắn giữa người dùng hiện tại và đối phương (peer = CUSTOMER / GARAGE / STAFF). */
+    /**
+     * Lịch sử tin nhắn giữa người dùng hiện tại và đối phương (peer = CUSTOMER / GARAGE / STAFF, hoặc đích danh
+     * {@code peerUserId}). Hội thoại gộp mọi đơn của cặp người; chỉ xem được khi có quan hệ chat.
+     */
     @GetMapping("/{id}/messages")
     public ResponseEntity<ApiResponse<List<ChatMessageResponse>>> getMessages(
             Authentication authentication, @PathVariable Long id,
-            @RequestParam String peer) {
+            @RequestParam String peer,
+            @RequestParam(required = false) Long peerUserId) {
         User user = getCurrentUser(authentication);
-        return ResponseEntity.ok(ApiResponse.success(chatService.getThread(user, id, peer)));
+        return ResponseEntity.ok(ApiResponse.success(chatService.getThread(user, id, peer, peerUserId)));
     }
 
     private User getCurrentUser(Authentication authentication) {
         if (authentication == null || authentication.getName() == null) {
             throw new UnauthorizedException("Vui lòng đăng nhập để tiếp tục");
         }
-        return userRepository.findByPhone(authentication.getName())
+        return userRepository.findByIdentifier(authentication.getName())
                 .orElseThrow(() -> new UnauthorizedException("Không tìm thấy thông tin người dùng"));
     }
 }

@@ -47,7 +47,22 @@ __pycache__/
 *.pyc
 *.pyo
 
-
 # 8. AI tooling cache & local configs
 .claude/
 **/.claude/
+CLAUDE.md
+**/CLAUDE.md
+docs/*.md
+docs/database1.dbml
+
+# 9. AI tự train (ml/): môi trường ảo, dữ liệu tải về (vài GB, tải lại bằng
+#    ml/scripts/download_datasets.py), checkpoint PyTorch trung gian, cache test/notebook.
+#    Vẫn đẩy: mã nguồn, notebooks, datasets/text, models/ (onnx/joblib/json), .env.example
+#    (ml/.env, *.log, __pycache__ đã bị bỏ qua ở các nhóm trên)
+ml/.venv/
+ml/data/
+ml/.pytest_cache/
+**/.ipynb_checkpoints/
+
+# File làm việc của taste-skill (bảng hướng thiết kế, ảnh chụp kiểm tra)
+.taste-skill/

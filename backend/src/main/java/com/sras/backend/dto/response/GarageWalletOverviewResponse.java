@@ -19,6 +19,7 @@ public class GarageWalletOverviewResponse {
     private Long todayOrdersCount;
     private Long pendingOrdersCount;
     private Long sevenDaysTotal;
+    private List<DailyRevenuePoint> todayChart;
     private List<DailyRevenuePoint> sevenDaysChart;
     private List<DailyRevenuePoint> monthlyChart;
     private List<DailyRevenuePoint> yearlyChart;
