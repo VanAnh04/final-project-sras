@@ -133,6 +133,10 @@ export default function RescueLocationScreen() {
     prefilledVehicle?: string;
     prefilledIssue?: string;
     prefilledNote?: string;
+    // Từ màn chẩn đoán AI: mô tả gốc, kết quả chẩn đoán (JSON) và ảnh đã tải lên (JSON) — chỉ chuyển tiếp
+    prefilledSymptom?: string;
+    prefilledAi?: string;
+    prefilledPhotos?: string;
     garageId?: string;
     garageName?: string;
   }>();
@@ -367,6 +371,9 @@ export default function RescueLocationScreen() {
         prefilledVehicle: params.prefilledVehicle,
         prefilledIssue: params.prefilledIssue,
         prefilledNote: params.prefilledNote,
+        prefilledSymptom: params.prefilledSymptom,
+        prefilledAi: params.prefilledAi,
+        prefilledPhotos: params.prefilledPhotos,
         garageId: params.garageId,
         garageName: params.garageName,
       },

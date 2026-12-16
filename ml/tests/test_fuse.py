@@ -75,13 +75,25 @@ def test_unsure_off_topic_text_is_flagged_irrelevant():
     assert d.flags == [FLAG_LOW_CONFIDENCE, FLAG_IRRELEVANT_TEXT]
 
 
-def test_confident_text_is_never_irrelevant():
-    assert FLAG_IRRELEVANT_TEXT not in fuse(text("DEAD_BATTERY", 0.9), [], relevant=False).flags
+def test_confident_off_topic_text_is_still_irrelevant():
+    # "bài tập toán lớp 10" → thủng lốp 58%: mô hình chỉ có 6 nhãn sự cố nên câu lạc đề vẫn ra một nhãn
+    d = fuse(text("FLAT_TIRE", 0.58), [], relevant=False)
+    assert FLAG_IRRELEVANT_TEXT in d.flags
+
+
+def test_confident_relevant_text_is_never_irrelevant():
+    assert FLAG_IRRELEVANT_TEXT not in fuse(text("DEAD_BATTERY", 0.9), [], relevant=True).flags
 
 
 def test_image_evidence_overrides_irrelevant_text():
     d = fuse(text("OTHER", 0.25), [image("FLAT_TIRE", 0.95)], relevant=False)
     assert d.decided_by == "IMAGE" and FLAG_IRRELEVANT_TEXT not in d.flags
+
+
+def test_conflicting_image_evidence_is_not_irrelevant():
+    # Chữ tự tin khác ảnh ⇒ kết luận theo chữ nhưng ảnh vẫn có bằng chứng sự cố ⇒ không phải lạc đề
+    d = fuse(text("DEAD_BATTERY", 0.9), [image("FLAT_TIRE", 0.95)], relevant=False)
+    assert FLAG_CONFLICT in d.flags and FLAG_IRRELEVANT_TEXT not in d.flags
 
 
 def vehicle(label: str, confidence: float) -> Prediction:

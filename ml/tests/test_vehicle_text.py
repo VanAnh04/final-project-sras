@@ -65,5 +65,23 @@ def test_off_topic_is_not_relevant(text):
     assert not is_relevant(text)
 
 
+@pytest.mark.parametrize("text", [
+    # bỏ dấu thì trùng từ khóa: hỏi→hơi, lớp→lốp, đâu→dầu, đến→đèn, tất→tắt, dễ→đề, mấy→máy
+    "cho mình hỏi quán phở nào ngon gần đây", "bạn có biết làm bài tập toán lớp 10 không", "mai đi đâu chơi",
+    "em đến muộn rồi", "tất cả đều tốt", "dễ thương quá", "mấy giờ rồi",
+])
+def test_accented_look_alikes_are_not_relevant(text):
+    assert not is_relevant(text)
+
+
+@pytest.mark.parametrize("text", [
+    # gõ không dấu / dấu lẫn lộn vẫn phải nhận là liên quan
+    "lop xe bi dinh dinh xep lep roi a", "het xang giua duong", "de k len", "em bị thung lop",
+    "dính đinh", "đèn pha vỡ", "khoá xe bị kẹt", "khóa xe bị kẹt", "mất hơi", "bị đâm từ phía sau",
+])
+def test_vehicle_sentences_with_or_without_accents_are_relevant(text):
+    assert is_relevant(text)
+
+
 def test_empty_text_counts_as_relevant():
     assert is_relevant("") and is_relevant(None)

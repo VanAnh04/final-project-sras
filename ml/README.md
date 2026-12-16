@@ -4,6 +4,10 @@ Mô hình tự train để đoán loại sự cố từ **mô tả của khách*
 `/api/ai/diagnose`. Gemini chỉ làm **trọng tài** khi mô hình không chắc / chữ và ảnh mâu thuẫn và **dự phòng** khi
 ml-service sập (luật đầy đủ: [docs/business-rules.md §12](../docs/business-rules.md)). Chạy offline trên CPU.
 
+**Phạm vi: ô tô và xe máy chạy xăng / dầu.** Xe điện (VinFast VF/Klara/Evo, Yadea, Tesla…) **chưa hỗ trợ — phát
+triển sau**: backend không gửi đơn xe điện sang ml-service mà dùng Gemini → bộ dò từ khóa. Dữ liệu, notebook và luật
+trong `ml/` không cần thêm gì cho xe điện ở giai đoạn này.
+
 | Mô hình | Kỹ thuật | Nhãn |
 |---|---|---|
 | Chữ | TF-IDF + Logistic Regression | `DEAD_BATTERY` · `FLAT_TIRE` · `ENGINE_FAILURE` · `OUT_OF_FUEL` · `ACCIDENT` · `OTHER` |
@@ -61,7 +65,12 @@ luận cuối + `imageVehicleType` + `symptomVehicleType`).
 | Ảnh "xe bình thường" / ảnh không chắc | theo chữ | `TEXT` | — |
 | Có ảnh "không phải xe" | theo chữ | `TEXT` | `INVALID_IMAGE` |
 | Chỉ có ảnh, không thấy sự cố | `OTHER`, `uncertain` | `NONE` | `LOW_CONFIDENCE` |
-| Chữ không chắc + câu không nhắc gì tới xe / sự cố, kết luận theo chữ | theo chữ, `uncertain` | `TEXT` | `IRRELEVANT_TEXT` |
+| Câu không nhắc gì tới xe / sự cố, ảnh không có bằng chứng (kể cả khi chữ tự tin) | theo chữ | `TEXT` | `IRRELEVANT_TEXT` |
+
+Nhận câu lạc đề (`is_relevant`): câu phải chứa từ về xe / sự cố. Từ khóa 1 âm tiết so **theo dấu** khi khách có
+gõ dấu ("lốp" tính, "lớp" không; "hơi" tính, "hỏi" không) — bỏ dấu thì "hỏi quán phở", "bài tập lớp 10" trùng từ
+khóa. Gõ không dấu vẫn so như cũ. Đo 2026-12-15: 0/780 câu thật bị coi là lạc đề; bắt 20/24 câu lạc đề mới (4 câu
+lọt có từ "máy bay", "điện thoại", "con" và đều dưới ngưỡng tự tin ⇒ vẫn hỏi Gemini).
 
 Kèm theo kết luận: `imageVehicleType` — gộp loại xe các ảnh mô hình loại xe chắc chắn (≥ ngưỡng trong
 `vehicle_v1.json`; lẫn ô tô và xe máy ⇒ `UNCLEAR`; có cả ảnh xe lẫn ảnh không phải xe ⇒ lấy loại xe; chưa có mô hình

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState } from "react";
 import {
   View,
   Text,
@@ -12,15 +12,25 @@ import {
   KeyboardAvoidingView,
   Platform,
   type ScrollViewInstance,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
-import * as ImagePicker from 'expo-image-picker';
-import { ChevronLeft, Camera, ImagePlus, X, Bike, Car, ArrowRight, RotateCcw, TriangleAlert } from 'lucide-react-native';
-import { aiApi, AiDiagnosisResponse } from '../../api/aiApi';
-import { rescueApi } from '../../api/rescueApi';
-import AiConsentModal from '../../components/ui/AiConsentModal';
-import { getAiConsentStatus, setAiConsentStatus } from '../../utils/aiConsent';
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
+import * as ImagePicker from "expo-image-picker";
+import {
+  ChevronLeft,
+  Camera,
+  ImagePlus,
+  X,
+  Bike,
+  Car,
+  ArrowRight,
+  RotateCcw,
+  TriangleAlert,
+} from "lucide-react-native";
+import { aiApi, AiDiagnosisResponse } from "../../api/aiApi";
+import { rescueApi } from "../../api/rescueApi";
+import AiConsentModal from "../../components/ui/AiConsentModal";
+import { getAiConsentStatus, setAiConsentStatus } from "../../utils/aiConsent";
 
 /*
  * Chẩn đoán cứu hộ bằng AI: khách chụp ảnh + chọn loại xe + mô tả sự cố → POST /ai/diagnose
@@ -28,57 +38,68 @@ import { getAiConsentStatus, setAiConsentStatus } from '../../utils/aiConsent';
  * Màu sắc theo giao diện chính (cùng bộ màu với rescue-describe): nền ấm, cam thương hiệu cho nút chính và lựa chọn.
  */
 
-type VehicleKey = 'MOTORBIKE' | 'CAR';
-type Phase = 'idle' | 'uploading' | 'analyzing' | 'done' | 'error';
+type VehicleKey = "MOTORBIKE" | "CAR";
+type Phase = "idle" | "uploading" | "analyzing" | "done" | "error";
 
 const MAX_PHOTOS = 3;
 const MAX_NOTE = 500;
 
 // Cùng bộ màu với màn tạo yêu cầu cứu hộ (rescue-describe)
 const C = {
-  ground: '#f7f7f5',
-  surface: '#ffffff',
-  raised: '#f5f5f4',
-  border: '#e7e5e4',
-  rule: '#f0efed',
-  control: '#d6d3d1',
-  text: '#1c1917',
-  muted: '#78716c',
-  faint: '#a8a29e',
-  primary: '#ea580c',
-  accent: '#ea580c',
-  accentInk: '#c2410c',
-  accentSoft: '#fffaf5',
-  accentBorder: '#fed7aa',
-  negBg: '#fef2f2',
-  negInk: '#991b1b',
-  warnBg: '#fffbeb',
-  warnBorder: '#fde68a',
-  warnInk: '#92400e',
+  ground: "#f7f7f5",
+  surface: "#ffffff",
+  raised: "#f5f5f4",
+  border: "#e7e5e4",
+  rule: "#f0efed",
+  control: "#d6d3d1",
+  text: "#1c1917",
+  muted: "#78716c",
+  faint: "#a8a29e",
+  primary: "#ea580c",
+  accent: "#ea580c",
+  accentInk: "#c2410c",
+  accentSoft: "#fffaf5",
+  accentBorder: "#fed7aa",
+  negBg: "#fef2f2",
+  negInk: "#991b1b",
+  warnBg: "#fffbeb",
+  warnBorder: "#fde68a",
+  warnInk: "#92400e",
 };
 
 const VEHICLES: { key: VehicleKey; label: string; Icon: any }[] = [
-  { key: 'MOTORBIKE', label: 'Xe máy', Icon: Bike },
-  { key: 'CAR', label: 'Ô tô', Icon: Car },
+  { key: "MOTORBIKE", label: "Xe máy", Icon: Bike },
+  { key: "CAR", label: "Ô tô", Icon: Car },
 ];
 
-const QUICK_SYMPTOMS = ['Không nổ máy', 'Thủng lốp', 'Hết xăng', 'Đèn báo taplo sáng', 'Có khói / mùi khét', 'Kêu lạ khi chạy'];
+const QUICK_SYMPTOMS = [
+  "Không nổ máy",
+  "Thủng lốp",
+  "Hết xăng",
+  "Đèn báo taplo sáng",
+  "Có khói / mùi khét",
+  "Kêu lạ khi chạy",
+];
 
-const CONFIDENCE_LABEL: Record<AiDiagnosisResponse['confidence'], string> = {
-  CAO: 'Cao',
-  TRUNG_BINH: 'Trung bình',
-  CAN_KIEM_TRA: 'Cần thợ kiểm tra',
+const CONFIDENCE_LABEL: Record<AiDiagnosisResponse["confidence"], string> = {
+  CAO: "Cao",
+  TRUNG_BINH: "Trung bình",
+  CAN_KIEM_TRA: "Cần thợ kiểm tra",
 };
 
-const IMAGE_LABEL: Record<NonNullable<AiDiagnosisResponse['imageVehicleType']>, string> = {
-  CAR: 'Ô tô',
-  MOTORBIKE: 'Xe máy',
-  NOT_VEHICLE: 'Không phải xe',
-  UNCLEAR: 'Chưa rõ',
-  NO_PHOTO: 'Không có ảnh',
+const IMAGE_LABEL: Record<
+  NonNullable<AiDiagnosisResponse["imageVehicleType"]>,
+  string
+> = {
+  CAR: "Ô tô",
+  MOTORBIKE: "Xe máy",
+  NOT_VEHICLE: "Không phải xe",
+  UNCLEAR: "Chưa rõ",
+  NO_PHOTO: "Không có ảnh",
 };
 
-const isRemote = (uri: string) => /^(https?:\/\/|\/uploads\/|\/api\/upload\/)/.test(uri);
+const isRemote = (uri: string) =>
+  /^(https?:\/\/|\/uploads\/|\/api\/upload\/)/.test(uri);
 
 export default function AiDiagnoseScreen() {
   const router = useRouter();
@@ -89,46 +110,49 @@ export default function AiDiagnoseScreen() {
   // Ảnh local → URL đã upload, để chẩn đoán lại không phải tải ảnh lên lần nữa
   const uploadedRef = useRef<Record<string, string>>({});
   const [vehicle, setVehicle] = useState<VehicleKey | null>(null);
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState("");
 
-  const [phase, setPhase] = useState<Phase>('idle');
+  const [phase, setPhase] = useState<Phase>("idle");
   const [uploadIndex, setUploadIndex] = useState(0);
   const [result, setResult] = useState<AiDiagnosisResponse | null>(null);
-  const [errorAt, setErrorAt] = useState('');
+  const [errorAt, setErrorAt] = useState("");
 
   const [showConsent, setShowConsent] = useState(false);
   const pendingRef = useRef<(() => void) | null>(null);
 
-  const busy = phase === 'uploading' || phase === 'analyzing';
+  const busy = phase === "uploading" || phase === "analyzing";
   const hasInput = photos.length > 0 || note.trim().length > 0;
   const canDiagnose = vehicle !== null && hasInput && !busy;
   const missingHint = !vehicle
-    ? 'Chọn loại xe để bắt đầu chẩn đoán'
+    ? "Chọn loại xe để bắt đầu chẩn đoán"
     : !hasInput
-      ? 'Thêm ít nhất 1 ảnh hoặc mô tả sự cố'
-      : '';
+      ? "Thêm ít nhất 1 ảnh hoặc mô tả sự cố"
+      : "";
 
   const rejected = Boolean(
     result?.invalidImage ||
-      result?.invalidDescription ||
-      result?.diagnosedIssue?.toLowerCase().includes('không liên quan'),
+    result?.invalidDescription ||
+    result?.diagnosedIssue?.toLowerCase().includes("không liên quan"),
   );
 
   // Đổi dữ liệu đầu vào ⇒ kết quả cũ không còn đúng
   const invalidate = () => {
-    if (phase === 'done' || phase === 'error') {
+    if (phase === "done" || phase === "error") {
       setResult(null);
-      setPhase('idle');
+      setPhase("idle");
     }
   };
 
   const takePhoto = async () => {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Cần quyền camera', 'Hãy cấp quyền camera để chụp ảnh xe.');
+      Alert.alert("Cần quyền camera", "Hãy cấp quyền camera để chụp ảnh xe.");
       return;
     }
-    const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.6 });
+    const res = await ImagePicker.launchCameraAsync({
+      mediaTypes: ["images"],
+      quality: 0.6,
+    });
     if (!res.canceled) {
       setPhotos((p) => [...p, res.assets[0].uri].slice(0, MAX_PHOTOS));
       invalidate();
@@ -137,13 +161,15 @@ export default function AiDiagnoseScreen() {
 
   const pickPhoto = async () => {
     const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
+      mediaTypes: ["images"],
       quality: 0.6,
       allowsMultipleSelection: true,
       selectionLimit: MAX_PHOTOS - photos.length,
     });
     if (!res.canceled) {
-      setPhotos((p) => [...p, ...res.assets.map((a) => a.uri)].slice(0, MAX_PHOTOS));
+      setPhotos((p) =>
+        [...p, ...res.assets.map((a) => a.uri)].slice(0, MAX_PHOTOS),
+      );
       invalidate();
     }
   };
@@ -177,7 +203,7 @@ export default function AiDiagnoseScreen() {
     setResult(null);
     try {
       const urls: string[] = [];
-      setPhase('uploading');
+      setPhase("uploading");
       for (let i = 0; i < photos.length; i++) {
         const uri = photos[i];
         setUploadIndex(i + 1);
@@ -192,21 +218,33 @@ export default function AiDiagnoseScreen() {
         }
       }
 
-      setPhase('analyzing');
+      setPhase("analyzing");
       const res = await aiApi.diagnose({
         vehicleType: vehicle,
-        vehicleModel: vehicle === 'CAR' ? 'Ô tô' : 'Xe máy',
+        vehicleModel: vehicle === "CAR" ? "Ô tô" : "Xe máy",
         symptomDescription: note.trim() || undefined,
         photoUrls: urls,
       });
       setResult(res);
-      setPhase('done');
-      setTimeout(() => scrollRef.current?.scrollTo({ y: Math.max(0, resultY.current - 12), animated: true }), 120);
+      setPhase("done");
+      setTimeout(
+        () =>
+          scrollRef.current?.scrollTo({
+            y: Math.max(0, resultY.current - 12),
+            animated: true,
+          }),
+        120,
+      );
     } catch (e: any) {
       const d = new Date();
-      setErrorAt(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
-      console.warn('[AI Diagnose] Lỗi:', e?.response?.data?.message || e?.message);
-      setPhase('error');
+      setErrorAt(
+        `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`,
+      );
+      console.warn(
+        "[AI Diagnose] Lỗi:",
+        e?.response?.data?.message || e?.message,
+      );
+      setPhase("error");
     }
   };
 
@@ -233,22 +271,32 @@ export default function AiDiagnoseScreen() {
     setShowConsent(false);
     pendingRef.current = null;
     Alert.alert(
-      'Chưa gửi dữ liệu tới AI',
-      'Bạn vẫn có thể gọi cứu hộ và tự chọn loại sự cố ở bước sau.',
-      [{ text: 'Đã hiểu' }],
+      "Chưa gửi dữ liệu tới AI",
+      "Bạn vẫn có thể gọi cứu hộ và tự chọn loại sự cố ở bước sau.",
+      [{ text: "Đã hiểu" }],
     );
   };
 
-  // Mang kết quả chẩn đoán sang luồng gọi cứu hộ: chọn vị trí → form đã điền sẵn loại xe, sự cố, ghi chú
+  // Mang kết quả chẩn đoán sang luồng gọi cứu hộ: chọn vị trí → form đã điền sẵn loại xe, sự cố, ghi chú,
+  // kèm khung kết quả, mô tả gốc và ảnh (đã tải lên lúc chẩn đoán ⇒ gửi đơn không phải tải lại)
   const callRescue = () => {
     if (!result || !vehicle) return;
+    const uploadedPhotos = photos
+      .map((uri) => ({
+        uri,
+        url: uploadedRef.current[uri] ?? (isRemote(uri) ? uri : undefined),
+      }))
+      .filter((p) => p.url);
     router.push({
-      pathname: '/customer/rescue-emergency',
+      pathname: "/customer/rescue-emergency",
       params: {
-        mode: 'EMERGENCY',
+        mode: "EMERGENCY",
         prefilledVehicle: vehicle,
         prefilledIssue: result.suggestedIssueType,
         prefilledNote: result.autoFilledNote || note.trim(),
+        prefilledSymptom: note.trim(),
+        prefilledAi: JSON.stringify(result),
+        prefilledPhotos: JSON.stringify(uploadedPhotos),
       },
     } as any);
   };
@@ -256,17 +304,17 @@ export default function AiDiagnoseScreen() {
   const resetAll = () => {
     setPhotos([]);
     setVehicle(null);
-    setNote('');
+    setNote("");
     setResult(null);
-    setPhase('idle');
+    setPhase("idle");
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   };
 
-  const showResultBlock = phase !== 'idle';
+  const showResultBlock = phase !== "idle";
 
   return (
     <View style={styles.root}>
-      <SafeAreaView edges={['top']} style={styles.headerSafe}>
+      <SafeAreaView edges={["top"]} style={styles.headerSafe}>
         <View style={styles.header}>
           <View style={{ width: 60 }}>
             <TouchableOpacity
@@ -279,8 +327,11 @@ export default function AiDiagnoseScreen() {
             </TouchableOpacity>
           </View>
           <Text style={styles.headerTitle}>Chẩn đoán bằng AI</Text>
-          {phase === 'done' ? (
-            <TouchableOpacity onPress={resetAll} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          {phase === "done" ? (
+            <TouchableOpacity
+              onPress={resetAll}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
               <Text style={styles.headerAction}>Làm mới</Text>
             </TouchableOpacity>
           ) : (
@@ -289,7 +340,10 @@ export default function AiDiagnoseScreen() {
         </View>
       </SafeAreaView>
 
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
         <ScrollView
           ref={scrollRef}
           contentContainerStyle={styles.scroll}
@@ -297,7 +351,8 @@ export default function AiDiagnoseScreen() {
           showsVerticalScrollIndicator={false}
         >
           <Text style={styles.lead}>
-            Gửi ảnh, loại xe và triệu chứng. AI cho biết xe có thể bị gì và bạn nên làm gì ngay tại chỗ.
+            Gửi ảnh, loại xe và triệu chứng. AI cho biết xe có thể bị gì và bạn
+            nên làm gì ngay tại chỗ.
           </Text>
 
           {/* ẢNH XE */}
@@ -308,13 +363,15 @@ export default function AiDiagnoseScreen() {
                 {photos.length}/{MAX_PHOTOS} ảnh
               </Text>
             </View>
-            <Text style={styles.cardHint}>Chụp cận cảnh chỗ hỏng hoặc đèn báo trên taplo.</Text>
+            <Text style={styles.cardHint}>
+              Chụp cận cảnh chỗ hỏng hoặc đèn báo trên taplo.
+            </Text>
 
             <View style={styles.photoRow}>
               {photos.map((uri, idx) => (
                 <View key={uri} style={styles.photoBox}>
                   <Image source={{ uri }} style={styles.photo} />
-                  {phase === 'uploading' && uploadIndex === idx + 1 && (
+                  {phase === "uploading" && uploadIndex === idx + 1 && (
                     <View style={styles.photoBusy}>
                       <ActivityIndicator color="#ffffff" size="small" />
                     </View>
@@ -333,12 +390,22 @@ export default function AiDiagnoseScreen() {
               ))}
               {photos.length < MAX_PHOTOS && (
                 <>
-                  <TouchableOpacity style={styles.photoAdd} onPress={takePhoto} disabled={busy} activeOpacity={0.7}>
+                  <TouchableOpacity
+                    style={styles.photoAdd}
+                    onPress={takePhoto}
+                    disabled={busy}
+                    activeOpacity={0.7}
+                  >
                     <Camera size={22} color={C.accent} strokeWidth={2} />
                     <Text style={styles.photoAddText}>Chụp ảnh</Text>
                   </TouchableOpacity>
                   {photos.length < MAX_PHOTOS - 1 && (
-                    <TouchableOpacity style={styles.photoAdd} onPress={pickPhoto} disabled={busy} activeOpacity={0.7}>
+                    <TouchableOpacity
+                      style={styles.photoAdd}
+                      onPress={pickPhoto}
+                      disabled={busy}
+                      activeOpacity={0.7}
+                    >
                       <ImagePlus size={22} color={C.accent} strokeWidth={2} />
                       <Text style={styles.photoAddText}>Thư viện</Text>
                     </TouchableOpacity>
@@ -357,14 +424,28 @@ export default function AiDiagnoseScreen() {
                 return (
                   <TouchableOpacity
                     key={key}
-                    style={[styles.segmentItem, active && styles.segmentItemActive]}
+                    style={[
+                      styles.segmentItem,
+                      active && styles.segmentItemActive,
+                    ]}
                     onPress={() => pickVehicle(key)}
                     activeOpacity={0.8}
                     accessibilityRole="radio"
                     accessibilityState={{ checked: active }}
                   >
-                    <Icon size={20} color={active ? C.accent : C.muted} strokeWidth={active ? 2.4 : 2} />
-                    <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{label}</Text>
+                    <Icon
+                      size={20}
+                      color={active ? C.accent : C.muted}
+                      strokeWidth={active ? 2.4 : 2}
+                    />
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        active && styles.segmentTextActive,
+                      ]}
+                    >
+                      {label}
+                    </Text>
                   </TouchableOpacity>
                 );
               })}
@@ -392,7 +473,12 @@ export default function AiDiagnoseScreen() {
             />
             <View style={styles.chipRow}>
               {QUICK_SYMPTOMS.map((s) => (
-                <TouchableOpacity key={s} style={styles.chip} onPress={() => addSymptom(s)} activeOpacity={0.7}>
+                <TouchableOpacity
+                  key={s}
+                  style={styles.chip}
+                  onPress={() => addSymptom(s)}
+                  activeOpacity={0.7}
+                >
                   <Text style={styles.chipText}>{s}</Text>
                 </TouchableOpacity>
               ))}
@@ -400,15 +486,23 @@ export default function AiDiagnoseScreen() {
           </View>
 
           {/* NÚT CHẨN ĐOÁN — nút chính cho tới khi có kết quả, sau đó nhường cho "Gọi cứu hộ" */}
-          {phase === 'done' && !rejected ? (
-            <TouchableOpacity style={styles.secondaryBtn} onPress={onDiagnose} disabled={!canDiagnose} activeOpacity={0.8}>
+          {phase === "done" && !rejected ? (
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={onDiagnose}
+              disabled={!canDiagnose}
+              activeOpacity={0.8}
+            >
               <RotateCcw size={16} color={C.accent} strokeWidth={2.2} />
               <Text style={styles.secondaryBtnText}>Chẩn đoán lại</Text>
             </TouchableOpacity>
           ) : (
             <>
               <TouchableOpacity
-                style={[styles.primaryBtn, !canDiagnose && styles.primaryBtnDisabled]}
+                style={[
+                  styles.primaryBtn,
+                  !canDiagnose && styles.primaryBtnDisabled,
+                ]}
                 onPress={onDiagnose}
                 disabled={!canDiagnose}
                 activeOpacity={0.85}
@@ -416,12 +510,19 @@ export default function AiDiagnoseScreen() {
                 {busy ? (
                   <ActivityIndicator color="#ffffff" size="small" />
                 ) : (
-                  <Text style={[styles.primaryBtnText, !canDiagnose && styles.primaryBtnTextDisabled]}>
-                    {phase === 'done' ? 'Chẩn đoán lại' : 'Chẩn đoán'}
+                  <Text
+                    style={[
+                      styles.primaryBtnText,
+                      !canDiagnose && styles.primaryBtnTextDisabled,
+                    ]}
+                  >
+                    {phase === "done" ? "Chẩn đoán lại" : "Chẩn đoán"}
                   </Text>
                 )}
               </TouchableOpacity>
-              {!!missingHint && !busy && <Text style={styles.btnHint}>{missingHint}</Text>}
+              {!!missingHint && !busy && (
+                <Text style={styles.btnHint}>{missingHint}</Text>
+              )}
             </>
           )}
 
@@ -439,69 +540,107 @@ export default function AiDiagnoseScreen() {
                 <View style={styles.progressBox}>
                   <ActivityIndicator color={C.accent} size="small" />
                   <Text style={styles.progressText}>
-                    {phase === 'uploading'
+                    {phase === "uploading"
                       ? `Đang tải ảnh ${uploadIndex}/${photos.length} lên`
-                      : 'AI đang phân tích ảnh và mô tả, thường mất khoảng 10 giây'}
+                      : "AI đang phân tích ảnh và mô tả"}
                   </Text>
                 </View>
               )}
 
-              {phase === 'error' && (
+              {phase === "error" && (
                 <View style={styles.errorBox}>
-                  <Text style={styles.errorText}>Không kết nối được AI lúc {errorAt}. Kiểm tra mạng rồi thử lại.</Text>
-                  <TouchableOpacity onPress={onDiagnose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Text style={styles.errorText}>
+                    Không kết nối được AI lúc {errorAt}. Kiểm tra mạng rồi thử
+                    lại.
+                  </Text>
+                  <TouchableOpacity
+                    onPress={onDiagnose}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
                     <Text style={styles.textAction}>Thử lại</Text>
                   </TouchableOpacity>
                 </View>
               )}
 
-              {phase === 'done' && result && rejected && (
+              {phase === "done" && result && rejected && (
                 <View style={styles.notice}>
-                  <TriangleAlert size={16} color={C.warnInk} strokeWidth={2.2} style={{ marginTop: 2 }} />
+                  <TriangleAlert
+                    size={16}
+                    color={C.warnInk}
+                    strokeWidth={2.2}
+                    style={{ marginTop: 2 }}
+                  />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.noticeTitle}>
                       {result.invalidImage
-                        ? 'Ảnh chưa khớp với loại xe hoặc không phải ảnh xe'
+                        ? "Ảnh chưa khớp với loại xe hoặc không phải ảnh xe"
                         : result.invalidDescription
-                          ? 'Mô tả đang nói về loại xe khác'
-                          : 'Chưa thấy sự cố xe trong ảnh và mô tả'}
+                          ? "Mô tả đang nói về loại xe khác"
+                          : "Chưa thấy sự cố xe trong ảnh và mô tả"}
                     </Text>
                     <Text style={styles.noticeBody}>
                       {result.emergencyAdvice ||
-                        'Chụp lại cận cảnh bộ phận bị hỏng hoặc mô tả rõ triệu chứng, rồi bấm Chẩn đoán lại.'}
+                        "Chụp lại cận cảnh bộ phận bị hỏng hoặc mô tả rõ triệu chứng, rồi bấm Chẩn đoán lại."}
                     </Text>
                   </View>
                 </View>
               )}
 
-              {phase === 'done' && result && !rejected && (
+              {phase === "done" && result && !rejected && (
                 <>
                   <View style={styles.issueRow}>
-                    <Text style={styles.issueTitle}>{result.diagnosedIssue}</Text>
+                    <Text style={styles.issueTitle}>
+                      {result.diagnosedIssue}
+                    </Text>
                     <SeverityPill severity={result.severity} />
                   </View>
 
                   <View style={styles.confRow}>
-                    <Text style={styles.confLabel}>Độ tin cậy · {CONFIDENCE_LABEL[result.confidence] ?? '—'}</Text>
+                    <Text style={styles.confLabel}>
+                      Độ tin cậy · {CONFIDENCE_LABEL[result.confidence] ?? "—"}
+                    </Text>
                     <Text style={styles.confValue}>
-                      {result.confidenceScore != null ? `${Math.round(result.confidenceScore)}%` : '—'}
+                      {result.confidenceScore != null
+                        ? `${Math.round(result.confidenceScore)}%`
+                        : "—"}
                     </Text>
                   </View>
                   <View style={styles.confTrack}>
                     <View
                       style={[
                         styles.confFill,
-                        { width: `${Math.min(100, Math.max(0, result.confidenceScore ?? 0))}%` },
+                        {
+                          width: `${Math.min(100, Math.max(0, result.confidenceScore ?? 0))}%`,
+                        },
                       ]}
                     />
                   </View>
 
                   {!!result.emergencyAdvice && (
-                    <View style={[styles.adviceBox, result.severity === 'NGUY_HIEM' && styles.adviceDanger]}>
-                      <Text style={[styles.adviceTitle, result.severity === 'NGUY_HIEM' && { color: C.negInk }]}>
+                    <View
+                      style={[
+                        styles.adviceBox,
+                        result.severity === "NGUY_HIEM" && styles.adviceDanger,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.adviceTitle,
+                          result.severity === "NGUY_HIEM" && {
+                            color: C.negInk,
+                          },
+                        ]}
+                      >
                         Làm ngay
                       </Text>
-                      <Text style={[styles.adviceText, result.severity === 'NGUY_HIEM' && { color: C.negInk }]}>
+                      <Text
+                        style={[
+                          styles.adviceText,
+                          result.severity === "NGUY_HIEM" && {
+                            color: C.negInk,
+                          },
+                        ]}
+                      >
                         {result.emergencyAdvice}
                       </Text>
                     </View>
@@ -509,7 +648,9 @@ export default function AiDiagnoseScreen() {
 
                   {!!result.troubleshootingSteps?.length && (
                     <View style={styles.stepsBox}>
-                      <Text style={styles.sectionTitle}>Kiểm tra nhanh tại chỗ</Text>
+                      <Text style={styles.sectionTitle}>
+                        Kiểm tra nhanh tại chỗ
+                      </Text>
                       {result.troubleshootingSteps.map((step, i) => (
                         <View key={i} style={styles.stepRow}>
                           <View style={styles.stepDot} />
@@ -522,32 +663,49 @@ export default function AiDiagnoseScreen() {
                   <View style={styles.ledger}>
                     <LedgerRow
                       label="Dịch vụ gợi ý"
-                      value={result.suggestedService || '—'}
+                      value={result.suggestedService || "—"}
                       last={photos.length === 0}
                     />
                     {photos.length > 0 && (
                       <LedgerRow
                         label="Ảnh nhận diện"
-                        value={result.imageVehicleType ? IMAGE_LABEL[result.imageVehicleType] : '—'}
+                        value={
+                          result.imageVehicleType
+                            ? IMAGE_LABEL[result.imageVehicleType]
+                            : "—"
+                        }
                         last
                       />
                     )}
                   </View>
 
-                  {!!result.personalizationNote && <Text style={styles.personalNote}>{result.personalizationNote}</Text>}
+                  {!!result.personalizationNote && (
+                    <Text style={styles.personalNote}>
+                      {result.personalizationNote}
+                    </Text>
+                  )}
 
-                  <TouchableOpacity style={styles.primaryBtn} onPress={callRescue} activeOpacity={0.85}>
-                    <Text style={styles.primaryBtnText}>Gọi cứu hộ với chẩn đoán này</Text>
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    onPress={callRescue}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.primaryBtnText}>
+                      Gọi cứu hộ với chẩn đoán này
+                    </Text>
                     <ArrowRight size={17} color="#ffffff" strokeWidth={2.4} />
                   </TouchableOpacity>
-                  <Text style={styles.btnHint}>Loại xe, sự cố và ghi chú sẽ được điền sẵn vào yêu cầu.</Text>
+                  <Text style={styles.btnHint}>
+                    Kết quả chẩn đoán, ảnh, loại xe và sự cố được mang sang yêu cầu.
+                  </Text>
                 </>
               )}
             </View>
           )}
 
           <Text style={styles.disclaimer}>
-            Kết quả AI chỉ để tham khảo. Thợ cứu hộ sẽ kiểm tra lại khi tới nơi. Có người bị thương, hãy gọi 115.
+            Kết quả AI chỉ để tham khảo. Thợ cứu hộ sẽ kiểm tra lại khi tới nơi.
+            Có người bị thương, hãy gọi 115.
           </Text>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -558,18 +716,22 @@ export default function AiDiagnoseScreen() {
         onDecline={declineConsent}
         onViewPrivacyPolicy={() => {
           setShowConsent(false);
-          router.push('/privacy-policy' as any);
+          router.push("/privacy-policy" as any);
         }}
       />
     </View>
   );
 }
 
-function SeverityPill({ severity }: { severity: AiDiagnosisResponse['severity'] }) {
+function SeverityPill({
+  severity,
+}: {
+  severity: AiDiagnosisResponse["severity"];
+}) {
   const map = {
-    NGUY_HIEM: { label: 'Nguy hiểm', bg: C.negBg, ink: C.negInk },
-    CANH_BAO: { label: 'Cảnh báo', bg: C.warnBg, ink: C.warnInk },
-    NHE: { label: 'Sự cố nhẹ', bg: C.raised, ink: C.muted },
+    NGUY_HIEM: { label: "Nguy hiểm", bg: C.negBg, ink: C.negInk },
+    CANH_BAO: { label: "Cảnh báo", bg: C.warnBg, ink: C.warnInk },
+    NHE: { label: "Sự cố nhẹ", bg: C.raised, ink: C.muted },
   } as const;
   const s = map[severity] ?? map.NHE;
   return (
@@ -579,7 +741,15 @@ function SeverityPill({ severity }: { severity: AiDiagnosisResponse['severity'] 
   );
 }
 
-function LedgerRow({ label, value, last }: { label: string; value: string; last?: boolean }) {
+function LedgerRow({
+  label,
+  value,
+  last,
+}: {
+  label: string;
+  value: string;
+  last?: boolean;
+}) {
   return (
     <View style={[styles.ledgerRow, !last && styles.ledgerRowRule]}>
       <Text style={styles.ledgerLabel}>{label}</Text>
@@ -592,11 +762,15 @@ function LedgerRow({ label, value, last }: { label: string; value: string; last?
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.ground },
-  headerSafe: { backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border },
+  headerSafe: {
+    backgroundColor: C.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: 16,
     paddingVertical: 12,
   },
@@ -607,11 +781,22 @@ const styles = StyleSheet.create({
     backgroundColor: C.ground,
     borderWidth: 1,
     borderColor: C.border,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
-  headerTitle: { fontSize: 17, fontWeight: '800', color: C.text, letterSpacing: -0.3 },
-  headerAction: { width: 60, textAlign: 'right', fontSize: 14, fontWeight: '700', color: C.accent },
+  headerTitle: {
+    fontSize: 17,
+    fontWeight: "800",
+    color: C.text,
+    letterSpacing: -0.3,
+  },
+  headerAction: {
+    width: 60,
+    textAlign: "right",
+    fontSize: 14,
+    fontWeight: "700",
+    color: C.accent,
+  },
 
   scroll: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 40, gap: 14 },
   lead: { fontSize: 14, lineHeight: 20, color: C.muted, marginBottom: 4 },
@@ -623,47 +808,62 @@ const styles = StyleSheet.create({
     borderColor: C.border,
     padding: 16,
   },
-  cardHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
-  cardTitle: { fontSize: 16, fontWeight: '800', color: C.text, letterSpacing: -0.2 },
-  cardMeta: { fontSize: 12, color: C.muted, fontVariant: ['tabular-nums'] },
+  cardHead: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+  },
+  cardTitle: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: C.text,
+    letterSpacing: -0.2,
+  },
+  cardMeta: { fontSize: 12, color: C.muted, fontVariant: ["tabular-nums"] },
   cardHint: { fontSize: 13, lineHeight: 18, color: C.muted, marginTop: 4 },
 
-  photoRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
-  photoBox: { width: 96, height: 96, borderRadius: 12, overflow: 'hidden', backgroundColor: C.raised },
-  photo: { width: '100%', height: '100%' },
+  photoRow: { flexDirection: "row", gap: 8, marginTop: 12 },
+  photoBox: {
+    width: 96,
+    height: 96,
+    borderRadius: 12,
+    overflow: "hidden",
+    backgroundColor: C.raised,
+  },
+  photo: { width: "100%", height: "100%" },
   photoBusy: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(17,17,17,0.45)',
-    alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: "rgba(17,17,17,0.45)",
+    alignItems: "center",
+    justifyContent: "center",
   },
   photoRemove: {
-    position: 'absolute',
+    position: "absolute",
     top: 6,
     right: 6,
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: 'rgba(17,17,17,0.7)',
-    alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: "rgba(17,17,17,0.7)",
+    alignItems: "center",
+    justifyContent: "center",
   },
   photoAdd: {
     width: 96,
     height: 96,
     borderRadius: 12,
     borderWidth: 1.5,
-    borderStyle: 'dashed',
+    borderStyle: "dashed",
     borderColor: C.accentBorder,
     backgroundColor: C.accentSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
     gap: 6,
   },
-  photoAddText: { fontSize: 13, fontWeight: '700', color: C.accentInk },
+  photoAddText: { fontSize: 13, fontWeight: "700", color: C.accentInk },
 
   segment: {
-    flexDirection: 'row',
+    flexDirection: "row",
     gap: 10,
     marginTop: 12,
   },
@@ -674,14 +874,14 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: C.border,
     backgroundColor: C.surface,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 8,
   },
   segmentItemActive: { backgroundColor: C.accentSoft, borderColor: C.accent },
-  segmentText: { fontSize: 15, fontWeight: '600', color: C.muted },
-  segmentTextActive: { color: C.accentInk, fontWeight: '800' },
+  segmentText: { fontSize: 15, fontWeight: "600", color: C.muted },
+  segmentTextActive: { color: C.accentInk, fontWeight: "800" },
 
   input: {
     minHeight: 104,
@@ -697,7 +897,7 @@ const styles = StyleSheet.create({
     color: C.text,
     backgroundColor: C.ground,
   },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },
   chip: {
     height: 32,
     paddingHorizontal: 12,
@@ -705,9 +905,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: C.accentBorder,
     backgroundColor: C.accentSoft,
-    justifyContent: 'center',
+    justifyContent: "center",
   },
-  chipText: { fontSize: 13, fontWeight: '600', color: C.accentInk },
+  chipText: { fontSize: 13, fontWeight: "600", color: C.accentInk },
 
   primaryBtn: {
     height: 52,
@@ -718,28 +918,37 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.35,
     shadowRadius: 10,
     elevation: 5,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 8,
     marginTop: 4,
   },
-  primaryBtnDisabled: { backgroundColor: '#e7e5e4', shadowOpacity: 0, elevation: 0 },
-  primaryBtnText: { fontSize: 15, fontWeight: '800', color: '#ffffff', letterSpacing: -0.2 },
-  primaryBtnTextDisabled: { color: '#57534e' },
+  primaryBtnDisabled: {
+    backgroundColor: "#e7e5e4",
+    shadowOpacity: 0,
+    elevation: 0,
+  },
+  primaryBtnText: {
+    fontSize: 15,
+    fontWeight: "800",
+    color: "#ffffff",
+    letterSpacing: -0.2,
+  },
+  primaryBtnTextDisabled: { color: "#57534e" },
   secondaryBtn: {
     height: 50,
     borderRadius: 16,
     borderWidth: 1.5,
     borderColor: C.accent,
     backgroundColor: C.surface,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 8,
   },
-  secondaryBtnText: { fontSize: 15, fontWeight: '800', color: C.accentInk },
-  btnHint: { fontSize: 13, color: C.muted, textAlign: 'center', marginTop: -2 },
+  secondaryBtnText: { fontSize: 15, fontWeight: "800", color: C.accentInk },
+  btnHint: { fontSize: 13, color: C.muted, textAlign: "center", marginTop: -2 },
 
   resultCard: {
     backgroundColor: C.surface,
@@ -749,15 +958,20 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 12,
   },
-  resultLabel: { fontSize: 13, fontWeight: '700', color: C.accentInk },
-  progressBox: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
+  resultLabel: { fontSize: 13, fontWeight: "700", color: C.accentInk },
+  progressBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 8,
+  },
   progressText: { flex: 1, fontSize: 14, lineHeight: 20, color: C.text },
   errorBox: { gap: 8 },
   errorText: { fontSize: 14, lineHeight: 20, color: C.text },
-  textAction: { fontSize: 14, fontWeight: '800', color: C.accentInk },
+  textAction: { fontSize: 14, fontWeight: "800", color: C.accentInk },
 
   notice: {
-    flexDirection: 'row',
+    flexDirection: "row",
     gap: 10,
     backgroundColor: C.warnBg,
     borderWidth: 1,
@@ -765,37 +979,88 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 12,
   },
-  noticeTitle: { fontSize: 14, fontWeight: '600', color: C.warnInk },
+  noticeTitle: { fontSize: 14, fontWeight: "600", color: C.warnInk },
   noticeBody: { fontSize: 13, lineHeight: 19, color: C.warnInk, marginTop: 4 },
 
-  issueRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  issueTitle: { flex: 1, fontSize: 22, lineHeight: 28, fontWeight: '800', color: C.text, letterSpacing: -0.3 },
-  pill: { height: 24, paddingHorizontal: 10, borderRadius: 12, justifyContent: 'center', marginTop: 4 },
-  pillText: { fontSize: 12, fontWeight: '600' },
+  issueRow: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  issueTitle: {
+    flex: 1,
+    fontSize: 22,
+    lineHeight: 28,
+    fontWeight: "800",
+    color: C.text,
+    letterSpacing: -0.3,
+  },
+  pill: {
+    height: 24,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    justifyContent: "center",
+    marginTop: 4,
+  },
+  pillText: { fontSize: 12, fontWeight: "600" },
 
-  confRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
+  confRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "baseline",
+  },
   confLabel: { fontSize: 13, color: C.muted },
-  confValue: { fontSize: 16, fontWeight: '800', color: C.accentInk, fontVariant: ['tabular-nums'] },
-  confTrack: { height: 8, borderRadius: 4, backgroundColor: C.raised, overflow: 'hidden', marginTop: -6 },
-  confFill: { height: '100%', borderRadius: 4, backgroundColor: C.accent },
+  confValue: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: C.accentInk,
+    fontVariant: ["tabular-nums"],
+  },
+  confTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: C.raised,
+    overflow: "hidden",
+    marginTop: -6,
+  },
+  confFill: { height: "100%", borderRadius: 4, backgroundColor: C.accent },
 
   adviceBox: { backgroundColor: C.accentSoft, borderRadius: 12, padding: 12 },
   adviceDanger: { backgroundColor: C.negBg },
-  adviceTitle: { fontSize: 13, fontWeight: '800', color: C.accentInk },
+  adviceTitle: { fontSize: 13, fontWeight: "800", color: C.accentInk },
   adviceText: { fontSize: 14, lineHeight: 20, color: C.text, marginTop: 4 },
 
   stepsBox: { gap: 8 },
-  sectionTitle: { fontSize: 14, fontWeight: '600', color: C.text },
-  stepRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
-  stepDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.accent, marginTop: 7 },
+  sectionTitle: { fontSize: 14, fontWeight: "600", color: C.text },
+  stepRow: { flexDirection: "row", gap: 10, alignItems: "flex-start" },
+  stepDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: C.accent,
+    marginTop: 7,
+  },
   stepText: { flex: 1, fontSize: 14, lineHeight: 20, color: C.text },
 
   ledger: { borderTopWidth: 1, borderTopColor: C.rule },
-  ledgerRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 10 },
+  ledgerRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: 12,
+    paddingVertical: 10,
+  },
   ledgerRowRule: { borderBottomWidth: 1, borderBottomColor: C.rule },
   ledgerLabel: { fontSize: 13, color: C.muted },
-  ledgerValue: { flex: 1, textAlign: 'right', fontSize: 14, fontWeight: '500', color: C.text },
+  ledgerValue: {
+    flex: 1,
+    textAlign: "right",
+    fontSize: 14,
+    fontWeight: "500",
+    color: C.text,
+  },
   personalNote: { fontSize: 13, lineHeight: 19, color: C.muted },
 
-  disclaimer: { fontSize: 12, lineHeight: 17, color: C.muted, textAlign: 'center', marginTop: 8 },
+  disclaimer: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: C.muted,
+    textAlign: "center",
+    marginTop: 8,
+  },
 });

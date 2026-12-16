@@ -107,6 +107,9 @@ export default function RescueDescribeScreen() {
     prefilledVehicle?: string;
     prefilledIssue?: string;
     prefilledNote?: string;
+    prefilledSymptom?: string; // mô tả gốc khách gõ ở màn chẩn đoán AI
+    prefilledAi?: string; // JSON AiDiagnosisResponse — giữ khung kết quả chẩn đoán
+    prefilledPhotos?: string; // JSON [{ uri, url }]: ảnh local + URL đã tải lên lúc chẩn đoán
     garageId?: string;
     garageName?: string;
   }>();
@@ -121,6 +124,8 @@ export default function RescueDescribeScreen() {
   const [customModel, setCustomModel] = useState('');
   const [photos, setPhotos] = useState<string[]>([]);
   const [photoStatus, setPhotoStatus] = useState<Record<string, PhotoStatus>>({});
+  // Ảnh local → URL đã tải lên (lúc chẩn đoán AI), để chẩn đoán lại / gửi đơn không phải tải ảnh lên lần nữa
+  const uploadedRef = useRef<Record<string, string>>({});
   const [issue, setIssue] = useState<IssueKey | null>(null);
   const [phone, setPhone] = useState(user?.phone ?? '');
   const [showPhoneVerifyModal, setShowPhoneVerifyModal] = useState(false);
@@ -207,6 +212,7 @@ export default function RescueDescribeScreen() {
     setCustomModel('');
     setPhotos([]);
     setPhotoStatus({});
+    uploadedRef.current = {};
     setIssue(null);
     setNote('');
     setAiSymptom('');
@@ -254,10 +260,40 @@ export default function RescueDescribeScreen() {
       }
       if (params.prefilledNote) {
         setNote(params.prefilledNote);
-        setAiSymptom(params.prefilledNote);
+      }
+      // Ô mô tả cho AI: mô tả gốc của khách (màn chẩn đoán AI), không có thì lấy ghi chú (trợ lý chat)
+      const symptom = params.prefilledSymptom ?? params.prefilledNote;
+      if (symptom) {
+        setAiSymptom(symptom);
+      }
+      // Từ màn chẩn đoán AI: giữ nguyên ảnh + khung kết quả chẩn đoán
+      try {
+        const prefilledPhotos: { uri: string; url: string }[] = params.prefilledPhotos
+          ? JSON.parse(params.prefilledPhotos)
+          : [];
+        prefilledPhotos.forEach((p) => {
+          uploadedRef.current[p.uri] = p.url;
+        });
+        if (prefilledPhotos.length > 0) {
+          setPhotos(prefilledPhotos.map((p) => p.uri).slice(0, MAX_PHOTOS));
+        }
+        if (params.prefilledAi) {
+          setAiResult(JSON.parse(params.prefilledAi) as AiDiagnosisResponse);
+        }
+      } catch (e) {
+        console.warn('[rescue-describe] Không đọc được kết quả chẩn đoán AI chuyển sang:', e);
       }
     }
-  }, [params.resetKey, params.prefilledVehicle, params.prefilledIssue, params.prefilledNote, resetAll]);
+  }, [
+    params.resetKey,
+    params.prefilledVehicle,
+    params.prefilledIssue,
+    params.prefilledNote,
+    params.prefilledSymptom,
+    params.prefilledAi,
+    params.prefilledPhotos,
+    resetAll,
+  ]);
 
   // Khi người dùng thoát ra trang chủ hoặc rời khỏi màn hình này -> tự động làm sạch form
   useFocusEffect(
@@ -524,11 +560,14 @@ export default function RescueDescribeScreen() {
         for (const uri of photos) {
           if (uri.startsWith('http://') || uri.startsWith('https://') || uri.startsWith('/uploads/') || uri.startsWith('/api/upload/')) {
             uploadedUrls.push(uri);
+          } else if (uploadedRef.current[uri]) {
+            uploadedUrls.push(uploadedRef.current[uri]);
           } else {
             try {
               setPhotoStatus((s) => ({ ...s, [uri]: 'uploading' }));
               const uploadedUrl = await rescueApi.uploadPhoto(uri);
               if (uploadedUrl) {
+                uploadedRef.current[uri] = uploadedUrl;
                 uploadedUrls.push(uploadedUrl);
                 setPhotoStatus((s) => ({ ...s, [uri]: 'done' }));
               }
@@ -636,11 +675,18 @@ export default function RescueDescribeScreen() {
     try {
       setSending(true);
 
-      // Upload từng ảnh, cập nhật trạng thái để hiện tiến trình trên từng ảnh.
+      // Upload từng ảnh, cập nhật trạng thái để hiện tiến trình trên từng ảnh. Ảnh đã tải lên lúc chẩn đoán AI thì dùng lại.
       for (const uri of photos) {
+        const cached = uploadedRef.current[uri];
+        if (cached) {
+          urls.push(cached);
+          continue;
+        }
         setPhotoStatus((s) => ({ ...s, [uri]: 'uploading' }));
         try {
-          urls.push(await rescueApi.uploadPhoto(uri));
+          const url = await rescueApi.uploadPhoto(uri);
+          uploadedRef.current[uri] = url;
+          urls.push(url);
           setPhotoStatus((s) => ({ ...s, [uri]: 'done' }));
         } catch {
           setPhotoStatus((s) => ({ ...s, [uri]: 'error' }));
@@ -697,6 +743,7 @@ export default function RescueDescribeScreen() {
       for (const u of urls) {
         rescueApi.deletePhoto(u).catch(() => {});
       }
+      uploadedRef.current = {}; // ảnh đã xoá trên máy chủ ⇒ lần gửi lại phải tải lên lại
       const msg = e?.response?.data?.message || e?.message || '';
       if (msg.includes('xác thực số điện thoại')) {
         setShowPhoneVerifyModal(true);

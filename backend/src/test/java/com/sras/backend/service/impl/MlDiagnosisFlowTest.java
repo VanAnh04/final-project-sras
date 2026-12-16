@@ -36,7 +36,8 @@ import static org.mockito.Mockito.when;
 /**
  * {@code /api/ai/diagnose} khi bật ml-service: ML chắc chắn thì không gọi Gemini; ML không chắc / mâu thuẫn thì hỏi
  * Gemini; ml-service lỗi thì dự phòng bằng Gemini, Gemini cũng lỗi thì dùng bộ dò từ khóa. Kiểm tra đầu vào (loại
- * xe, ảnh không phải xe, mô tả lạc đề) và ràng buộc phương tiện (xe điện, máy dầu, ô tô). Không cần DB.
+ * xe, ảnh không phải xe, mô tả lạc đề) và ràng buộc phương tiện (xe điện, máy dầu, ô tô). Xe điện chưa qua mô hình
+ * tự train (chỉ học ô tô / xe máy xăng-dầu) ⇒ đi thẳng Gemini → bộ dò từ khóa. Không cần DB.
  */
 class MlDiagnosisFlowTest {
 
@@ -529,14 +530,28 @@ class MlDiagnosisFlowTest {
     }
 
     @Test
-    void electricVehicleIsNeverOutOfFuel() {
+    void electricVehicleSkipsSelfTrainedModelAndIsNeverOutOfFuel() throws Exception {
+        // Mô hình tự train chỉ học ô tô / xe máy xăng-dầu ⇒ xe điện đi thẳng Gemini, ml-service không được gọi
         mlReturns(mlv("OUT_OF_FUEL", 0.98, false, "TEXT", "NO_PHOTO", "NOT_MENTIONED"));
+        geminiReturns("OUT_OF_FUEL");
 
         AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("MOTORBIKE", "VinFast Evo200", "xe vinfast evo hết xăng"));
 
+        verify(mlServiceClient, never()).diagnose(any(), any());
+        assertEquals(GeminiAiDiagnosisServiceImpl.SOURCE_GEMINI, res.getDiagnosisSource());
         assertEquals("DEAD_BATTERY", res.getSuggestedIssueType());
         assertFalse(res.getSuggestedService().toLowerCase().contains("xăng"), res.getSuggestedService());
         assertTrue(res.getTroubleshootingSteps().get(0).contains("Xe điện không dùng xăng"));
+    }
+
+    @Test
+    void electricVehicleFallsBackToKeywordsWhenGeminiFails() throws Exception {
+        when(geminiApiKeyProvider.executeWithFailover(any())).thenThrow(new IllegalStateException("Gemini lỗi"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("CAR", "VinFast VF8", "xe báo hết pin không chạy được"));
+
+        verify(mlServiceClient, never()).diagnose(any(), any());
+        assertEquals(GeminiAiDiagnosisServiceImpl.SOURCE_RULE_BASED, res.getDiagnosisSource());
     }
 
     @Test
@@ -553,7 +568,6 @@ class MlDiagnosisFlowTest {
 
     @Test
     void geminiOutOfFuelForElectricVehicleIsCorrectedToo() throws Exception {
-        when(mlServiceClient.diagnose(any(), anyList())).thenReturn(Optional.empty());
         geminiReturns("OUT_OF_FUEL");
 
         AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("CAR", "VinFast VF8", "xe hết xăng giữa đường"));

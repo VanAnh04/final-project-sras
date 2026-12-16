@@ -10,6 +10,7 @@ Nguyên tắc: chỉ kết luận khi chắc chắn — nghi ngờ thì trả NO
 """
 
 import re
+import unicodedata
 
 from .text import normalize
 
@@ -97,8 +98,40 @@ RELEVANT_TERMS = [
 ] + MOTORBIKE_TERMS + CAR_TERMS
 _RELEVANT = _pattern(RELEVANT_TERMS)
 
+# Từ khóa 1 âm tiết khi bỏ dấu trùng với từ thường: "hỏi" → "hoi" (hơi), "lớp" → "lop" (lốp), "đâu" → "dau" (dầu),
+# "đến" → "den" (đèn), "tất" → "tat" (tắt), "dễ" → "de" (đề), "mấy" → "may" (máy)... Khách CÓ gõ dấu thì chỉ tính
+# đúng các cách viết dưới đây; gõ không dấu ("lop xep") vẫn khớp như cũ vì không phân biệt được.
+_ACCENTED_FORMS = {
+    "xe": set(), "pin": set(), "ga": set(), "rung": set(), "phanh": set(),
+    "lop": {"lốp"}, "sam": {"săm"}, "xam": {"xăm"}, "vo": {"vỏ", "vỡ"}, "banh": {"bánh"}, "vanh": {"vành"},
+    "mam": {"mâm"}, "dinh": {"đinh", "dính"}, "xit": {"xịt"}, "xep": {"xẹp"}, "thung": {"thủng", "thùng"},
+    "hoi": {"hơi"}, "de": {"đề"}, "may": {"máy"}, "chet": {"chết"}, "tat": {"tắt"}, "giat": {"giật"},
+    "khung": {"khựng"}, "xang": {"xăng"}, "dau": {"dầu"}, "nhot": {"nhớt"}, "sac": {"sạc"}, "binh": {"bình"},
+    "dien": {"điện"}, "coi": {"còi"}, "den": {"đèn"}, "thang": {"thắng"}, "con": {"côn"}, "xich": {"xích"},
+    "sen": {"sên"}, "khoi": {"khói", "khởi"}, "keu": {"kêu"}, "nong": {"nóng"}, "nuoc": {"nước"}, "dam": {"đâm"},
+    "tong": {"tông"}, "quet": {"quẹt"}, "nga": {"ngã"}, "do": {"đổ"}, "lat": {"lật"}, "mop": {"móp"},
+    "gay": {"gãy"}, "chay": {"cháy"}, "ket": {"kẹt", "két"}, "hong": {"hỏng"}, "sua": {"sửa"}, "tho": {"thợ"},
+    "keo": {"kéo"}, "khoa": {"khóa", "khoá"}, "loi": {"lỗi"}, "kinh": {"kính"}, "guong": {"gương"},
+}
+_WORD = re.compile(r"\w+")
+
 
 def is_relevant(text: str | None) -> bool:
     """Câu có nhắc tới xe / sự cố không. Câu rỗng coi như liên quan (không có gì để kết luận là lạc đề)."""
-    norm = normalize(text or "")
-    return not norm or bool(_RELEVANT.search(norm))
+    words = _WORD.findall(unicodedata.normalize("NFC", (text or "").lower()))
+    plain = [normalize(w) for w in words]
+    norm = " ".join(plain)
+    if not norm:
+        return True
+    starts, pos = [], 0
+    for p in plain:
+        starts.append(pos)
+        pos += len(p) + 1
+    for m in _RELEVANT.finditer(norm):
+        forms = _ACCENTED_FORMS.get(m.group())
+        if forms is not None and m.start() in starts:
+            word = words[starts.index(m.start())]
+            if word != m.group() and word not in forms:
+                continue  # có dấu nhưng là từ khác ("hỏi", "lớp", "đâu"...)
+        return True
+    return False

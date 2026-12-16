@@ -7,7 +7,8 @@ Luật gộp (xem fuse()):
 - Chữ không đủ tự tin nhưng ảnh thấy rõ -> lấy nhãn theo ảnh.
 - Ảnh "xe nhìn bình thường" / không chắc -> tin vào chữ (hết bình, hết xăng... nhìn ảnh không ra).
 - Có ảnh "không phải ảnh xe" -> gắn cờ INVALID_IMAGE.
-- Chữ không chắc + câu không nhắc gì tới xe / sự cố, ảnh không có bằng chứng -> gắn cờ IRRELEVANT_TEXT.
+- Câu không nhắc gì tới xe / sự cố và ảnh không có bằng chứng -> gắn cờ IRRELEVANT_TEXT, kể cả khi mô hình chữ
+  tự tin (mô hình chỉ có 6 nhãn sự cố nên câu lạc đề vẫn bị ép vào một nhãn, vd "bài tập toán" → thủng lốp 58%).
 
 Kèm theo kết luận: loại xe nhìn thấy trong ảnh (mô hình loại xe, vehicle_type()) và loại xe mô tả nhắc tới
 (luật sras_ml.vehicle_text) — backend dùng 2 trường này để chặn ảnh / mô tả không khớp loại xe khách đã chọn.
@@ -132,7 +133,7 @@ def fuse(text: Prediction | None, images: list[Prediction], relevant: bool = Tru
     def result(label: str, confidence: float, decided_by: str, uncertain: bool) -> Diagnosis:
         if uncertain and FLAG_CONFLICT not in flags:
             flags.append(FLAG_LOW_CONFIDENCE)
-        if text is not None and text.uncertain and not relevant and decided_by == "TEXT":
+        if text is not None and not relevant and evidence is None and decided_by == "TEXT":
             flags.append(FLAG_IRRELEVANT_TEXT)
         return Diagnosis(label=label, label_vi=LABEL_VI[label], confidence=round(confidence, 4),
                          uncertain=uncertain, decided_by=decided_by, flags=flags, text=text, images=images)

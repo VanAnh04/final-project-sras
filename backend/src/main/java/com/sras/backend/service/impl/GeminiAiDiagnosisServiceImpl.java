@@ -707,7 +707,10 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 finalVehicleType, finalVehicleModel, symptom, request.getPhotoUrls(), finalPersonalizationCtx, finalEnergyType,
                 finalEnforcedMotorbikeSubtype, finalEnforcedEnergyType);
         AiDiagnosisResponse finalResponse = null;
-        if (mlServiceClient.isEnabled()) {
+        if (mlServiceClient.isEnabled() && finalEnergyType == EngineEnergyType.ELECTRIC) {
+            // Mô hình tự train chỉ học ô tô / xe máy chạy xăng-dầu; xe điện chưa hỗ trợ (phát triển sau) ⇒ Gemini → bộ dò từ khóa
+            log.info("[ml-service] Xe điện ({}) — mô hình tự train chưa hỗ trợ, dùng Gemini.", finalVehicleModel);
+        } else if (mlServiceClient.isEnabled()) {
             List<MlServiceClient.MlImage> photos = loadPhotosForMl(request.getPhotoUrls());
             Optional<MlServiceClient.MlDiagnosis> ml = mlServiceClient.diagnose(symptom, photos);
             if (ml.isPresent()) {
