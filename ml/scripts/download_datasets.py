@@ -48,7 +48,11 @@ DATASETS = {
     "nqa112/vietnamese-bike-and-motorbike": "CC0",
     "prasunroy/natural-images": "CC BY-NC-SA 4.0",
     "nitishabharathi/scene-classification": "CC0",
+    "dataclusterlabs/bike-and-car-odometer-dataset": "Bản mẫu miễn phí của DataCluster Labs, không ghi giấy phép (chỉ dùng học tập)",
 }
+
+# Ảnh Wikimedia Commons tải bằng scripts/download_commons.py (không qua Kaggle) — giấy phép ghi theo từng ảnh
+COMMONS = "commons"
 
 
 def raw(ref: str) -> Path:
@@ -91,6 +95,54 @@ def scenes(*names: str) -> Callable[[], list[Path]]:
             return [base / "train" / r["image_name"]
                     for r in csv.DictReader(f) if SCENE_LABELS[r["label"]] in names]
     return pick
+
+
+def commons(*groups: str) -> Callable[[], list[Path]]:
+    """Ảnh Wikimedia Commons đã tải về data/raw/commons/<nhóm>/ (scripts/download_commons.py)."""
+    def pick() -> list[Path]:
+        return [p for g in groups for p in (raw(COMMONS) / g).glob("*.jpg")]
+    return pick
+
+
+_COMMONS_META: dict[str, dict] = {}
+
+
+def commons_meta(path: Path) -> tuple[str, str]:
+    """(trang gốc, giấy phép · tác giả) của 1 ảnh Commons — đọc từ _meta.csv của nhóm."""
+    csv_path = path.parent / "_meta.csv"
+    key = str(csv_path)
+    if key not in _COMMONS_META:
+        with csv_path.open(encoding="utf-8") as f:
+            _COMMONS_META[key] = {r["pageid"]: r for r in csv.DictReader(f)}
+    r = _COMMONS_META[key].get(path.stem, {})
+    return r.get("page_url", ""), f"{r.get('license', '?')} · {r.get('artist', '?')}"
+
+
+ODOMETER = "dataclusterlabs/bike-and-car-odometer-dataset"
+# Ảnh bị xếp nhầm thư mục (đã mở ảnh kiểm 2026-12-16): đồng hồ xe máy nằm trong "car" và ngược lại
+ODOMETER_SWAP = {"20210326_13_36_10", "20210331_10_29_25", "20210331_10_30_29", "20210330_08_06_20"}
+
+
+def odometer(kind: str) -> Callable[[], list[Path]]:
+    """kind = bike | car — ảnh chụp đồng hồ công-tơ-mét, đã đổi chỗ các ảnh xếp nhầm."""
+    other = {"bike": "car", "car": "bike"}[kind]
+
+    def swapped(p: Path) -> bool:
+        return p.stem[:17] in ODOMETER_SWAP
+
+    def pick() -> list[Path]:
+        base = raw(ODOMETER) / "bike and car odometer"
+        own = [p for p in (base / kind).glob("*") if p.suffix.lower() in IMG_EXT and not swapped(p)]
+        return own + [p for p in (base / other).glob("*") if p.suffix.lower() in IMG_EXT and swapped(p)]
+    return pick
+
+
+def share(pick: Callable[[], list[Path]], part: int, parts: int) -> Callable[[], list[Path]]:
+    """Chia ảnh nguồn thành các phần KHÔNG giao nhau (theo tên file): cùng một ảnh xe máy không được vừa làm ảnh
+    nguyên chiếc vừa bị cắt làm ảnh cận bánh — nếu không, ảnh gốc ở train còn ảnh cắt ở test ⇒ điểm test cao ảo."""
+    def chosen() -> list[Path]:
+        return [p for p in pick() if int(hashlib.sha1(p.name.encode()).hexdigest(), 16) % parts == part]
+    return chosen
 
 
 # ---------------------------------------------------------------------------
@@ -142,36 +194,98 @@ NATURAL = "prasunroy/natural-images"
 VN_BIKES = "nqa112/vietnamese-bike-and-motorbike"
 NOT_A_VEHICLE = [f"data/natural_images/{c}" for c in ("airplane", "cat", "dog", "flower", "fruit", "person")]
 
+def _hash(salt: str, path: Path) -> int:
+    """Số cố định theo tên file, mỗi mục đích một "muối" riêng: share() đã chia ảnh theo hash(tên) % số phần, nếu
+    các hàm cắt / làm tối dùng lại đúng hash đó thì cả phần ảnh rơi vào cùng một nhánh (vd. phần 3/4 luôn lẻ)."""
+    return int(hashlib.sha1(f"{salt}:{path.name}".encode()).hexdigest(), 16)
+
+
 def wheel_crop(img: Image.Image, path: Path) -> Image.Image:
     """Cắt góc dưới bên trái hoặc phải (chỗ bánh xe) của ảnh xe máy → ảnh cận bánh, không nhìn ra cả chiếc xe."""
     w, h = img.size
-    left = int(hashlib.sha1(path.name.encode()).hexdigest(), 16) % 2 == 0  # cố định theo tên file
+    left = _hash("wheel", path) % 2 == 0  # cố định theo tên file
     box = (0, int(h * 0.4), int(w * 0.55), h) if left else (int(w * 0.45), int(h * 0.4), w, h)
     return img.crop(box)
 
 
-# Mô hình loại xe: chặn ảnh xe máy khi khách chọn ô tô (và ngược lại). Ảnh xe đạp (nqa112/bike) KHÔNG dùng: dễ lẫn
-# với xe đạp điện — app xếp chung nhóm xe máy. UNCLEAR = ảnh cận bánh xe, không đủ để kết luận loại xe: lốp ô tô
-# (rhammell — ảnh XÁM, gần như cùng một bánh nên chỉ lấy ít; ripik lốp xẹp — ảnh màu) VÀ lốp xe máy (cắt vùng bánh
-# từ ảnh xe máy VN). Không có lốp xe máy thì mô hình dễ coi "ảnh cận lốp = ô tô" và từ chối nhầm khách đi xe máy
-# gửi ảnh lốp xẹp. Notebook phải RandomGrayscale mọi lớp, kẻo "ảnh xám = không rõ".
-VEHICLE_SOURCES = [
-    Source("CAR", "natural_car", NATURAL, folders(NATURAL, "data/natural_images/car"), 400),
-    Source("CAR", "anujms_whole", ANUJMS, folders(ANUJMS, "data1a/training/01-whole", "data1a/validation/01-whole"), 300),
-    Source("CAR", "anujms_damage", ANUJMS,
-           folders(ANUJMS, "data1a/training/00-damage", "data1a/validation/00-damage"), 150),
-    Source("CAR", "ripik_body", RIPIK, ripik("dent", "glass shatter", "lamp broken"), 150),
+def engine_crop(img: Image.Image, path: Path) -> Image.Image:
+    """Cắt vùng giữa-dưới của ảnh xe máy chụp ngang → ảnh cận khối máy / sàn để chân (kiểu khách chụp cận máy)."""
+    w, h = img.size
+    shift = (_hash("engine", path) % 21 - 10) / 100  # lệch ±10% cố định theo tên
+    return img.crop((int(w * (0.27 + shift)), int(h * 0.42), int(w * (0.73 + shift)), int(h * 0.95)))
 
-    Source("MOTORBIKE", "vn_motorbike", VN_BIKES, folders(VN_BIKES, "motorbike"), 700),
-    Source("MOTORBIKE", "natural_moto", NATURAL, folders(NATURAL, "data/natural_images/motorbike"), 300),
+
+def degrade(img: Image.Image, path: Path) -> Image.Image:
+    """Ảnh quá tối hoặc quá mờ — không nhìn ra loại xe ⇒ UNCLEAR (khách chụp ban đêm không đèn / rung tay).
+    Chọn kiểu theo tên file để lần gom nào cũng ra cùng kết quả."""
+    from PIL import ImageEnhance, ImageFilter
+
+    n = _hash("degrade", path)
+    img = img.copy()
+    img.thumbnail((512, 512))
+    if n % 2:  # tối gần như đen (vẫn mờ mờ thấy hình xe thì KHÔNG được gán "không rõ") + nhiễu hạt cảm biến
+        img = ImageEnhance.Brightness(img).enhance(0.02 + (n % 4) / 100)
+        noise = np.random.default_rng(n % 2**32).normal(0, 6, (img.height, img.width, 3))
+        return Image.fromarray(np.clip(np.asarray(img, dtype=np.float32) + noise, 0, 255).astype(np.uint8))
+    return img.filter(ImageFilter.GaussianBlur(radius=max(img.size) * (0.07 + n % 4 / 100)))  # nhòe mạnh, theo cỡ ảnh
+
+
+NQA_MOTO = folders(VN_BIKES, "motorbike")
+
+
+# Mô hình loại xe v2: chặn ảnh xe máy khi khách chọn ô tô (và ngược lại). Ảnh xe đạp (nqa112/bike) KHÔNG dùng: dễ
+# lẫn với xe đạp điện — app xếp chung nhóm xe máy.
+#
+# Bài học từ v1 (ảnh thật 2026-12-16): v1 xếp MỌI ảnh cận bánh xe vào UNCLEAR và lớp MOTORBIKE chỉ có ảnh nguyên
+# chiếc, còn CAR có nhiều ảnh cận (vết móp, đèn vỡ) ⇒ (1) ảnh taplo xe máy bị đoán là ô tô ("ảnh cận = ô tô"),
+# (2) khách chọn xe máy gửi ảnh bánh ô tô vẫn lọt (UNCLEAR không chặn). Mở ảnh kiểm thì ảnh cận bánh của ripik /
+# rhammell vẫn thấy rõ là ô tô, ảnh cắt bánh xe máy vẫn thấy rõ là xe máy. Nên v2:
+#   - CẢ HAI lớp xe đều có ảnh cận: taplo / đồng hồ, khối máy, bánh xe (ô tô: ripik, rhammell, Commons, đồng hồ
+#     ô tô; xe máy: cắt bánh + cắt khối máy từ nqa112, đồng hồ xe máy, Commons) — để "cận hay xa" không còn là
+#     dấu hiệu phân biệt.
+#   - UNCLEAR chỉ còn ảnh THẬT SỰ không nhìn ra loại xe: cận gai lốp, ảnh quá tối / quá nhòe.
+# Ảnh nqa112 chia 4 phần không giao nhau (share) cho: nguyên chiếc / cắt bánh / cắt máy / làm tối-nhòe.
+# Notebook phải RandomGrayscale mọi lớp (rhammell toàn ảnh xám).
+VEHICLE_SOURCES = [
+    Source("CAR", "natural_car", NATURAL, share(folders(NATURAL, "data/natural_images/car"), 0, 2), 400),
+    Source("CAR", "anujms_whole", ANUJMS, folders(ANUJMS, "data1a/training/01-whole", "data1a/validation/01-whole"), 250),
+    Source("CAR", "anujms_damage", ANUJMS,
+           folders(ANUJMS, "data1a/training/00-damage", "data1a/validation/00-damage"), 120),
+    Source("CAR", "ripik_body", RIPIK, ripik("dent", "glass shatter", "lamp broken", "scratch"), 200),
+    Source("CAR", "ripik_tire", RIPIK, ripik("tire flat"), 300),
+    Source("CAR", "rhammell_tire", RHAMMELL, folders(RHAMMELL, "tire-dataset/flat.class", "tire-dataset/full.class"), 100),
+    Source("CAR", "car_odometer", ODOMETER, odometer("car"), 200),
+    Source("CAR", "commons_car_dash", COMMONS, commons("car_dash"), 300),
+    Source("CAR", "commons_car_wheel", COMMONS, commons("car_wheel", "car_tire"), 300),
+    Source("CAR", "commons_car_engine", COMMONS, commons("car_engine"), 200),
+
+    Source("MOTORBIKE", "vn_motorbike", VN_BIKES, share(NQA_MOTO, 0, 4), 550),
+    Source("MOTORBIKE", "natural_moto", NATURAL, folders(NATURAL, "data/natural_images/motorbike"), 250),
+    Source("MOTORBIKE", "vn_moto_wheel", VN_BIKES, share(NQA_MOTO, 1, 4), 350, crop=wheel_crop),
+    Source("MOTORBIKE", "vn_moto_engine", VN_BIKES, share(NQA_MOTO, 2, 4), 350, crop=engine_crop),
+    Source("MOTORBIKE", "bike_odometer", ODOMETER, odometer("bike"), 200),
+    Source("MOTORBIKE", "commons_moto_dash", COMMONS, commons("moto_dash"), 300),
+    Source("MOTORBIKE", "commons_moto_engine", COMMONS, commons("moto_engine"), 250),
+    Source("MOTORBIKE", "commons_moto_wheel", COMMONS, commons("moto_wheel"), 200),
+    Source("MOTORBIKE", "commons_moto_vn", COMMONS, commons("moto_underbone", "moto_scooter"), 400),
 
     Source("NOT_VEHICLE", "natural_misc", NATURAL, folders(NATURAL, *NOT_A_VEHICLE), 650),
     Source("NOT_VEHICLE", "scenes", "nitishabharathi/scene-classification",
            scenes("buildings", "forest", "mountain", "glacier", "sea"), 350),
 
-    Source("UNCLEAR", "rhammell_tire", RHAMMELL, folders(RHAMMELL, "tire-dataset/flat.class", "tire-dataset/full.class"), 250),
-    Source("UNCLEAR", "ripik_tire", RIPIK, ripik("tire flat"), 400),
-    Source("UNCLEAR", "vn_moto_wheel", VN_BIKES, folders(VN_BIKES, "motorbike"), 350, crop=wheel_crop),
+    Source("UNCLEAR", "commons_tread", COMMONS, commons("tire_tread"), 300),
+    Source("UNCLEAR", "dark_blur_moto", VN_BIKES, share(NQA_MOTO, 3, 4), 300, crop=degrade),
+    Source("UNCLEAR", "dark_blur_car", NATURAL, share(folders(NATURAL, "data/natural_images/car"), 1, 2), 300,
+           crop=degrade),
+]
+
+# Mô hình sự cố v2: lớp "xe nhìn bình thường" v1 chỉ có ô tô nguyên chiếc, lốp và xe máy nguyên chiếc ⇒ ảnh cận khối
+# máy xe máy (bám bẩn, cũ) bị đoán là va chạm 74% (ảnh thật 2026-12-16). Thêm ảnh cận bộ phận KHÔNG hư hỏng.
+SOURCES += [
+    Source("NO_VISIBLE_DAMAGE", "vn_moto_engine", VN_BIKES, share(NQA_MOTO, 2, 4), 200, crop=engine_crop),
+    Source("NO_VISIBLE_DAMAGE", "odometer", ODOMETER, lambda: odometer("bike")() + odometer("car")(), 150),
+    Source("NO_VISIBLE_DAMAGE", "commons_closeup", COMMONS,
+           commons("moto_dash", "moto_engine", "moto_wheel", "car_dash", "car_engine"), 350),
 ]
 
 TASKS = {
@@ -273,12 +387,16 @@ def build(sources: list[Source], out_dir: Path, sources_csv: Path, max_side: int
             img.thumbnail((max_side, max_side))
             file_name = f"{src.name}_{kept:04d}.jpg"
             img.save(out / file_name, "JPEG", quality=90)
+            if src.dataset == COMMONS:
+                url, license_ = commons_meta(path)
+            else:
+                url, license_ = f"https://www.kaggle.com/datasets/{src.dataset}", DATASETS[src.dataset]
             rows.append({
                 "label": src.label,
                 "file": f"{src.label}/{file_name}",
                 "source": src.name,
-                "dataset_url": f"https://www.kaggle.com/datasets/{src.dataset}",
-                "license": DATASETS[src.dataset],
+                "dataset_url": url,
+                "license": license_,
                 "original_path": path.relative_to(raw(src.dataset)).as_posix(),
             })
             kept += 1

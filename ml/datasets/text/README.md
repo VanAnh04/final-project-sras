@@ -4,6 +4,10 @@
 |---|---|---|
 | `diagnosis_vi.csv` | 600 câu, 100 câu/nhãn; cột `style`: `chuan` (có dấu) · `khongdau` · `viettat` (teencode) | Train + test (chia theo nhóm trong notebook) |
 | `diagnosis_vi_holdout.csv` | 60 câu dài kiểu tin nhắn thật (địa điểm, cảm xúc, từ địa phương: *vỏ, ruột, niềng, sên*) | **Chỉ chấm điểm cuối — không bao giờ train** |
+| `diagnosis_vi_stress_dev.csv` | 90 câu ngắn kiểu khách nhắn (tiếng lóng xe máy, không dấu, cặp dễ nhầm: "còn xăng mà không nổ", "bể bánh", "low fuel"...) | Tìm điểm yếu → viết câu train **khác cách diễn đạt** để vá (không chép câu dev vào train) |
+| `diagnosis_vi_stress_blind.csv` | 72 câu cùng kiểu, soạn cùng lúc với bộ dev | **Không bao giờ dùng để chỉnh mô hình** — chỉ chấm điểm cuối (con số báo cáo) |
+
+Câu `DB101`–`OT110` trong `diagnosis_vi.csv` (2026-12-16) được thêm để vá các điểm yếu tìm thấy trên bộ stress dev.
 
 Thêm vào train: 87 triệu chứng trong kho tri thức backend
 (`backend/src/main/resources/knowledge/vehicle_fault_knowledge.json`).

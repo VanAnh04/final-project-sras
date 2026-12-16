@@ -620,16 +620,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                     hasExplicitVehicleSelection = true;
                 }
             }
-            if (vehicle == null && !hasExplicitCustomModel) {
-                // Không có xe cụ thể và khách cũng không gõ dòng xe tạm thời: chỉ lấy xe đã lưu CÙNG loại để cá nhân hoá
-                List<CustomerVehicle> myVehicles = customerVehicleRepository.findByCustomerAndIsDeletedFalse(customer);
-                if (myVehicles != null) {
-                    List<CustomerVehicle> sameType = myVehicles.stream().filter(usable).toList();
-                    if (!sameType.isEmpty()) {
-                        vehicle = sameType.stream().filter(v -> Boolean.TRUE.equals(v.getIsDefault())).findFirst().orElse(sameType.get(0));
-                    }
-                }
-            }
+            // Không tự lấy xe đã lưu khi khách không chọn: app đã cho chọn xe đã lưu / gõ tên xe rõ ràng,
+            // tự lấy ngầm làm kết quả nhắc tới xe khách không hề nhập (vd. "Suzuki")
             if (vehicle != null && requestedVehicleType != null && !vehicle.getVehicleType().name().equals(requestedVehicleType)) {
                 // Xe được gửi lên không khớp loại khách chọn → bỏ qua, giữ loại xe khách chọn
                 vehicle = null;
@@ -2198,10 +2190,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         if (faultKnowledgeBase.isEmpty() || !StringUtils.hasText(lower)) {
             return null;
         }
-        String[] keywords = lower.split("\\s+");
-        JsonNode bestMatch = null;
-        int maxScore = 0;
-
+        List<JsonNode> candidates = new ArrayList<>();
+        List<Set<String>> candidateTerms = new ArrayList<>();
         for (JsonNode node : faultKnowledgeBase) {
             String nodeVehicle = node.path("vehicle_type").asText("");
             if (!"BOTH".equalsIgnoreCase(nodeVehicle) && StringUtils.hasText(vehicleType) && !vehicleType.equalsIgnoreCase(nodeVehicle)) {
@@ -2213,22 +2203,72 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             if (!powertrainMatches(node, electric)) {
                 continue;
             }
+            candidates.add(node);
+            candidateTerms.add(knowledgeTerms(node.path("symptom").asText("") + " . "
+                    + node.path("diagnosed_issue").asText("") + " . " + node.path("category").asText("")));
+        }
+        if (candidates.isEmpty()) {
+            return null;
+        }
 
+        // Từ / cụm có mặt ở quá nhiều ca bệnh không giúp phân biệt nguyên nhân → bỏ qua
+        int maxDf = Math.max(2, candidates.size() / 4);
+        JsonNode bestMatch = null;
+        int maxScore = 0;
+        Set<String> queryTerms = knowledgeTerms(lower);
+        for (int i = 0; i < candidates.size(); i++) {
             int score = 0;
-            String nodeSymptom = node.path("symptom").asText("").toLowerCase();
-            String nodeIssue = node.path("diagnosed_issue").asText("").toLowerCase();
-            for (String kw : keywords) {
-                if (kw.length() < 2) continue;
-                if (nodeSymptom.contains(kw)) score += 2;
-                if (nodeIssue.contains(kw)) score += 3;
+            for (String term : queryTerms) {
+                if (!candidateTerms.get(i).contains(term)) continue;
+                long df = candidateTerms.stream().filter(t -> t.contains(term)).count();
+                if (df > maxDf) continue;
+                // Cụm 2 âm tiết ("ngập nước", "dây curoa") mới là từ có nghĩa; âm tiết hiếm được cộng thêm
+                score += term.indexOf(' ') >= 0 ? 3 : (df <= 2 ? 2 : 1);
             }
-
             if (score > maxScore) {
                 maxScore = score;
-                bestMatch = node;
+                bestMatch = candidates.get(i);
             }
         }
-        return maxScore >= (requiredIssueType != null ? 2 : 4) ? bestMatch : null;
+        // Mô tả chung chung ("đang đi thì tắt máy") không đủ điểm → dùng mẫu chung của nhóm sự cố,
+        // không gán bừa một nguyên nhân cụ thể (vd. "ngập nước")
+        return maxScore >= 4 ? bestMatch : null;
+    }
+
+    /** Âm tiết không mang nghĩa phân biệt nguyên nhân khi so mô tả với kho tri thức. */
+    private static final Set<String> KNOWLEDGE_MATCH_STOP_WORDS = java.util.stream.Stream.concat(
+            KNOWLEDGE_STOP_WORDS.stream(),
+            java.util.stream.Stream.of("máy", "đang", "đi", "thì", "rồi", "lại", "khi", "tự", "nhiên", "lúc", "đột",
+                    "ngột", "thấy", "nó", "mình", "em", "anh", "chị", "bỗng", "dưng", "vẫn", "đã", "ra", "một", "các",
+                    "những", "mà", "nên", "do", "vì", "hay", "hoặc", "chạy", "tắt", "chết", "nổ", "xong", "qua", "lên",
+                    "xuống", "trên", "dưới", "sau", "trước", "ở", "chỗ", "đường", "giữa"))
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+
+    /**
+     * Tập từ để so khớp: âm tiết có nghĩa + cụm 2 âm tiết liền nhau đều có nghĩa. So theo từ trọn vẹn
+     * (không so chuỗi con: "đi" không được khớp "điện").
+     */
+    static Set<String> knowledgeTerms(String text) {
+        List<String> tokens = new ArrayList<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("[\\p{L}\\p{N}]+").matcher(text.toLowerCase());
+        while (m.find()) {
+            tokens.add(m.group());
+        }
+        Set<String> terms = new HashSet<>();
+        for (int i = 0; i < tokens.size(); i++) {
+            String a = tokens.get(i);
+            boolean aUseful = a.length() >= 2 && !KNOWLEDGE_MATCH_STOP_WORDS.contains(a);
+            if (aUseful) {
+                terms.add(a);
+                if (i + 1 < tokens.size()) {
+                    String b = tokens.get(i + 1);
+                    if (b.length() >= 2 && !KNOWLEDGE_MATCH_STOP_WORDS.contains(b)) {
+                        terms.add(a + " " + b);
+                    }
+                }
+            }
+        }
+        return terms;
     }
 
     /** Dấu hiệu xe điện trong dòng xe / mô tả: cụm "xe điện" hoặc hãng chỉ làm xe điện. */

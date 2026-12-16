@@ -131,6 +131,8 @@ export default function RescueLocationScreen() {
     address?: string;
     mode?: string;
     prefilledVehicle?: string;
+    prefilledVehicleId?: string;
+    prefilledModel?: string;
     prefilledIssue?: string;
     prefilledNote?: string;
     // Từ màn chẩn đoán AI: mô tả gốc, kết quả chẩn đoán (JSON) và ảnh đã tải lên (JSON) — chỉ chuyển tiếp
@@ -369,6 +371,8 @@ export default function RescueLocationScreen() {
         mode: params.mode || 'EMERGENCY',
         resetKey: String(Date.now()),
         prefilledVehicle: params.prefilledVehicle,
+        prefilledVehicleId: params.prefilledVehicleId,
+        prefilledModel: params.prefilledModel,
         prefilledIssue: params.prefilledIssue,
         prefilledNote: params.prefilledNote,
         prefilledSymptom: params.prefilledSymptom,

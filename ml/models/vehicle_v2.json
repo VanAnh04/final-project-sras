@@ -1,0 +1,85 @@
+{
+  "name": "vehicle_v2",
+  "task": "Ảnh khách gửi chụp ô tô hay xe máy",
+  "labels": [
+    "CAR",
+    "MOTORBIKE",
+    "NOT_VEHICLE",
+    "UNCLEAR"
+  ],
+  "labels_vi": {
+    "CAR": "Ô tô",
+    "MOTORBIKE": "Xe máy",
+    "NOT_VEHICLE": "Không phải ảnh xe",
+    "UNCLEAR": "Không rõ loại xe"
+  },
+  "threshold": 0.6,
+  "input": {
+    "name": "image",
+    "resize_short_side": 256,
+    "center_crop": 224,
+    "mean": [
+      0.48500001430511475,
+      0.4560000002384186,
+      0.4059999883174896
+    ],
+    "std": [
+      0.2290000021457672,
+      0.2240000069141388,
+      0.22499999403953552
+    ],
+    "layout": "NCHW float32 RGB 0..1 rồi chuẩn hóa"
+  },
+  "architecture": "MobileNetV3-Large (ImageNet IMAGENET1K_V2) + Linear(1280, 4)",
+  "changes_from_v1": "cả 2 lớp xe có ảnh cận (đồng hồ, khối máy, bánh xe); ảnh cận bánh ô tô / xe máy chuyển từ UNCLEAR sang CAR / MOTORBIKE; UNCLEAR = cận gai lốp, ảnh quá tối / nhòe; trọng số lớp",
+  "trained_at": "2026-12-16",
+  "training": {
+    "phases": [
+      "3 vòng chỉ đầu ra (lr 1e-3)",
+      "7 vòng mở 4 khối cuối (lr 1e-4 / 3e-4, cosine)"
+    ],
+    "best_epoch": 6,
+    "label_smoothing": 0.1,
+    "class_weighted": true,
+    "batch": 32,
+    "seed": 42,
+    "augmentation": [
+      "RandomResizedCrop(0.6-1)",
+      "HorizontalFlip",
+      "Rotation 10",
+      "ColorJitter",
+      "RandomGrayscale 0.2",
+      "GaussianNoise 0.3"
+    ],
+    "sizes": {
+      "train": 3633,
+      "val": 778,
+      "test": 779
+    }
+  },
+  "metrics": {
+    "val_f1_macro_best": 0.9926,
+    "test_accuracy": 0.9859,
+    "test_f1_macro": 0.9891,
+    "real_test_accuracy": 1.0,
+    "test_blocking_precision": 0.997,
+    "test_blocking_coverage": 0.8601,
+    "test_wrong_blocks": {
+      "Xe máy → ô tô": 0,
+      "Ảnh không rõ → ô tô / xe máy": 0,
+      "Ô tô → xe máy": 1,
+      "Xe → không phải xe": 1
+    },
+    "v1_same_test": {
+      "accuracy": 0.5687,
+      "wrong_blocks": 91
+    },
+    "note": "đo bằng file ONNX; ngưỡng chọn trên val (kết luận chặn khách đúng ≥ 99,5%); dưới ngưỡng = UNCLEAR"
+  },
+  "versions": {
+    "python": "3.14.7",
+    "torch": "2.15.0+cpu",
+    "torchvision": "0.29.2+cpu",
+    "onnxruntime": "1.32.0"
+  }
+}

@@ -90,7 +90,7 @@ def detect_vehicle(text: str | None) -> str:
 RELEVANT_TERMS = [
     "xe", "lop", "sam", "xam", "vo", "banh", "vanh", "mam", "dinh", "xit", "xep", "thung", "non hoi", "hoi",
     "de", "no may", "khoi dong", "may", "dong co", "chet", "tat", "giat", "khung", "hut ga", "ga", "bo may",
-    "xang", "dau", "nhot", "nhien lieu", "pin", "sac", "binh", "ac quy", "acquy", "dien", "coi", "den",
+    "xang", "xag", "dau", "nhot", "nhien lieu", "pin", "sac", "binh", "ac quy", "acquy", "dien", "coi", "den",
     "phanh", "thang", "con", "curoa", "xich", "sen", "bugi", "khoi", "keu", "rung", "nong", "nuoc", "ket nuoc",
     "tai nan", "va cham", "dam", "tong", "quet", "nga", "do", "lat", "mop", "vo kinh", "gay", "chay", "ket",
     "hong", "sua", "gara", "garage", "tho", "cuu ho", "keo", "chia khoa", "khoa", "smartkey", "remote",
@@ -106,7 +106,7 @@ _ACCENTED_FORMS = {
     "lop": {"lốp"}, "sam": {"săm"}, "xam": {"xăm"}, "vo": {"vỏ", "vỡ"}, "banh": {"bánh"}, "vanh": {"vành"},
     "mam": {"mâm"}, "dinh": {"đinh", "dính"}, "xit": {"xịt"}, "xep": {"xẹp"}, "thung": {"thủng", "thùng"},
     "hoi": {"hơi"}, "de": {"đề"}, "may": {"máy"}, "chet": {"chết"}, "tat": {"tắt"}, "giat": {"giật"},
-    "khung": {"khựng"}, "xang": {"xăng"}, "dau": {"dầu"}, "nhot": {"nhớt"}, "sac": {"sạc"}, "binh": {"bình"},
+    "khung": {"khựng"}, "xang": {"xăng"}, "xag": {"xăg"}, "dau": {"dầu"}, "nhot": {"nhớt"}, "sac": {"sạc"}, "binh": {"bình"},
     "dien": {"điện"}, "coi": {"còi"}, "den": {"đèn"}, "thang": {"thắng"}, "con": {"côn"}, "xich": {"xích"},
     "sen": {"sên"}, "khoi": {"khói", "khởi"}, "keu": {"kêu"}, "nong": {"nóng"}, "nuoc": {"nước"}, "dam": {"đâm"},
     "tong": {"tông"}, "quet": {"quẹt"}, "nga": {"ngã"}, "do": {"đổ"}, "lat": {"lật"}, "mop": {"móp"},

@@ -29,9 +29,9 @@ log = logging.getLogger("ml-service")
 
 class Settings(BaseModel):
     models_dir: Path = ML_DIR / "models"
-    text_model: str = "text_v1"
-    image_model: str = "image_v1"
-    vehicle_model: str = "vehicle_v1"  # để trống = tắt kiểm tra loại xe trong ảnh
+    text_model: str = "text_v2"
+    image_model: str = "image_v2"
+    vehicle_model: str = "vehicle_v2"  # để trống = tắt kiểm tra loại xe trong ảnh
     api_key: str = ""
     max_image_mb: float = 8
     max_images: int = 5
@@ -141,7 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def predict_vehicle(file: UploadFile = File(description="Ảnh jpg / png / webp")):
         prediction = predictor.predict_vehicle(read_image(file))
         if prediction is None:
-            raise HTTPException(503, "Chưa có mô hình loại xe (models/vehicle_v1.onnx)")
+            raise HTTPException(503, "Chưa có mô hình loại xe (xem biến ML_VEHICLE_MODEL)")
         return PredictionOut.model_validate(asdict(prediction))
 
     @app.post("/predict/diagnosis", response_model=DiagnosisOut, tags=["Dự đoán"],

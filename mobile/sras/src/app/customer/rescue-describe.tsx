@@ -105,6 +105,8 @@ export default function RescueDescribeScreen() {
     mode?: string;
     resetKey?: string;
     prefilledVehicle?: string;
+    prefilledVehicleId?: string; // xe đã lưu khách chọn ở màn chẩn đoán AI
+    prefilledModel?: string; // tên xe khách gõ ở màn chẩn đoán AI
     prefilledIssue?: string;
     prefilledNote?: string;
     prefilledSymptom?: string; // mô tả gốc khách gõ ở màn chẩn đoán AI
@@ -252,6 +254,12 @@ export default function RescueDescribeScreen() {
 
       if (params.prefilledVehicle === 'CAR' || params.prefilledVehicle === 'MOTORBIKE') {
         setVehicle(params.prefilledVehicle);
+        const vehId = params.prefilledVehicleId ? parseInt(params.prefilledVehicleId, 10) : NaN;
+        if (!Number.isNaN(vehId)) {
+          setSelectedVehicleId(vehId);
+        } else if (params.prefilledModel) {
+          setCustomModel(params.prefilledModel);
+        }
       }
       if (params.prefilledIssue) {
         // AI có thể trả mã ngoài danh sách -> rơi về "Khác" thay vì để trống
@@ -287,6 +295,8 @@ export default function RescueDescribeScreen() {
   }, [
     params.resetKey,
     params.prefilledVehicle,
+    params.prefilledVehicleId,
+    params.prefilledModel,
     params.prefilledIssue,
     params.prefilledNote,
     params.prefilledSymptom,

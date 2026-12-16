@@ -47,7 +47,7 @@ FastAPI nạp 2 mô hình một lần khi khởi động; chạy chỉ cần onn
 ```powershell
 copy .env.example .env                                                  # đặt ML_API_KEY
 .venv\Scripts\uvicorn.exe service.app:app --port 8000 --env-file .env  # http://localhost:8000/docs để thử
-.venv\Scripts\python.exe -m pytest                                     # 68 test (luật gộp, luật chữ, API thật)
+.venv\Scripts\python.exe -m pytest                                     # 90 test (luật gộp, luật chữ, API thật)
 ```
 
 API (chi tiết: [docs/api.md](../docs/api.md) mục ml-service): `GET /health`, `GET /model-info`,
@@ -73,14 +73,22 @@ khóa. Gõ không dấu vẫn so như cũ. Đo 2026-12-15: 0/780 câu thật b�
 lọt có từ "máy bay", "điện thoại", "con" và đều dưới ngưỡng tự tin ⇒ vẫn hỏi Gemini).
 
 Kèm theo kết luận: `imageVehicleType` — gộp loại xe các ảnh mô hình loại xe chắc chắn (≥ ngưỡng trong
-`vehicle_v1.json`; lẫn ô tô và xe máy ⇒ `UNCLEAR`; có cả ảnh xe lẫn ảnh không phải xe ⇒ lấy loại xe; chưa có mô hình
+`vehicle_v2.json`; lẫn ô tô và xe máy ⇒ `UNCLEAR`; có cả ảnh xe lẫn ảnh không phải xe ⇒ lấy loại xe; chưa có mô hình
 ⇒ `UNCLEAR`; "không phải ảnh xe" cần mô hình sự cố không phản bác: nghiêng về `INVALID`, hoặc mô hình loại xe chắc
 ≥ 0,7 và mô hình sự cố không thấy va chạm / lốp xẹp — ảnh cận vết xước ô tô không bị chặn; đo 2026-12-15 trên 250
 ảnh/lớp: chặn nhầm ảnh xe 0/1.500, ảnh máy tính / màn hình thật 5/6, luật cũ "cả 2 cùng chắc" chỉ 1/6) và `symptomVehicleType` — luật `detect_vehicle()` (bỏ qua xe của bên kia: "bị ô tô quẹt", "tránh xe máy";
 "xe máy dầu" là ô tô diesel). Backend dùng 2 trường này để báo ảnh / mô tả không hợp lệ giống Gemini.
 
 Bảo mật: chỉ chạy nội bộ (không mở cổng ra Internet), khóa `X-ML-Key` so bằng `hmac.compare_digest`, giới hạn
-dung lượng / số ảnh. Đổi phiên bản mô hình bằng `ML_TEXT_MODEL` / `ML_IMAGE_MODEL`.
+dung lượng / số ảnh. Đổi phiên bản mô hình bằng `ML_TEXT_MODEL` / `ML_IMAGE_MODEL` / `ML_VEHICLE_MODEL` (mặc định
+`text_v2` / `image_v2` / `vehicle_v2` từ 2026-12-16; các file `*_v1` vẫn giữ để quay lại nếu bản mới kém).
+
+**Thử nhanh ảnh thật** (không cần app / backend) — chạy đúng chuỗi ml-service + luật chặn ảnh của backend:
+
+```powershell
+.venv\Scripts\python.exe scripts\check_images.py data\real_test_vehicle --vehicle MOTORBIKE --compare v1
+.venv\Scripts\python.exe scripts\check_images.py anh.jpg --vehicle CAR --text "bánh xe bị xẹp"
+```
 
 ## Mô hình chữ (`notebooks/01_text_model.ipynb`)
 
@@ -90,8 +98,8 @@ Mở notebook trong VS Code (chọn kernel `.venv`) để đọc từng bước,
 .venv\Scripts\jupyter.exe nbconvert --to notebook --execute --inplace notebooks\01_text_model.ipynb
 ```
 
-Dữ liệu: [datasets/text/](datasets/text/README.md) (kèm hướng dẫn gán nhãn). Kết quả lưu ở `models/text_v1.joblib`
-(~400 KB) + `models/text_v1.json` (thông số, điểm số). `sras_ml/text.py` chứa hàm `normalize()` nằm trong mô hình
+Dữ liệu: [datasets/text/](datasets/text/README.md) (kèm hướng dẫn gán nhãn). Kết quả lưu ở `models/text_v2.joblib`
+(~430 KB) + `models/text_v2.json` (thông số, điểm số). `sras_ml/text.py` chứa hàm `normalize()` nằm trong mô hình
 đã lưu — ml-service phải import được module này.
 
 Kết quả lần train 2026-11-28 (so với bộ dò từ khóa hiện tại = bản Python chép nguyên logic Java, `sras_ml/baseline.py`):
@@ -109,6 +117,21 @@ thì coi là "chưa chắc" (backend ghi "Chưa chắc chắn — có thể: …
 "quên tắt đèn → không khởi động được" hay bị đoán là động cơ; nhóm `OTHER` thiếu đa dạng (gạt mưa, đèn...).
 Toàn bộ câu do AI hỗ trợ soạn — cần kiểm thêm bằng câu của người thật.
 
+**v2 (2026-12-16):** soạn thêm 2 bộ câu ngắn kiểu khách nhắn — `stress_dev` (90 câu, để tìm điểm yếu) và
+`stress_blind` (72 câu, **không bao giờ dùng để chỉnh** — chỉ chấm điểm cuối). v1 sai ở dev các kiểu: có chữ
+"xăng" nhưng là phủ định ("còn nửa bình", "mới đổ đầy") bị đoán hết xăng; "bể bánh"; "low fuel"; "té xe xong
+không nổ máy"; "kính nứt do đá văng", "vô lăng rung" (`OTHER`). Thêm 60 câu train (10/nhãn) viết **khác cách
+diễn đạt** bộ dev để vá. So trên dữ liệu cả 2 bản đều chưa thấy:
+
+| Dữ liệu | v1 | v2 |
+|---|---|---|
+| Tập độc lập 60 câu tin nhắn dài | 93,3% | **96,7%** |
+| Bộ blind 72 câu ngắn mới | 93,1% | **94,4%** |
+
+Bộ blind: tự tin ≥ 0,4 bao phủ 97% câu, đúng 97,1%. 4 câu còn sai ("vỏ xe bị cắt rách", "nổ vỏ" → va chạm;
+"xăng đầy bình" mà tắt máy → hết xăng; "đèn xe hỏng" → hết bình) — 2 câu dưới ngưỡng nên vẫn hỏi Gemini.
+Điểm "test" trong `text_v2.json` (86,4%) không so được với v1 vì thêm câu làm thay đổi cách chia nhóm train/test.
+
 ## Mô hình ảnh (`notebooks/02_image_model.ipynb`)
 
 Học chuyển giao **MobileNetV3-Large** (trọng số ImageNet `IMAGENET1K_V2`, 5,5 triệu tham số), thay đầu ra
@@ -120,11 +143,23 @@ học tắt). Chạy lại ~25–35 phút:
 .venv\Scripts\jupyter.exe nbconvert --to notebook --execute --inplace notebooks\02_image_model.ipynb --ExecutePreprocessor.timeout=7200
 ```
 
-Kết quả lưu ở `models/image_v1.onnx` (17 MB, chạy bằng onnxruntime — không cần PyTorch) + `models/image_v1.json`.
+Kết quả lưu ở `models/image_v2.onnx` (17 MB, chạy bằng onnxruntime — không cần PyTorch) + `models/image_v2.json`.
 `sras_ml/image.py` chứa `preprocess()` dùng chung cho đánh giá và ml-service (đã kiểm khớp torchvision tuyệt đối).
-Bản PyTorch `data/image_v1_best.pt` không đưa lên git.
+Bản PyTorch `data/image_v2_best.pt` không đưa lên git.
 
-Kết quả lần train 2026-11-28 (đo bằng chính file ONNX, chia train/val/test 70/15/15):
+**v2 (2026-12-16)** — lỗi gặp khi chạy thật: ảnh cận **khối máy xe máy** (cũ, bám bẩn) bị v1 đoán *va chạm* 80%.
+Lớp `NO_VISIBLE_DAMAGE` của v1 chưa có ảnh cận bộ phận nào không hư hỏng. v2 thêm 664 ảnh: cắt vùng máy từ ảnh xe
+máy VN, đồng hồ xe máy / ô tô (Kaggle), đồng hồ xe máy (Wikimedia Commons); thêm trọng số lớp. Cùng tập test 593 ảnh:
+
+| | v1 | v2 |
+|---|---|---|
+| Toàn bộ test | 88,0% | **96,3%** (F1 0,963) |
+| Ảnh xe không hư hỏng bị chắc chắn (≥ 0,7) là lốp xẹp / va chạm | 11 ca | **1 ca** |
+| Cận khối máy xe máy · đồng hồ · ảnh cận Commons | 53% · 17% · 60% | **93% · 100% · 98%** |
+| Va chạm (anujms · ripik) | 95% · 96% | 93% · 92% (giảm nhẹ) |
+| Ảnh thật của khách (3 ảnh) | 1/3 | **3/3** |
+
+Kết quả v1 (lần train 2026-11-28, đo bằng chính file ONNX, chia train/val/test 70/15/15):
 
 | | Kết quả |
 |---|---|
@@ -149,13 +184,37 @@ Gemini. Cùng cách train với notebook 02 (MobileNetV3-Large, 3 + 7 vòng, chu
 ```
 
 **Nguyên tắc an toàn — từ chối nhầm khách thật tệ hơn bỏ sót một ảnh sai:**
-- Lớp `UNCLEAR` = ảnh cận bánh xe, **không bao giờ chặn**. Gồm cả lốp ô tô (rhammell, ripik) **và lốp xe máy** (cắt
-  vùng bánh từ ảnh xe máy VN — `wheel_crop()` trong `download_datasets.py`). Thiếu lốp xe máy thì mô hình dễ coi
-  "ảnh cận lốp = ô tô" và từ chối khách đi xe máy gửi ảnh lốp xẹp — ca phổ biến nhất.
+- Lớp `UNCLEAR` = ảnh **không nhìn ra loại xe** (cận gai lốp, ảnh quá tối / quá nhòe), **không bao giờ chặn**.
+- Cả 2 lớp xe đều có ảnh cận bộ phận (bánh, đồng hồ / taplo, khối máy) — để "ảnh cận hay ảnh xa" không thành dấu hiệu
+  phân biệt ô tô / xe máy.
 - Ngưỡng chọn trên **val** (không dùng test): nhỏ nhất mà các kết luận có thể chặn khách (`CAR` / `MOTORBIKE` /
-  `NOT_VEHICLE`) đúng ≥ 99,5%. Dưới ngưỡng = `UNCLEAR`. Ngưỡng lưu trong `vehicle_v1.json`, ml-service tự đọc.
+  `NOT_VEHICLE`) đúng ≥ 99,5%. Dưới ngưỡng = `UNCLEAR`. Ngưỡng lưu trong `vehicle_v2.json`, ml-service tự đọc.
 
-Kết quả lần train 2026-12-14 (4.000 ảnh, 1.000/lớp, chia 70/15/15, đo bằng file ONNX):
+**v2 (2026-12-16)** — 3 lỗi gặp khi chạy thật, v1 tái hiện đủ cả 3, v2 sửa được cả 3:
+
+| Ảnh thật | v1 | v2 |
+|---|---|---|
+| Taplo xe máy ban đêm (khách chọn xe máy) | ô tô 76% → **chặn nhầm** | xe máy 83% → nhận |
+| Đuôi xe máy / khối máy | không rõ 41% | xe máy 80% |
+| Cận bánh ô tô xẹp (khách chọn **xe máy**) | không rõ 91% → **lọt** | ô tô 86% → chặn |
+
+Nguyên nhân ở dữ liệu v1: `MOTORBIKE` chỉ có ảnh nguyên chiếc chụp ngang trong khi `CAR` có nhiều ảnh cận (vết móp,
+đèn vỡ) ⇒ mô hình học tắt "ảnh cận = ô tô"; và **mọi** ảnh cận bánh đều gán `UNCLEAR` — mở ảnh kiểm thì bánh ô tô
+(ripik, rhammell) và bánh xe máy vẫn nhìn ra rõ. v2: bánh ô tô → `CAR`, bánh xe máy → `MOTORBIKE`, thêm ảnh cận
+đồng hồ / khối máy cho cả 2 lớp, `UNCLEAR` = gai lốp + ảnh tối / nhòe, trọng số lớp. 5.190 ảnh, ~22 phút CPU.
+
+| Cùng tập test 779 ảnh | v1 | v2 |
+|---|---|---|
+| Đúng (kết luận cuối, dưới ngưỡng = `UNCLEAR`) | 56,9% | **97,3%** |
+| Đồng hồ xe máy · cận máy xe máy · cận bánh xe máy | 36% · 9% · 2% | **93% · 96% · 96%** |
+| Cận bánh ô tô (Commons · ripik · rhammell) · đồng hồ ô tô | 11% · 0% · 0% · 17% | **92% · 100% · 100% · 100%** |
+| Chặn nhầm khách (không tính ảnh tối / nhòe tự tạo — v1 chưa từng được dạy) | 8 ca | **2 ca** |
+| Xe máy → ô tô · ô tô → xe máy · xe → "không phải xe" | 5 · 1 · 2 ca | **0 · 1 · 1 ca** |
+
+v2: ngưỡng **0,6** — kết luận có thể chặn bao phủ 86% ảnh test, đúng **99,7%**; ~16 ms/ảnh. 2 ca chặn nhầm còn lại:
+1 ảnh ô tô bị coi là xe máy, 1 ảnh xe bị coi là "không phải xe".
+
+Kết quả v1 (lần train 2026-12-14, 4.000 ảnh, 1.000/lớp, chia 70/15/15, đo bằng file ONNX):
 
 | | Kết quả |
 |---|---|
@@ -178,10 +237,26 @@ xe máy xẹp → `UNCLEAR`) rồi chạy lại notebook.
 .venv\Scripts\python.exe scripts\download_datasets.py --only-build --task vehicle  # dữ liệu mô hình loại xe
 ```
 
-Mô hình loại xe (`--task vehicle` → `data/vehicle_images/`, `data/vehicle_sources.csv`): `CAR` = natural-images car +
-anujms + ripik (dent / glass / lamp) · `MOTORBIKE` = nqa112 xe máy VN + natural-images motorbike · `NOT_VEHICLE` =
-cùng nguồn lớp `INVALID` · `UNCLEAR` = rhammell (250, gần như cùng một bánh nên lấy ít) + ripik lốp xẹp + 350 ảnh cắt
-vùng bánh xe máy VN. Ảnh xe đạp (nqa112/bike) không dùng — dễ lẫn với xe đạp điện, app xếp chung nhóm xe máy.
+Mô hình loại xe v2 (`--task vehicle` → `data/vehicle_images/`, `data/vehicle_sources.csv`), 5.190 ảnh:
+`CAR` 1.739 = natural-images car + anujms + ripik (thân xe, vết xước, **lốp xẹp**) + rhammell (bánh xe) + đồng hồ ô tô
++ Commons bánh ô tô · `MOTORBIKE` 1.851 = nqa112 xe máy VN (nguyên chiếc, **cắt vùng bánh**, **cắt vùng máy** — 3 phần
+ảnh gốc KHÔNG giao nhau, `share()`) + natural-images motorbike + đồng hồ xe máy + Commons đồng hồ xe máy ·
+`NOT_VEHICLE` 1.000 = cùng nguồn lớp `INVALID` · `UNCLEAR` 600 = ảnh xe làm tối gần đen / làm nhòe mạnh (`degrade()`).
+Ảnh xe đạp (nqa112/bike) không dùng — dễ lẫn với xe đạp điện, app xếp chung nhóm xe máy.
+
+Nguồn thêm cho v2:
+- `dataclusterlabs/bike-and-car-odometer-dataset` (Kaggle, 50 đồng hồ xe máy + 128 ô tô; 4 ảnh xếp nhầm thư mục đã
+  mở ảnh kiểm và đổi chỗ — `ODOMETER_SWAP`).
+- **Wikimedia Commons** — `scripts\download_commons.py` tải ảnh có giấy phép tự do theo chuyên mục (đồng hồ xe máy,
+  bánh ô tô, khối máy, taplo, gai lốp...), ghi giấy phép + tác giả từng ảnh vào `data/raw/commons/<nhóm>/_meta.csv`
+  (→ cột `license` của `sources.csv`). API giới hạn chặt máy khách ẩn danh: phải tải ảnh thu nhỏ **cỡ chuẩn**
+  (500px — cỡ lạ bị chặn 429, xem https://w.wiki/GHai) và nghỉ ~1 giây giữa các lần gọi ⇒ ~8 ảnh/phút. Lần đầu mới
+  tải 2 nhóm (đồng hồ xe máy 314, bánh ô tô 247); các nhóm còn lại (khối máy xe máy, taplo / khoang máy ô tô, gai lốp,
+  xe số / tay ga) chạy tiếp lệnh này là tải thêm — nguồn nào chưa có ảnh thì `download_datasets.py` bỏ qua.
+
+Bẫy đã gặp khi gom v2: `share()` chia ảnh theo `hash(tên) % số phần`, nếu hàm cắt / làm tối dùng lại đúng hash đó thì
+cả phần ảnh rơi vào cùng một nhánh (phần 3/4 luôn lẻ ⇒ toàn ảnh tối, không ảnh nhòe; ảnh cắt bánh toàn bên phải) —
+mỗi hàm dùng hash có "muối" riêng (`_hash()`). Luôn mở contact sheet kiểm ảnh tự tạo trước khi train.
 
 - `data/raw/` — dữ liệu gốc đã giải nén. `data/images/<LABEL>/` — ảnh đã lọc, khử trùng (dHash), thu nhỏ ≤ 512px.
 - `data/sources.csv` — nguồn gốc + giấy phép từng ảnh, dùng để trích dẫn trong báo cáo.

@@ -29,8 +29,9 @@ def png_bytes(color=(120, 130, 140), size=(300, 200)) -> bytes:
     return buf.getvalue()
 
 
-def sample_image(label: str) -> bytes:
-    files = sorted((ML_DIR / "data/images" / label).glob("*.jpg"))
+def sample_image(label: str, source: str = "") -> bytes:
+    """Ảnh đầu tiên (theo tên) của một lớp; source = tiền tố tên file để chọn nguồn (vd. ảnh màu chụp ngoài đời)."""
+    files = sorted((ML_DIR / "data/images" / label).glob(f"{source}*.jpg"))
     if not files:
         pytest.skip("Chưa có ml/data/images (chạy scripts/download_datasets.py)")
     return files[0].read_bytes()
@@ -83,7 +84,7 @@ def test_too_large_image_is_413(client):
 def test_diagnosis_text_and_image_agree(client):
     r = client.post("/predict/diagnosis", **auth(
         data={"text": "bánh sau xẹp lép, cán đinh"},
-        files=[("images", ("lop.jpg", sample_image("FLAT_TIRE"), "image/jpeg"))]))
+        files=[("images", ("lop.jpg", sample_image("FLAT_TIRE", "ripik_tireflat"), "image/jpeg"))]))
     body = r.json()
     assert r.status_code == 200
     assert body["label"] == "FLAT_TIRE" and body["decidedBy"] == "TEXT+IMAGE"
@@ -141,4 +142,4 @@ def test_diagnosis_too_many_images(client):
 
 def test_model_info(client):
     body = client.get("/model-info", **auth()).json()
-    assert body["text"]["name"] == "text_v1" and body["image"]["name"] == "image_v1"
+    assert body["text"]["name"] == "text_v2" and body["image"]["name"] == "image_v2"

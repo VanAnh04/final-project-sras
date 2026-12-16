@@ -245,16 +245,54 @@ class MlDiagnosisFlowTest {
     }
 
     @Test
-    void savedVehicleOfChosenTypeIsUsed() {
+    void selectedSavedVehicleIsUsed() {
         User owner = customer();
-        when(customerVehicleRepository.findByCustomerAndIsDeletedFalse(owner)).thenReturn(List.of(
-                vehicle(owner, VehicleType.MOTORBIKE, "Honda", "Vision", true),
-                vehicle(owner, VehicleType.CAR, "Toyota", "Vios", false)));
+        when(customerVehicleRepository.findById(7L))
+                .thenReturn(Optional.of(vehicle(owner, VehicleType.CAR, "Toyota", "Vios", false)));
         when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("FLAT_TIRE", 0.9, false)));
 
-        AiDiagnosisResponse res = service.diagnoseBreakdown(owner, request("CAR", "Ô tô phổ thông", "thủng lốp"));
+        AiDiagnosisRequest req = request("CAR", "Ô tô phổ thông", "thủng lốp");
+        req.setCustomerVehicleId(7L);
+        AiDiagnosisResponse res = service.diagnoseBreakdown(owner, req);
 
         assertTrue(res.getAutoFilledNote().startsWith("Toyota Vios:"), res.getAutoFilledNote());
+    }
+
+    @Test
+    void vagueStallDescriptionUsesGenericAdviceNotSpecificCause() {
+        // "đang đi thì xe bị tắt máy" trước đây khớp ca "ngập nước" chỉ nhờ các từ chung "xe", "bị", "máy"
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("ENGINE_FAILURE", 0.68, false)));
+
+        for (String symptom : List.of("đang đi thì xe bị tắt máy", "xe đang chạy tự nhiên tắt máy", "xe không nổ máy")) {
+            AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("MOTORBIKE", "Xe máy", symptom));
+            assertFalse(res.getDiagnosedIssue().toLowerCase().contains("ngập"), symptom + " → " + res.getDiagnosedIssue());
+            assertTrue(res.getDiagnosedIssue().startsWith("Hỏng động cơ"), symptom + " → " + res.getDiagnosedIssue());
+        }
+    }
+
+    @Test
+    void specificCauseInDescriptionPicksMatchingKnowledgeCase() {
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("ENGINE_FAILURE", 0.9, false)));
+
+        AiDiagnosisResponse flood = service.diagnoseBreakdown(null,
+                request("MOTORBIKE", "Xe máy", "xe chạy qua đường ngập nước rồi chết máy"));
+        assertTrue(flood.getDiagnosedIssue().toLowerCase().contains("nước"), flood.getDiagnosedIssue());
+
+        AiDiagnosisResponse belt = service.diagnoseBreakdown(null, request("MOTORBIKE", "Xe máy", "đứt dây curoa xe ga"));
+        assertTrue(belt.getDiagnosedIssue().toLowerCase().contains("curoa"), belt.getDiagnosedIssue());
+    }
+
+    @Test
+    void savedVehicleIsNotPickedWhenCustomerChoseNone() {
+        // Khách không chọn xe đã lưu và không gõ tên xe → không được tự nhắc tới xe mặc định trong tài khoản
+        User owner = customer();
+        when(customerVehicleRepository.findByCustomerAndIsDeletedFalse(owner)).thenReturn(List.of(
+                vehicle(owner, VehicleType.MOTORBIKE, "Suzuki", "Raider", true)));
+        when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(ml("FLAT_TIRE", 0.9, false)));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(owner, request("MOTORBIKE", "Xe máy", "thủng lốp"));
+
+        assertFalse(res.getAutoFilledNote().contains("Suzuki"), res.getAutoFilledNote());
     }
 
     @Test

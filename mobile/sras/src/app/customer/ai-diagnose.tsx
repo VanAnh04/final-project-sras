@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -26,15 +26,23 @@ import {
   ArrowRight,
   RotateCcw,
   TriangleAlert,
+  Check,
+  Plus,
 } from "lucide-react-native";
 import { aiApi, AiDiagnosisResponse } from "../../api/aiApi";
 import { rescueApi } from "../../api/rescueApi";
+import {
+  customerVehicleApi,
+  CustomerVehicleDto,
+} from "../../api/customerVehicleApi";
+import AddVehicleModal from "../../components/vehicle/AddVehicleModal";
 import AiConsentModal from "../../components/ui/AiConsentModal";
 import { getAiConsentStatus, setAiConsentStatus } from "../../utils/aiConsent";
 
 /*
  * Chẩn đoán cứu hộ bằng AI: khách chụp ảnh + chọn loại xe + mô tả sự cố → POST /ai/diagnose
  * (ml-service tự train trước, không chắc thì Gemini). Có kết quả hợp lệ ⇒ gọi cứu hộ với dữ liệu điền sẵn.
+ * Chọn loại xe xong thì chọn xe đã lưu hoặc gõ tên xe: chỉ xe khách chọn / gõ mới được gửi cho AI.
  * Màu sắc theo giao diện chính (cùng bộ màu với rescue-describe): nền ấm, cam thương hiệu cho nút chính và lựa chọn.
  */
 
@@ -43,6 +51,7 @@ type Phase = "idle" | "uploading" | "analyzing" | "done" | "error";
 
 const MAX_PHOTOS = 3;
 const MAX_NOTE = 500;
+const MAX_MODEL = 60;
 
 // Cùng bộ màu với màn tạo yêu cầu cứu hộ (rescue-describe)
 const C = {
@@ -111,6 +120,14 @@ export default function AiDiagnoseScreen() {
   const uploadedRef = useRef<Record<string, string>>({});
   const [vehicle, setVehicle] = useState<VehicleKey | null>(null);
   const [note, setNote] = useState("");
+  const [savedVehicles, setSavedVehicles] = useState<CustomerVehicleDto[]>([]);
+  const [vehLoading, setVehLoading] = useState(true);
+  const [vehError, setVehError] = useState(false);
+  const [selectedVehicleId, setSelectedVehicleId] = useState<number | null>(
+    null,
+  );
+  const [customModel, setCustomModel] = useState("");
+  const [showAddVehicle, setShowAddVehicle] = useState(false);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [uploadIndex, setUploadIndex] = useState(0);
@@ -119,6 +136,32 @@ export default function AiDiagnoseScreen() {
 
   const [showConsent, setShowConsent] = useState(false);
   const pendingRef = useRef<(() => void) | null>(null);
+
+  const savedList = vehicle
+    ? savedVehicles.filter((v) => v.vehicleType === vehicle)
+    : [];
+  const selectedVehicle =
+    savedList.find((v) => v.id === selectedVehicleId) ?? null;
+
+  const loadVehicles = async () => {
+    try {
+      setVehLoading(true);
+      setVehError(false);
+      setSavedVehicles(await customerVehicleApi.mine());
+    } catch {
+      setVehError(true);
+    } finally {
+      setVehLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    customerVehicleApi
+      .mine()
+      .then(setSavedVehicles)
+      .catch(() => setVehError(true))
+      .finally(() => setVehLoading(false));
+  }, []);
 
   const busy = phase === "uploading" || phase === "analyzing";
   const hasInput = photos.length > 0 || note.trim().length > 0;
@@ -183,6 +226,30 @@ export default function AiDiagnoseScreen() {
   const pickVehicle = (key: VehicleKey) => {
     if (busy || key === vehicle) return;
     setVehicle(key);
+    // Có xe mặc định đúng loại thì chọn sẵn (hiện rõ trên màn để khách bỏ chọn được)
+    const def = savedVehicles.find((v) => v.vehicleType === key && v.isDefault);
+    setSelectedVehicleId(def ? def.id : null);
+    setCustomModel("");
+    invalidate();
+  };
+
+  const pickSavedVehicle = (id: number) => {
+    if (busy) return;
+    setSelectedVehicleId((cur) => (cur === id ? null : id));
+    setCustomModel("");
+    invalidate();
+  };
+
+  const changeModel = (text: string) => {
+    setCustomModel(text.slice(0, MAX_MODEL));
+    invalidate();
+  };
+
+  const onVehicleAdded = (v: CustomerVehicleDto) => {
+    setSavedVehicles((prev) => [v, ...prev]);
+    setVehicle(v.vehicleType);
+    setSelectedVehicleId(v.id);
+    setCustomModel("");
     invalidate();
   };
 
@@ -197,6 +264,12 @@ export default function AiDiagnoseScreen() {
     if (cur.toLowerCase().includes(s.toLowerCase())) return;
     changeNote(cur ? `${cur}, ${s.toLowerCase()}` : s);
   };
+
+  // Tên xe gửi AI: xe đã lưu đang chọn > tên khách gõ > tên chung theo loại xe
+  const vehicleModelName = () =>
+    selectedVehicle
+      ? [selectedVehicle.brand, selectedVehicle.model].filter(Boolean).join(" ")
+      : customModel.trim() || (vehicle === "CAR" ? "Ô tô" : "Xe máy");
 
   const runDiagnosis = async () => {
     if (!vehicle) return;
@@ -221,7 +294,8 @@ export default function AiDiagnoseScreen() {
       setPhase("analyzing");
       const res = await aiApi.diagnose({
         vehicleType: vehicle,
-        vehicleModel: vehicle === "CAR" ? "Ô tô" : "Xe máy",
+        vehicleModel: vehicleModelName(),
+        customerVehicleId: selectedVehicle?.id,
         symptomDescription: note.trim() || undefined,
         photoUrls: urls,
       });
@@ -292,6 +366,8 @@ export default function AiDiagnoseScreen() {
       params: {
         mode: "EMERGENCY",
         prefilledVehicle: vehicle,
+        prefilledVehicleId: selectedVehicle ? String(selectedVehicle.id) : "",
+        prefilledModel: selectedVehicle ? "" : customModel.trim(),
         prefilledIssue: result.suggestedIssueType,
         prefilledNote: result.autoFilledNote || note.trim(),
         prefilledSymptom: note.trim(),
@@ -304,6 +380,8 @@ export default function AiDiagnoseScreen() {
   const resetAll = () => {
     setPhotos([]);
     setVehicle(null);
+    setSelectedVehicleId(null);
+    setCustomModel("");
     setNote("");
     setResult(null);
     setPhase("idle");
@@ -450,6 +528,114 @@ export default function AiDiagnoseScreen() {
                 );
               })}
             </View>
+
+            {/* XE CỤ THỂ: xe đã lưu đúng loại hoặc gõ tên xe */}
+            {vehicle && (
+              <View style={styles.vehBlock}>
+                <View style={styles.cardHead}>
+                  <Text style={styles.subTitle}>Xe của bạn</Text>
+                  <TouchableOpacity
+                    onPress={() => setShowAddVehicle(true)}
+                    disabled={busy}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    style={styles.addVehBtn}
+                  >
+                    <Plus size={14} color={C.accent} strokeWidth={2.6} />
+                    <Text style={styles.textAction}>Thêm xe</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {vehLoading && (
+                  <View style={styles.vehState}>
+                    <ActivityIndicator size="small" color={C.accent} />
+                    <Text style={styles.vehStateText}>Đang tải xe đã lưu</Text>
+                  </View>
+                )}
+                {!vehLoading && vehError && (
+                  <TouchableOpacity
+                    style={styles.vehState}
+                    onPress={loadVehicles}
+                  >
+                    <Text style={styles.vehStateText}>
+                      Không tải được xe đã lưu.
+                    </Text>
+                    <Text style={styles.textAction}>Thử lại</Text>
+                  </TouchableOpacity>
+                )}
+
+                {savedList.map((v) => {
+                  const active = selectedVehicleId === v.id;
+                  const name =
+                    [v.brand, v.model].filter(Boolean).join(" ") ||
+                    "Xe của tôi";
+                  const meta = [
+                    v.licensePlate,
+                    v.year ? `Đời ${v.year}` : null,
+                    v.color ? `Màu ${v.color}` : null,
+                    v.isDefault ? "Mặc định" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <TouchableOpacity
+                      key={v.id}
+                      style={[styles.vehItem, active && styles.vehItemActive]}
+                      onPress={() => pickSavedVehicle(v.id)}
+                      activeOpacity={0.8}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: active }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.vehName,
+                            active && styles.vehNameActive,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {name}
+                        </Text>
+                        {!!meta && (
+                          <Text style={styles.vehMeta} numberOfLines={1}>
+                            {meta}
+                          </Text>
+                        )}
+                      </View>
+                      <View
+                        style={[styles.radio, active && styles.radioActive]}
+                      >
+                        {active && (
+                          <Check size={12} color="#ffffff" strokeWidth={3} />
+                        )}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+
+                {selectedVehicleId === null && (
+                  <>
+                    <Text style={styles.cardHint}>
+                      {savedList.length > 0
+                        ? "Hoặc nhập tên xe khác (không bắt buộc)"
+                        : "Tên xe (không bắt buộc)"}
+                    </Text>
+                    <TextInput
+                      value={customModel}
+                      onChangeText={changeModel}
+                      editable={!busy}
+                      placeholder={
+                        vehicle === "CAR"
+                          ? "Ví dụ: Toyota Vios 2019, Mazda 3"
+                          : "Ví dụ: Honda Vision, Yamaha Exciter"
+                      }
+                      placeholderTextColor={C.faint}
+                      style={styles.modelInput}
+                      accessibilityLabel="Tên xe"
+                    />
+                  </>
+                )}
+              </View>
+            )}
           </View>
 
           {/* MÔ TẢ SỰ CỐ */}
@@ -572,7 +758,9 @@ export default function AiDiagnoseScreen() {
                   />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.noticeTitle}>
-                      {result.invalidImage
+                      {result.noDamageDetectedInPhoto
+                        ? "Chưa thấy chỗ hỏng trong ảnh — hãy thêm mô tả sự cố"
+                        : result.invalidImage
                         ? "Ảnh chưa khớp với loại xe hoặc không phải ảnh xe"
                         : result.invalidDescription
                           ? "Mô tả đang nói về loại xe khác"
@@ -709,6 +897,13 @@ export default function AiDiagnoseScreen() {
           </Text>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <AddVehicleModal
+        visible={showAddVehicle}
+        onClose={() => setShowAddVehicle(false)}
+        onSuccess={onVehicleAdded}
+        initialVehicleType={vehicle || "MOTORBIKE"}
+      />
 
       <AiConsentModal
         visible={showConsent}
@@ -883,6 +1078,58 @@ const styles = StyleSheet.create({
   segmentText: { fontSize: 15, fontWeight: "600", color: C.muted },
   segmentTextActive: { color: C.accentInk, fontWeight: "800" },
 
+  vehBlock: {
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: C.rule,
+    gap: 8,
+  },
+  subTitle: { fontSize: 14, fontWeight: "700", color: C.text },
+  addVehBtn: { flexDirection: "row", alignItems: "center", gap: 4 },
+  vehState: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 4,
+  },
+  vehStateText: { fontSize: 13, color: C.muted },
+  vehItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    minHeight: 52,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: C.border,
+    backgroundColor: C.surface,
+  },
+  vehItemActive: { borderColor: C.accent, backgroundColor: C.accentSoft },
+  vehName: { fontSize: 15, fontWeight: "600", color: C.text },
+  vehNameActive: { color: C.accentInk, fontWeight: "800" },
+  vehMeta: { fontSize: 12, color: C.muted, marginTop: 2 },
+  radio: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: C.control,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  radioActive: { backgroundColor: C.accent, borderColor: C.accent },
+  modelInput: {
+    height: 46,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    fontSize: 15,
+    color: C.text,
+    backgroundColor: C.ground,
+  },
   input: {
     minHeight: 104,
     marginTop: 12,

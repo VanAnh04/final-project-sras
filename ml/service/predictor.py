@@ -32,7 +32,7 @@ log = logging.getLogger("ml-service")
 
 TEXT_THRESHOLD = 0.4   # notebook 01: trên ngưỡng này test đúng ~96% (bao phủ 83%)
 IMAGE_THRESHOLD = 0.7  # notebook 02: trên ngưỡng này test đúng ~99% (bao phủ 92%)
-VEHICLE_THRESHOLD = 0.85  # mặc định khi vehicle_v1.json chưa ghi ngưỡng (notebook 03 chọn theo precision ≥ 98%)
+VEHICLE_THRESHOLD = 0.85  # mặc định khi file .json của mô hình chưa ghi ngưỡng (notebook 03 chọn theo precision ≥ 98%)
 NOT_VEHICLE_SURE = 0.7  # mô hình loại xe chắc tới mức này thì chặn "không phải xe" dù mô hình sự cố chưa chắc INVALID
 
 # Lớp ảnh nào là bằng chứng cho nhãn sự cố nào
@@ -159,8 +159,8 @@ def fuse(text: Prediction | None, images: list[Prediction], relevant: bool = Tru
 
 
 class Predictor:
-    def __init__(self, models_dir: Path, text_model: str = "text_v1", image_model: str = "image_v1",
-                 vehicle_model: str | None = "vehicle_v1"):
+    def __init__(self, models_dir: Path, text_model: str = "text_v2", image_model: str = "image_v2",
+                 vehicle_model: str | None = "vehicle_v2"):
         self.text_model = joblib.load(models_dir / f"{text_model}.joblib")
         self.text_meta = json.loads((models_dir / f"{text_model}.json").read_text(encoding="utf-8"))
         self.image_session = ort.InferenceSession(str(models_dir / f"{image_model}.onnx"),
