@@ -53,6 +53,9 @@ DATASETS = {
 
 # Ảnh Wikimedia Commons tải bằng scripts/download_commons.py (không qua Kaggle) — giấy phép ghi theo từng ảnh
 COMMONS = "commons"
+# Ảnh nhóm tự chụp, chép vào data/raw/self/<thư mục>/ (không có trên Kaggle / Commons) — xem SELF_FOLDERS
+SELF = "self"
+SELF_LICENSE = "Ảnh nhóm SRAS tự chụp"
 
 
 def raw(ref: str) -> Path:
@@ -288,6 +291,15 @@ SOURCES += [
            commons("moto_dash", "moto_engine", "moto_wheel", "car_dash", "car_engine"), 350),
 ]
 
+# 2026-12-17: ảnh thật "lốp xe máy lủng + xe không đề được" chỉ được chẩn đoán theo chữ — lớp FLAT_TIRE không có ảnh
+# lốp xe máy nào (CarDD + rhammell đều là ô tô; đã tìm Kaggle và Commons "Flat tires": 0 ảnh xe máy). Nguồn duy nhất
+# là ảnh tự chụp. Chụp CẢ lốp xe máy đủ hơi để mô hình không học tắt "bánh xe máy = lốp xẹp".
+SELF_FOLDERS = {
+    "moto_flat_tire": "FLAT_TIRE",           # lốp xe máy xẹp / thủng / non hơi / dính đinh
+    "moto_full_tire": "NO_VISIBLE_DAMAGE",   # lốp xe máy đủ hơi, chụp cùng kiểu góc
+}
+SOURCES += [Source(label, f"self_{folder}", SELF, folders(SELF, folder), 400) for folder, label in SELF_FOLDERS.items()]
+
 TASKS = {
     "damage": (SOURCES, OUT_DIR, SOURCES_CSV),
     "vehicle": (VEHICLE_SOURCES, VEHICLE_OUT_DIR, VEHICLE_SOURCES_CSV),
@@ -389,6 +401,8 @@ def build(sources: list[Source], out_dir: Path, sources_csv: Path, max_side: int
             img.save(out / file_name, "JPEG", quality=90)
             if src.dataset == COMMONS:
                 url, license_ = commons_meta(path)
+            elif src.dataset == SELF:
+                url, license_ = "", SELF_LICENSE
             else:
                 url, license_ = f"https://www.kaggle.com/datasets/{src.dataset}", DATASETS[src.dataset]
             rows.append({

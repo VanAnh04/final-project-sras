@@ -72,17 +72,32 @@ class MlServiceClientTest {
         server.expect(requestTo("http://ml.local:8000/predict/diagnosis"))
                 .andRespond(withSuccess("""
                         {"label":"DEAD_BATTERY","labelVi":"Hết bình","confidence":0.8,"uncertain":true,
-                         "decidedBy":"TEXT","flags":["CONFLICT","INVALID_IMAGE"]}
+                         "decidedBy":"TEXT","flags":["VAGUE_TEXT","INVALID_IMAGE"]}
                         """, MediaType.APPLICATION_JSON));
 
         MlServiceClient.MlDiagnosis result = client.diagnose("de khong len", List.of()).orElseThrow();
 
         assertTrue(result.uncertain());
-        assertTrue(result.hasFlag(MlServiceClient.FLAG_CONFLICT));
+        assertTrue(result.hasFlag(MlServiceClient.FLAG_VAGUE_TEXT));
         assertTrue(result.hasFlag(MlServiceClient.FLAG_INVALID_IMAGE));
-        // ml-service bản cũ chưa trả loại xe ⇒ không chặn ảnh / mô tả nào
+        // ml-service bản cũ chưa trả loại xe / sự cố thứ hai ⇒ không chặn ảnh / mô tả nào
         assertEquals(MlServiceClient.VEHICLE_UNCLEAR, result.imageVehicleType());
         assertEquals(MlServiceClient.NOT_MENTIONED, result.symptomVehicleType());
+        assertEquals(null, result.secondaryLabel());
+    }
+
+    @Test
+    void readsSecondaryLabel() {
+        server.expect(requestTo("http://ml.local:8000/predict/diagnosis"))
+                .andRespond(withSuccess("""
+                        {"label":"DEAD_BATTERY","labelVi":"Hết bình","confidence":0.75,"uncertain":false,
+                         "decidedBy":"TEXT+IMAGE","flags":["MULTIPLE_ISSUES"],"secondaryLabel":"FLAT_TIRE"}
+                        """, MediaType.APPLICATION_JSON));
+
+        MlServiceClient.MlDiagnosis result = client.diagnose("xe ko de duoc", List.of()).orElseThrow();
+
+        assertTrue(result.hasFlag(MlServiceClient.FLAG_MULTIPLE_ISSUES));
+        assertEquals("FLAT_TIRE", result.secondaryLabel());
     }
 
     @Test

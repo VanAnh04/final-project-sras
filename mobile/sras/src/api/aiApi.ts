@@ -35,7 +35,7 @@ export interface AiDiagnosisResponse {
   /** Nguồn kết luận: ML (mô hình tự train) | GEMINI | RULE_BASED (bộ dò từ khóa dự phòng) */
   diagnosisSource?: 'ML' | 'GEMINI' | 'RULE_BASED';
   /** Cờ của mô hình tự train; ESCALATED = mô hình chưa chắc nên Gemini kết luận thay */
-  aiFlags?: ('LOW_CONFIDENCE' | 'CONFLICT' | 'INVALID_IMAGE' | 'IRRELEVANT_TEXT' | 'ESCALATED')[];
+  aiFlags?: ('LOW_CONFIDENCE' | 'MULTIPLE_ISSUES' | 'INVALID_IMAGE' | 'IRRELEVANT_TEXT' | 'VAGUE_TEXT' | 'ESCALATED')[];
   /** Phân loại dòng xe máy nhận diện trong ảnh */
   imageMotorbikeSubtype?: 'SCOOTER' | 'UNDERBONE' | 'CLUTCH' | 'ELECTRIC_BIKE' | 'UNCLEAR' | 'NOT_APPLICABLE';
   /** Phân loại dòng xe máy nhận diện trong mô tả */

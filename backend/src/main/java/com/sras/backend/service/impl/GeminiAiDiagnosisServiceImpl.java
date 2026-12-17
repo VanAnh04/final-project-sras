@@ -550,7 +550,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
 
         boolean mentionsUnderbone = lower.contains("xe số") || lower.contains("xe so") || lower.contains("underbone")
                 || lower.contains("wave") || lower.contains("dream") || lower.contains("sirius")
-                || lower.contains("future") || lower.contains("jupiter") || lower.contains("blade")
+                || lower.contains("future") || lower.contains("jupiter")
+                || lower.replace("air blade", "").contains("blade") // "Air Blade" là xe ga, "Blade" là xe số
                 || lower.contains("super cub") || lower.contains("xe cub") || lower.contains("rsx");
 
         boolean mentionsClutch = lower.contains("tay côn") || lower.contains("côn tay") || lower.contains("xe côn")
@@ -777,8 +778,8 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
      * <ol>
      *   <li>Kiểm tra đầu vào bằng luật (không tốn quota Gemini): mô tả lạc đề, ảnh không phải xe / sai loại xe,
      *       mô tả nói loại xe khác — trả đúng các trường như Gemini để mobile hiển thị chung một kiểu.</li>
-     *   <li>ML chắc chắn ⇒ dùng kết quả ML.</li>
-     *   <li>ML không chắc hoặc chữ và ảnh mâu thuẫn ⇒ hỏi Gemini làm trọng tài (cờ ESCALATED); Gemini lỗi ⇒ vẫn trả
+     *   <li>ML chắc chắn ⇒ dùng kết quả ML (ảnh và chữ chỉ ra 2 sự cố khác nhau ⇒ báo cả hai, cờ MULTIPLE_ISSUES).</li>
+     *   <li>ML không chắc ⇒ hỏi Gemini làm trọng tài (cờ ESCALATED); Gemini lỗi ⇒ vẫn trả
      *       kết quả ML (đã ghi rõ "Chưa chắc chắn").</li>
      * </ol>
      */
@@ -798,8 +799,13 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             return withMlSource(irrelevant, ml);
         }
 
-        // 1b. Ảnh / mô tả không khớp loại xe khách chọn (dùng chung luật với Gemini)
+        // 1b. Ảnh / mô tả không khớp loại xe / dòng xe khách chọn (dùng chung luật với Gemini)
         AiDiagnosisResponse mlResult = buildMlDiagnosis(ml, vehicleType, vehicleModel, symptom, energyType);
+        if ("MOTORBIKE".equals(vehicleType)) {
+            // ml-service chỉ phân biệt ô tô / xe máy; dòng xe máy (xe số / tay ga / côn tay) nhắc trong mô tả đọc bằng
+            // luật như nhánh dự phòng — thiếu bước này thì chọn xe ga + "xe số hư" vẫn được chẩn đoán
+            mlResult.setSymptomMotorbikeSubtype(detectSymptomMotorbikeSubtypeFromText(symptom));
+        }
         String imageType = ml.imageVehicleType();
         boolean imageEvidence = ml.decidedBy() != null && ml.decidedBy().contains("IMAGE");
         if (photosSent && !imageEvidence && ml.hasFlag(MlServiceClient.FLAG_INVALID_IMAGE)
@@ -815,15 +821,32 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         if (Boolean.TRUE.equals(checked.getInvalidImage()) || Boolean.TRUE.equals(checked.getInvalidDescription())) {
             return withMlSource(checked, ml);
         }
+        // 1c. Mô tả có nói về xe nhưng không nêu triệu chứng ("xe bị hư", "xe đẹp") — nhãn mô hình chữ là đoán mò.
+        //     Đặt sau 1b: "xe số hư" khi đang chọn xe ga thì báo sai dòng xe (rõ hơn "mô tả chưa rõ")
+        if (ml.hasFlag(MlServiceClient.FLAG_VAGUE_TEXT)) {
+            log.info("[ml-service] Mô tả quá chung chung, chưa có triệu chứng: {}", symptom);
+            AiDiagnosisResponse vague = vagueDescriptionResponse();
+            vague.setImageVehicleType(checked.getImageVehicleType());
+            vague.setSymptomVehicleType(checked.getSymptomVehicleType());
+            vague.setInvalidImage(false);
+            return withMlSource(vague, ml);
+        }
 
         // 2. ML chắc chắn — trừ khi có ảnh mà ML không nhận ra xe trong ảnh và ảnh cũng không góp vào kết luận
         //    (kết luận chỉ dựa vào chữ): ảnh có thể không phải xe (chụp màn hình, đồ vật...) ⇒ để Gemini xem ảnh
         boolean photoUnverified = photosSent && !imageEvidence && !"CAR".equals(imageType) && !"MOTORBIKE".equals(imageType);
-        if (!ml.uncertain() && !ml.hasFlag(MlServiceClient.FLAG_CONFLICT) && !photoUnverified) {
+        if (photosSent && !imageEvidence && checked.getTroubleshootingSteps() != null) {
+            // Ảnh đã được phân tích nhưng không thấy lốp xẹp / va chạm — nói rõ để khách không nghĩ ảnh bị bỏ qua
+            List<String> steps = new ArrayList<>(checked.getTroubleshootingSteps());
+            steps.add(0, "Ảnh: AI chưa thấy lốp xẹp hay vết va chạm rõ ràng — kết luận dựa trên mô tả. "
+                    + "Nếu xe có hư hỏng nhìn thấy được, hãy chụp cận cảnh đúng chỗ đó.");
+            checked.setTroubleshootingSteps(steps);
+        }
+        if (!ml.uncertain() && !photoUnverified) {
             return checked;
         }
 
-        // 3. ML không chắc / mâu thuẫn / ảnh chưa xác minh được ⇒ hỏi Gemini
+        // 3. ML không chắc / ảnh chưa xác minh được ⇒ hỏi Gemini
         if (mlServiceClient.isEscalateToGemini()) {
             Optional<AiDiagnosisResponse> reviewed = gemini.get();
             if (reviewed.isPresent()) {
@@ -863,6 +886,27 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 .troubleshootingSteps(List.of(
                         "Vui lòng nhập rõ hiện tượng hư hỏng của xe (tiếng kêu, đề không nổ, khói bốc ra...)",
                         "Hoặc chụp ảnh bộ phận xe nghi bị hỏng để AI phân tích"))
+                .build();
+    }
+
+    /** Mô tả chỉ nói "xe bị hư / có vấn đề" mà không nêu hiện tượng — yêu cầu khách mô tả cụ thể, không đoán bừa. */
+    private static AiDiagnosisResponse vagueDescriptionResponse() {
+        return AiDiagnosisResponse.builder()
+                .diagnosedIssue("Mô tả chưa đủ rõ để chẩn đoán")
+                .confidence("THAP")
+                .confidenceScore(10)
+                .severity("NHE")
+                .emergencyAdvice("Mô tả của bạn chưa nêu hiện tượng cụ thể của xe. Vui lòng cho biết xe bị gì "
+                        + "(ví dụ: đề không nổ, chết máy giữa đường, lốp xẹp, đèn báo lỗi sáng, có tiếng kêu lạ...) "
+                        + "hoặc chụp ảnh chỗ hư hỏng để AI chẩn đoán.")
+                .suggestedIssueType("OTHER")
+                .suggestedService("Tư vấn kiểm tra sự cố")
+                .autoFilledNote("Chưa rõ triệu chứng xe (mô tả quá chung chung)")
+                .troubleshootingSteps(List.of(
+                        "Mô tả rõ hiện tượng: xe có nổ máy không, có tiếng kêu / mùi / khói không, đèn báo nào sáng",
+                        "Cho biết sự cố xảy ra lúc nào (đang chạy, lúc khởi động, sau khi đi mưa...)",
+                        "Hoặc chụp ảnh bộ phận xe nghi bị hỏng để AI phân tích"))
+                .invalidDescription(true)
                 .build();
     }
 
@@ -1355,6 +1399,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         boolean textMismatchEnergy = isOtherEnergyType(describedEnergy, selectedEnergyType);
         boolean textMismatchSubtype = isOtherMotorbikeSubtype(describedSubtype, selectedMotorbikeSubtype);
         boolean textWrong = textMismatchVehicle || textMismatchEnergy || textMismatchSubtype;
+        MissingPart missingPart = hasSymptom ? findMissingPart(symptom, selectedMotorbikeSubtype, vehicleModel) : null;
 
         // Ảnh và mô tả mâu thuẫn chỉ khi CẢ HAI bên đều xác định cụ thể (ảnh UNCLEAR không mâu thuẫn với mô tả "ô tô")
         boolean photoTextConflict = hasAttachedPhotos && hasSymptom && (
@@ -1442,6 +1487,14 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             advice = String.format("Bạn đang chọn %s%s nhưng mô tả lại nói về %s. Vui lòng sửa mô tả đúng với chiếc %s của bạn, hoặc chọn lại đúng dòng xe ở mục trên.",
                     selSubLabel, modelHint, descSubLabel, selSubLabel);
             retryStep = "Sửa lại mô tả hoặc chọn lại đúng dòng xe ở bước trên";
+        } else if (missingPart != null) {
+            invalidDescription = true;
+            String selSubLabel = motorbikeSubtypeLabel(selectedMotorbikeSubtype);
+            String modelHint = StringUtils.hasText(vehicleModel) ? " (" + vehicleModel + ")" : "";
+            issue = String.format("Mô tả không hợp lệ: %s không có %s", selSubLabel, missingPart.part());
+            advice = String.format("Bạn đang chọn %s%s — %s. Vui lòng kiểm tra lại mô tả, hoặc chọn lại đúng dòng xe ở mục trên nếu bạn chọn nhầm.",
+                    selSubLabel, modelHint, missingPart.reason());
+            retryStep = "Sửa lại mô tả đúng bộ phận của chiếc " + selSubLabel + " hoặc chọn lại đúng dòng xe ở bước trên";
         } else if (noDamageInPhoto && !hasSymptom) {
             // Ảnh là xe đúng loại nhưng nguyên vẹn hoàn toàn và khách chưa nhập mô tả → yêu cầu chụp lại hoặc nhập triệu chứng
             invalidImage = true;
@@ -1576,6 +1629,54 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
 
     private boolean isOtherVehicleType(String detected, String selected) {
         return ("CAR".equals(detected) || "MOTORBIKE".equals(detected)) && !detected.equals(selected);
+    }
+
+    /** Bộ phận mô tả nhắc tới mà dòng xe khách chọn không có, kèm lý do hiển thị cho khách. */
+    record MissingPart(String part, String reason) {}
+
+    private static final String WORD_BEFORE = "(?<![\\p{L}\\p{N}])";
+    private static final String WORD_AFTER = "(?![\\p{L}\\p{N}])";
+    private static final java.util.regex.Pattern CHAIN_PARTS = java.util.regex.Pattern.compile(WORD_BEFORE
+            + "(dây sên|day sen|sên|xích|xich|nhông|nhong|sên dĩa|nhông sên dĩa)" + WORD_AFTER);
+    private static final java.util.regex.Pattern GEAR_LEVER = java.util.regex.Pattern.compile(WORD_BEFORE
+            + "(cần số|cần sang số|sang số|vào số|về số|đạp số|lên số|xuống số|sang so|vao so)" + WORD_AFTER);
+    private static final java.util.regex.Pattern CLUTCH_LEVER = java.util.regex.Pattern.compile(WORD_BEFORE
+            + "(tay côn|côn tay|bóp côn|dây côn|cần côn|nhả côn)" + WORD_AFTER);
+    private static final java.util.regex.Pattern SMARTKEY = java.util.regex.Pattern.compile(WORD_BEFORE
+            + "(smartkey|smart key|smart-key|chìa khóa thông minh|chìa khoá thông minh|khóa thông minh|khoá thông minh|khóa smartkey|khoá smartkey)"
+            + WORD_AFTER);
+
+    /**
+     * Mô tả nhắc tới bộ phận mà dòng xe máy khách chọn không có: xe tay ga không có dây sên / cần số / tay côn,
+     * xe số không có smartkey / tay côn. Chỉ áp khi biết rõ dòng xe (khách chọn xe đã lưu hoặc gõ tên dòng xe).
+     * Super Cub C125 là xe số có smartkey ⇒ bỏ qua luật smartkey với dòng "Cub".
+     */
+    static MissingPart findMissingPart(String symptom, String selectedSubtype, String vehicleModel) {
+        if (!StringUtils.hasText(symptom) || selectedSubtype == null) {
+            return null;
+        }
+        String lower = symptom.toLowerCase();
+        String model = vehicleModel != null ? vehicleModel.toLowerCase() : "";
+        if ("SCOOTER".equals(selectedSubtype)) {
+            if (CHAIN_PARTS.matcher(lower).find()) {
+                return new MissingPart("dây sên (xích)", "xe tay ga truyền động bằng dây curoa, không có dây sên / xích");
+            }
+            if (GEAR_LEVER.matcher(lower).find()) {
+                return new MissingPart("cần số", "xe tay ga dùng hộp số tự động, không có cần số để sang số");
+            }
+            if (CLUTCH_LEVER.matcher(lower).find()) {
+                return new MissingPart("tay côn", "xe tay ga không có tay côn / dây côn");
+            }
+        } else if ("UNDERBONE".equals(selectedSubtype)) {
+            if (SMARTKEY.matcher(lower).find() && !model.contains("cub")) {
+                return new MissingPart("chìa khóa thông minh (smartkey)",
+                        "các dòng xe số phổ thông dùng chìa khóa cơ, không có chìa khóa thông minh (smartkey)");
+            }
+            if (CLUTCH_LEVER.matcher(lower).find()) {
+                return new MissingPart("tay côn", "xe số dùng côn tự động, không có tay côn / dây côn");
+            }
+        }
+        return null;
     }
 
     private boolean isOtherMotorbikeSubtype(String detectedSubtype, String selectedSubtype) {
@@ -2348,7 +2449,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 : findKnowledgeMatch(vehicleType, energyType == EngineEnergyType.ELECTRIC, symptom.toLowerCase(), issueType);
 
         String diagnosedIssue = match != null ? match.path("diagnosed_issue").asText() : template.diagnosedIssue();
-        if (ml.uncertain() && !ml.hasFlag(MlServiceClient.FLAG_CONFLICT)) {
+        if (ml.uncertain()) {
             // Dưới ngưỡng tự tin: không khẳng định tên bệnh (vd. câu không liên quan tới xe vẫn ra một nhãn ~30%)
             diagnosedIssue = "OTHER".equals(issueType)
                     ? "Chưa xác định được sự cố — cần mô tả rõ hơn hoặc ảnh chụp chỗ hư hỏng"
@@ -2359,10 +2460,20 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         int score = (int) Math.round(ml.confidence() * 100);
         String confidence = ml.uncertain() ? "CAN_KIEM_TRA" : (score >= 75 ? "CAO" : "TRUNG_BINH");
 
-        // Lời nhắc theo cờ đặt lên đầu danh sách để khách thấy trước
-        if (ml.hasFlag(MlServiceClient.FLAG_CONFLICT)) {
-            steps.add(0, "Mô tả và ảnh đang chỉ ra hai sự cố khác nhau — hãy kiểm tra lại, thợ sẽ xác nhận khi tới nơi.");
+        String service = match != null ? match.path("suggested_service").asText(template.service()) : template.service();
+        String secondary = ml.hasFlag(MlServiceClient.FLAG_MULTIPLE_ISSUES) && ISSUE_TYPES.contains(ml.secondaryLabel())
+                && !ml.secondaryLabel().equals(issueType) ? ml.secondaryLabel() : null;
+        if (secondary != null) {
+            // Ảnh thấy thêm một sự cố khác sự cố khách kể (vd. đề không nổ + ảnh lốp xẹp): báo cả hai để thợ mang đủ đồ
+            IssueTemplate extra = templateFor(secondary, vehicleType, energyType);
+            String primaryIssue = diagnosedIssue;
+            diagnosedIssue = primaryIssue + " + " + extra.diagnosedIssue() + " (thấy trong ảnh)";
+            service = service + " + " + extra.service();
+            extra.steps().forEach(step -> steps.add("[" + extra.diagnosedIssue() + "] " + step));
+            steps.add(0, "Xe có thể gặp 2 sự cố: theo mô tả là " + primaryIssue + ", theo ảnh là "
+                    + extra.diagnosedIssue() + " — thợ sẽ kiểm tra và xử lý cả hai khi tới nơi.");
         } else if (ml.uncertain()) {
+            // Lời nhắc đặt lên đầu danh sách để khách thấy trước
             steps.add(0, "AI chưa chắc chắn về sự cố này — hãy mô tả rõ hơn (tiếng kêu, đèn báo, lúc nào bị) hoặc tự chọn loại sự cố.");
         }
         if (ml.hasFlag(MlServiceClient.FLAG_INVALID_IMAGE)) {
@@ -2380,7 +2491,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 .severity(match != null ? match.path("severity").asText(template.severity()) : template.severity())
                 .emergencyAdvice(match != null ? match.path("emergency_advice").asText(template.advice()) : template.advice())
                 .suggestedIssueType(issueType)
-                .suggestedService(match != null ? match.path("suggested_service").asText(template.service()) : template.service())
+                .suggestedService(service)
                 .autoFilledNote(autoNote)
                 .troubleshootingSteps(steps)
                 .diagnosisSource(SOURCE_ML)

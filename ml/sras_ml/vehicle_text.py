@@ -95,6 +95,10 @@ RELEVANT_TERMS = [
     "tai nan", "va cham", "dam", "tong", "quet", "nga", "do", "lat", "mop", "vo kinh", "gay", "chay", "ket",
     "hong", "sua", "gara", "garage", "tho", "cuu ho", "keo", "chia khoa", "khoa", "smartkey", "remote",
     "check engine", "dong ho", "taplo", "canh bao", "loi", "gat mua", "kinh", "guong", "cua xe", "hoat dong",
+    # bổ sung 2026-12-17 cho is_specific() (câu thật trong datasets/text bị coi là mơ hồ)
+    "thuy kich", "ngap", "lao xuong", "muong", "doi dau", "nat", "noc xe", "te", "be", "dan ao", "dung", "cong",
+    "tay lai", "ro", "lac lu", "ly hop", "truot", "hop so", "so san", "khong di duoc", "ko di duoc", "k di duoc",
+    "start", "tach", "no bup", "bup", "lang", "tui khi", "sa lay", "lung", "man hinh",
 ] + MOTORBIKE_TERMS + CAR_TERMS
 _RELEVANT = _pattern(RELEVANT_TERMS)
 
@@ -112,26 +116,57 @@ _ACCENTED_FORMS = {
     "tong": {"tông"}, "quet": {"quẹt"}, "nga": {"ngã"}, "do": {"đổ"}, "lat": {"lật"}, "mop": {"móp"},
     "gay": {"gãy"}, "chay": {"cháy"}, "ket": {"kẹt", "két"}, "hong": {"hỏng"}, "sua": {"sửa"}, "tho": {"thợ"},
     "keo": {"kéo"}, "khoa": {"khóa", "khoá"}, "loi": {"lỗi"}, "kinh": {"kính"}, "guong": {"gương"},
+    "ngap": {"ngập"}, "muong": {"mương"}, "nat": {"nát"}, "te": {"té"}, "be": {"bể"}, "dung": {"đụng"},
+    "cong": set(), "ro": {"rơ"}, "truot": {"trượt"}, "tach": {"tạch"}, "bup": {"bụp"}, "lang": {"lạng"},
+    "lung": {"lủng"}, "hu": {"hư"}, "cuu": {"cứu"}, "giup": {"giúp"},
 }
 _WORD = re.compile(r"\w+")
 
 
-def is_relevant(text: str | None) -> bool:
-    """Câu có nhắc tới xe / sự cố không. Câu rỗng coi như liên quan (không có gì để kết luận là lạc đề)."""
+def _matched_terms(text: str | None, pattern: re.Pattern) -> list[str] | None:
+    """Các cụm từ khóa có trong câu (bỏ cụm có dấu nhưng là từ khác). None = câu rỗng."""
     words = _WORD.findall(unicodedata.normalize("NFC", (text or "").lower()))
     plain = [normalize(w) for w in words]
     norm = " ".join(plain)
     if not norm:
-        return True
+        return None
     starts, pos = [], 0
     for p in plain:
         starts.append(pos)
         pos += len(p) + 1
-    for m in _RELEVANT.finditer(norm):
+    found = []
+    for m in pattern.finditer(norm):
         forms = _ACCENTED_FORMS.get(m.group())
         if forms is not None and m.start() in starts:
             word = words[starts.index(m.start())]
             if word != m.group() and word not in forms:
                 continue  # có dấu nhưng là từ khác ("hỏi", "lớp", "đâu"...)
-        return True
-    return False
+        found.append(m.group())
+    return found
+
+
+def is_relevant(text: str | None) -> bool:
+    """Câu có nhắc tới xe / sự cố không. Câu rỗng coi như liên quan (không có gì để kết luận là lạc đề)."""
+    found = _matched_terms(text, _RELEVANT)
+    return found is None or bool(found)
+
+
+# Từ chỉ nói "xe có chuyện" mà không cho biết chuyện gì: "xe bị hư", "xe hỏng rồi", "xe tôi bị lỗi", "xe có vấn đề".
+# Tên loại xe / hãng / dòng xe cũng không phải triệu chứng ("xe Wave bị hư"). "vấn đề", "đề nghị" chặn "đề" (bấm đề).
+_GENERIC_TERMS = {"xe", "hong", "hu", "sua", "gara", "garage", "tho", "cuu ho", "loi", "van de", "de nghi", "chu de",
+                  "giup", "cuu"}
+# Bộ phận nằm trong danh sách loại xe nhưng là triệu chứng cụ thể ("vặn tay ga không chạy", "gãy chân chống")
+_PART_TERMS = {"tay ga", "chan chong", "yen xe", "dap can", "nhong xich", "nhong sen dia", "sen dia", "vo lang",
+               "capo", "ca po", "lop du phong", "kinh chan gio", "dieu hoa"}
+_NOT_SYMPTOM = (_GENERIC_TERMS | set(MOTORBIKE_TERMS) | set(CAR_TERMS)) - _PART_TERMS
+_SPECIFIC = _pattern(RELEVANT_TERMS + sorted(_GENERIC_TERMS))
+
+
+def is_specific(text: str | None) -> bool:
+    """
+    Câu có nêu ít nhất một triệu chứng / bộ phận cụ thể không ("xe bị hư", "xe đẹp" → False). Mô hình chữ chỉ có 6
+    nhãn nên câu mơ hồ vẫn bị ép vào một nhãn với độ tự tin cao (đo 2026-12-17: "xe bị hư" → va chạm 62%,
+    "xe có vấn đề" → hỏng động cơ 57%). Câu rỗng coi như cụ thể (không có gì để kết luận).
+    """
+    found = _matched_terms(text, _SPECIFIC)
+    return found is None or any(t not in _NOT_SYMPTOM for t in found)

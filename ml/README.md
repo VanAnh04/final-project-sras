@@ -61,16 +61,32 @@ luận cuối + `imageVehicleType` + `symptomVehicleType`).
 | Chỉ có chữ | theo chữ | `TEXT` | `LOW_CONFIDENCE` nếu dưới ngưỡng |
 | Ảnh thấy rõ lốp xẹp / va chạm, trùng chữ | theo chữ, tự tin = 1 − (1 − p_chữ)(1 − p_ảnh) | `TEXT+IMAGE` | — |
 | Ảnh thấy rõ, chữ không chắc | theo ảnh | `IMAGE` | — |
-| Ảnh thấy rõ, chữ chắc nhưng khác | theo chữ, `uncertain` | `TEXT` | `CONFLICT` |
+| Ảnh thấy rõ, chữ chắc nhưng khác (xe gặp cả hai sự cố) | theo chữ, sự cố ảnh vào `secondaryLabel` | `TEXT+IMAGE` | `MULTIPLE_ISSUES` |
 | Ảnh "xe bình thường" / ảnh không chắc | theo chữ | `TEXT` | — |
 | Có ảnh "không phải xe" | theo chữ | `TEXT` | `INVALID_IMAGE` |
 | Chỉ có ảnh, không thấy sự cố | `OTHER`, `uncertain` | `NONE` | `LOW_CONFIDENCE` |
 | Câu không nhắc gì tới xe / sự cố, ảnh không có bằng chứng (kể cả khi chữ tự tin) | theo chữ | `TEXT` | `IRRELEVANT_TEXT` |
+| Câu nói về xe nhưng không nêu triệu chứng ("xe bị hư"), ảnh không có bằng chứng | theo chữ, `uncertain` | `TEXT` | `VAGUE_TEXT` |
+| Câu lạc đề / mơ hồ + ảnh thấy rõ sự cố | theo ảnh | `IMAGE` | — |
 
 Nhận câu lạc đề (`is_relevant`): câu phải chứa từ về xe / sự cố. Từ khóa 1 âm tiết so **theo dấu** khi khách có
 gõ dấu ("lốp" tính, "lớp" không; "hơi" tính, "hỏi" không) — bỏ dấu thì "hỏi quán phở", "bài tập lớp 10" trùng từ
 khóa. Gõ không dấu vẫn so như cũ. Đo 2026-12-15: 0/780 câu thật bị coi là lạc đề; bắt 20/24 câu lạc đề mới (4 câu
 lọt có từ "máy bay", "điện thoại", "con" và đều dưới ngưỡng tự tin ⇒ vẫn hỏi Gemini).
+
+Nhận câu mơ hồ (`is_specific`, 2026-12-17): câu phải có ít nhất một từ triệu chứng / bộ phận; "xe", "hư", "hỏng",
+"lỗi", "vấn đề", tên loại xe / hãng / dòng xe không tính. Lý do: mô hình chữ chỉ có 6 nhãn nên "xe bị hư" → va chạm
+62%, "xe đẹp" → 63%, "xe có vấn đề" → hỏng động cơ 57%. Đo trên 882 câu đã gán nhãn (train + holdout + stress dev +
+stress blind): 0 câu bị coi là mơ hồ. Lưu ý: 2 từ "sa lầy", "hộp số" được thêm sau khi thấy câu trong bộ blind bị
+chặn — đây là luật, không phải mô hình, nhưng con số trên bộ blind cho luật này không còn "mù".
+
+**Ảnh lốp xe máy xẹp — chưa có dữ liệu train** (2026-12-17): lớp `FLAT_TIRE` 749 ảnh toàn lốp ô tô (CarDD +
+rhammell); Kaggle không có bộ ảnh lốp xe máy xẹp, Commons "Flat tires" 0/120 ảnh xe máy. Vì vậy ảnh lốp xe máy lủng
+thường không được nhận là lốp xẹp (kết luận chỉ theo chữ). Cách vá: chụp ảnh vào `data/raw/self/moto_flat_tire/`
+(lốp xe máy xẹp / thủng / non hơi / dính đinh) **và** `data/raw/self/moto_full_tire/` (lốp xe máy đủ hơi, cùng kiểu
+góc — để mô hình không học tắt "bánh xe máy = lốp xẹp"), mỗi thư mục ≥ 100 ảnh, nhiều xe / góc / ánh sáng; rồi chạy
+`scripts/download_datasets.py --only-build` và train lại notebook 02 (v3). Giữ riêng 20–30 ảnh mỗi loại trong
+`data/real_test/` để chấm, không đưa vào train.
 
 Kèm theo kết luận: `imageVehicleType` — gộp loại xe các ảnh mô hình loại xe chắc chắn (≥ ngưỡng trong
 `vehicle_v2.json`; lẫn ô tô và xe máy ⇒ `UNCLEAR`; có cả ảnh xe lẫn ảnh không phải xe ⇒ lấy loại xe; chưa có mô hình

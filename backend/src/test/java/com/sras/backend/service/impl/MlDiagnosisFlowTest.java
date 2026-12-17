@@ -126,17 +126,17 @@ class MlDiagnosisFlowTest {
     }
 
     @Test
-    void uncertainAndConflictAddWarningsFirst() {
+    void uncertainAndInvalidImageAddWarningsFirst() {
         when(mlServiceClient.diagnose(anyString(), anyList())).thenReturn(Optional.of(
-                ml("DEAD_BATTERY", 0.55, true, MlServiceClient.FLAG_CONFLICT, MlServiceClient.FLAG_INVALID_IMAGE)));
+                ml("DEAD_BATTERY", 0.35, true, MlServiceClient.FLAG_LOW_CONFIDENCE, MlServiceClient.FLAG_INVALID_IMAGE)));
 
         AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("đề không lên", null));
 
         assertEquals("CAN_KIEM_TRA", res.getConfidence());
-        assertEquals(55, res.getConfidenceScore());
-        assertEquals(List.of(MlServiceClient.FLAG_CONFLICT, MlServiceClient.FLAG_INVALID_IMAGE), res.getAiFlags());
+        assertEquals(35, res.getConfidenceScore());
+        assertEquals(List.of(MlServiceClient.FLAG_LOW_CONFIDENCE, MlServiceClient.FLAG_INVALID_IMAGE), res.getAiFlags());
         assertTrue(res.getTroubleshootingSteps().get(0).contains("không phải ảnh xe"));
-        assertTrue(res.getTroubleshootingSteps().get(1).contains("hai sự cố khác nhau"));
+        assertTrue(res.getTroubleshootingSteps().get(1).contains("chưa chắc chắn"));
     }
 
     @Test
@@ -534,15 +534,95 @@ class MlDiagnosisFlowTest {
         assertEquals(List.of(MlServiceClient.FLAG_LOW_CONFIDENCE, GeminiAiDiagnosisServiceImpl.FLAG_ESCALATED), res.getAiFlags());
     }
 
+    // ---------------------------------------------------------------------------------------------------------
+    // Lỗi khách test thật 2026-12-17
+    // ---------------------------------------------------------------------------------------------------------
+
     @Test
-    void conflictAsksGemini() throws Exception {
-        mlReturns(mlv("OUT_OF_FUEL", 0.9, true, "TEXT", "MOTORBIKE", "NOT_MENTIONED", MlServiceClient.FLAG_CONFLICT));
-        geminiReturns("ACCIDENT");
+    void photoAndTextWithDifferentIssuesReportBothWithoutGemini() throws Exception {
+        // Xe máy: ảnh lốp lủng + "xe ko đề được" — trước đây chỉ phân tích chữ
+        mlReturns(new MlServiceClient.MlDiagnosis("DEAD_BATTERY", "Hết ắc quy", 0.75, false, "TEXT+IMAGE",
+                List.of(MlServiceClient.FLAG_MULTIPLE_ISSUES), "MOTORBIKE", "NOT_MENTIONED", "FLAT_TIRE"));
 
-        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("MOTORBIKE", "Honda Vision", "hết xăng"));
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("MOTORBIKE", "Honda Vision", "xe ko đề được"));
 
-        assertEquals("ACCIDENT", res.getSuggestedIssueType());
-        assertTrue(res.getAiFlags().contains(GeminiAiDiagnosisServiceImpl.FLAG_ESCALATED));
+        assertEquals("DEAD_BATTERY", res.getSuggestedIssueType());
+        assertTrue(res.getDiagnosedIssue().contains("(thấy trong ảnh)"), res.getDiagnosedIssue());
+        assertTrue(res.getTroubleshootingSteps().get(0).startsWith("Xe có thể gặp 2 sự cố"));
+        assertTrue(res.getSuggestedService().contains(" + "));
+        assertFalse(res.getInvalidImage());
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
+    }
+
+    @Test
+    void photoWithoutVisibleDamageSaysSoInSteps() {
+        mlReturns(mlv("DEAD_BATTERY", 0.75, false, "TEXT", "MOTORBIKE", "NOT_MENTIONED"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("MOTORBIKE", "Honda Vision", "xe ko đề được"));
+
+        assertEquals("DEAD_BATTERY", res.getSuggestedIssueType());
+        assertTrue(res.getTroubleshootingSteps().get(0).startsWith("Ảnh: AI chưa thấy"));
+    }
+
+    @Test
+    void vagueDescriptionIsRejectedWithoutGemini() throws Exception {
+        // "xe bị hư" → mô hình chữ đoán va chạm 62%
+        mlReturns(mlv("ACCIDENT", 0.62, true, "TEXT", "NO_PHOTO", "NOT_MENTIONED",
+                MlServiceClient.FLAG_LOW_CONFIDENCE, MlServiceClient.FLAG_VAGUE_TEXT));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("MOTORBIKE", "Honda Vision", "xe bị hư"));
+
+        assertEquals("Mô tả chưa đủ rõ để chẩn đoán", res.getDiagnosedIssue());
+        assertEquals("OTHER", res.getSuggestedIssueType());
+        assertEquals(10, res.getConfidenceScore());
+        assertTrue(res.getInvalidDescription());
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
+    }
+
+    @Test
+    void scooterWithChainIsInvalidDescription() {
+        // Xe ga làm gì có dây sên
+        mlReturns(mlv("OTHER", 0.8, false, "TEXT", "NO_PHOTO", "NOT_MENTIONED"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("MOTORBIKE", "Honda Vision", "đứt dây sên"));
+
+        assertTrue(res.getInvalidDescription());
+        assertEquals("OTHER", res.getSuggestedIssueType());
+        assertEquals("Mô tả không hợp lệ: xe tay ga không có dây sên (xích)", res.getDiagnosedIssue());
+    }
+
+    @Test
+    void underboneWithSmartkeyIsInvalidDescription() {
+        mlReturns(mlv("DEAD_BATTERY", 0.53, false, "TEXT", "NO_PHOTO", "NOT_MENTIONED"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null,
+                request("MOTORBIKE", "Honda Wave Alpha", "chìa khoá smartkey nhấp nháy"));
+
+        assertTrue(res.getInvalidDescription());
+        assertTrue(res.getDiagnosedIssue().contains("smartkey"), res.getDiagnosedIssue());
+    }
+
+    @Test
+    void scooterDescribedAsUnderboneIsInvalidDescription() {
+        // Mô tả vừa mơ hồ vừa sai dòng xe ⇒ báo sai dòng xe (rõ hơn)
+        mlReturns(mlv("OTHER", 0.58, true, "TEXT", "NO_PHOTO", "NOT_MENTIONED",
+                MlServiceClient.FLAG_LOW_CONFIDENCE, MlServiceClient.FLAG_VAGUE_TEXT));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, request("MOTORBIKE", "Honda Vision", "xe số hư"));
+
+        assertTrue(res.getInvalidDescription());
+        assertEquals("UNDERBONE", res.getSymptomMotorbikeSubtype());
+        assertTrue(res.getDiagnosedIssue().contains("xe số"), res.getDiagnosedIssue());
+    }
+
+    @Test
+    void partRulesOnlyApplyToSubtypesWithoutThatPart() {
+        assertEquals(null, GeminiAiDiagnosisServiceImpl.findMissingPart("đứt dây sên", "UNDERBONE", "Honda Wave"));
+        assertEquals(null, GeminiAiDiagnosisServiceImpl.findMissingPart("smartkey nhấp nháy", "SCOOTER", "Honda SH"));
+        assertEquals(null, GeminiAiDiagnosisServiceImpl.findMissingPart("smartkey hết pin", "UNDERBONE", "Honda Super Cub C125"));
+        assertEquals(null, GeminiAiDiagnosisServiceImpl.findMissingPart("đứt dây sên", null, "Xe máy"));
+        assertTrue(GeminiAiDiagnosisServiceImpl.findMissingPart("không vào số được", "SCOOTER", "Honda Lead") != null);
+        assertTrue(GeminiAiDiagnosisServiceImpl.findMissingPart("đứt dây côn", "UNDERBONE", "Honda Wave") != null);
     }
 
     @Test

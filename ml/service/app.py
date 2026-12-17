@@ -76,12 +76,14 @@ class DiagnosisOut(Api):
     confidence: float
     uncertain: bool = Field(description="True khi nên để Gemini / người xác nhận lại")
     decided_by: str = Field(description="TEXT | IMAGE | TEXT+IMAGE | NONE")
-    flags: list[str] = Field(description="LOW_CONFIDENCE | CONFLICT | INVALID_IMAGE | IRRELEVANT_TEXT")
+    flags: list[str] = Field(description="LOW_CONFIDENCE | MULTIPLE_ISSUES | INVALID_IMAGE | IRRELEVANT_TEXT | VAGUE_TEXT")
     text: PredictionOut | None
     images: list[PredictionOut]
     image_vehicle_type: str = Field(description="Loại xe trong ảnh: CAR | MOTORBIKE | NOT_VEHICLE | UNCLEAR | NO_PHOTO")
     symptom_vehicle_type: str = Field(description="Loại xe mô tả nhắc tới: CAR | MOTORBIKE | NOT_MENTIONED")
     vehicles: list[PredictionOut] = Field(description="Loại xe của từng ảnh (rỗng khi chưa có mô hình loại xe)")
+    secondary_label: str | None = Field(None, description="Sự cố thứ hai thấy trong ảnh, khác sự cố mô tả (cờ MULTIPLE_ISSUES)")
+    secondary_label_vi: str | None = None
 
 
 class TextIn(Api):

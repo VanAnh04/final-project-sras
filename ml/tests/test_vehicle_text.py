@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from sras_ml.vehicle_text import CAR, MOTORBIKE, NOT_MENTIONED, detect_vehicle, is_relevant
+from sras_ml.vehicle_text import CAR, MOTORBIKE, NOT_MENTIONED, detect_vehicle, is_relevant, is_specific
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "datasets" / "text"
 
@@ -85,3 +85,32 @@ def test_vehicle_sentences_with_or_without_accents_are_relevant(text):
 
 def test_empty_text_counts_as_relevant():
     assert is_relevant("") and is_relevant(None)
+
+
+def test_every_labelled_sentence_is_specific():
+    # Câu thật bị coi là mơ hồ = khách bị từ chối oan → phải bằng 0
+    rows = labelled_rows()
+    for name in ("diagnosis_vi_stress_dev.csv",):
+        with (DATA_DIR / name).open(encoding="utf-8") as f:
+            rows += list(csv.DictReader(f))
+    assert [r["text"] for r in rows if not is_specific(r["text"])] == []
+
+
+@pytest.mark.parametrize("text", [
+    "xe đẹp", "xe bị hư", "xe hỏng", "xe hư rồi", "xe có vấn đề", "xe tôi bị lỗi", "xe máy bị hư", "xe wave bị hỏng",
+    "xe mới mua", "xe màu đỏ", "xe chạy êm", "xe số hư", "cứu tôi với xe hư", "xe ô tô màu trắng",
+])
+def test_vague_sentences_are_not_specific(text):
+    assert not is_specific(text)
+
+
+@pytest.mark.parametrize("text", [
+    "vặn tay ga không chạy", "xe ko đề được", "chìa khoá smartkey nhấp nháy", "đứt dây sên", "lủng lốp",
+    "xe không hoạt động", "xe bị hư, đề không nổ", "xe máy bị hư phanh",
+])
+def test_symptom_sentences_are_specific(text):
+    assert is_specific(text)
+
+
+def test_empty_text_counts_as_specific():
+    assert is_specific("") and is_specific(None)

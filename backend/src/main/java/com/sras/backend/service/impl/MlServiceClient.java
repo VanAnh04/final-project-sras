@@ -32,10 +32,16 @@ public class MlServiceClient {
      * Kết luận cuối của ml-service sau khi gộp chữ + ảnh, kèm loại xe nhìn thấy trong ảnh
      * ({@code CAR | MOTORBIKE | NOT_VEHICLE | UNCLEAR | NO_PHOTO}) và loại xe mô tả nhắc tới
      * ({@code CAR | MOTORBIKE | NOT_MENTIONED}) — cùng ý nghĩa với 2 trường Gemini trả về.
+     * {@code secondaryLabel}: sự cố thứ hai ảnh thấy được, khác sự cố mô tả (cờ {@link #FLAG_MULTIPLE_ISSUES}), hoặc null.
      */
     public record MlDiagnosis(String label, String labelVi, double confidence, boolean uncertain,
                               String decidedBy, List<String> flags,
-                              String imageVehicleType, String symptomVehicleType) {
+                              String imageVehicleType, String symptomVehicleType, String secondaryLabel) {
+
+        public MlDiagnosis(String label, String labelVi, double confidence, boolean uncertain,
+                           String decidedBy, List<String> flags, String imageVehicleType, String symptomVehicleType) {
+            this(label, labelVi, confidence, uncertain, decidedBy, flags, imageVehicleType, symptomVehicleType, null);
+        }
 
         /** ml-service bản cũ (chưa có kiểm tra loại xe): coi như không có ảnh để so và mô tả không nêu loại xe. */
         public MlDiagnosis(String label, String labelVi, double confidence, boolean uncertain,
@@ -55,9 +61,12 @@ public class MlServiceClient {
     }
 
     public static final String FLAG_LOW_CONFIDENCE = "LOW_CONFIDENCE";
-    public static final String FLAG_CONFLICT = "CONFLICT";
+    /** Ảnh thấy một sự cố khác sự cố mô tả (vd. lốp xẹp + đề không nổ) ⇒ xe gặp cả hai, xem {@code secondaryLabel}. */
+    public static final String FLAG_MULTIPLE_ISSUES = "MULTIPLE_ISSUES";
     public static final String FLAG_INVALID_IMAGE = "INVALID_IMAGE";
     public static final String FLAG_IRRELEVANT_TEXT = "IRRELEVANT_TEXT";
+    /** Mô tả nói về xe nhưng không nêu triệu chứng nào ("xe bị hư", "xe đẹp"). */
+    public static final String FLAG_VAGUE_TEXT = "VAGUE_TEXT";
 
     private final MlServiceProperties props;
     private final ObjectMapper objectMapper;
@@ -152,7 +161,8 @@ public class MlServiceClient {
                 root.path("decidedBy").asText("NONE"),
                 List.copyOf(flags),
                 root.path("imageVehicleType").asText(VEHICLE_UNCLEAR),
-                root.path("symptomVehicleType").asText(NOT_MENTIONED));
+                root.path("symptomVehicleType").asText(NOT_MENTIONED),
+                StringUtils.hasText(root.path("secondaryLabel").asText(null)) ? root.path("secondaryLabel").asText() : null);
     }
 
     private static MediaType guessImageType(String fileName) {

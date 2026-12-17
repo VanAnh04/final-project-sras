@@ -226,9 +226,9 @@ export default function AiDiagnoseScreen() {
   const pickVehicle = (key: VehicleKey) => {
     if (busy || key === vehicle) return;
     setVehicle(key);
-    // Có xe mặc định đúng loại thì chọn sẵn (hiện rõ trên màn để khách bỏ chọn được)
-    const def = savedVehicles.find((v) => v.vehicleType === key && v.isDefault);
-    setSelectedVehicleId(def ? def.id : null);
+    // Không chọn sẵn xe mặc định: AI không nhận ra hãng/dòng xe từ ảnh, chọn sẵn dễ gửi nhầm xe khác
+    // với xe trong ảnh — khách tự chọn đúng chiếc đang gặp sự cố
+    setSelectedVehicleId(null);
     setCustomModel("");
     invalidate();
   };
@@ -544,6 +544,11 @@ export default function AiDiagnoseScreen() {
                     <Text style={styles.textAction}>Thêm xe</Text>
                   </TouchableOpacity>
                 </View>
+
+                <Text style={styles.cardHint}>
+                  Chọn đúng chiếc xe trong ảnh. Ghi rõ dòng xe (vd. SH 150i,
+                  Raider) để AI đối chiếu kiểu xe tay ga / số / côn tay.
+                </Text>
 
                 {vehLoading && (
                   <View style={styles.vehState}>

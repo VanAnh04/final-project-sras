@@ -1,6 +1,7 @@
 """Luật gộp kết quả chữ + ảnh — test bằng dự đoán giả, không cần nạp mô hình."""
 
-from service.predictor import (FLAG_CONFLICT, FLAG_INVALID_IMAGE, FLAG_IRRELEVANT_TEXT, FLAG_LOW_CONFIDENCE,
+from service.predictor import (FLAG_INVALID_IMAGE, FLAG_IRRELEVANT_TEXT, FLAG_LOW_CONFIDENCE, FLAG_MULTIPLE_ISSUES,
+                               FLAG_VAGUE_TEXT,
                                Prediction, fuse, vehicle_type)
 
 
@@ -38,10 +39,11 @@ def test_image_decides_when_text_unsure():
     assert (d.label, d.decided_by, d.confidence, d.uncertain) == ("ACCIDENT", "IMAGE", 0.92, False)
 
 
-def test_confident_text_and_image_disagree_is_conflict():
-    d = fuse(text("OUT_OF_FUEL", 0.9), [image("ACCIDENT", 0.95)])
-    assert d.label == "OUT_OF_FUEL" and d.uncertain
-    assert d.flags == [FLAG_CONFLICT]
+def test_confident_text_and_image_disagree_reports_both_issues():
+    # Ảnh lốp xẹp + "xe ko đề được": xe gặp cả hai sự cố — không được bỏ ảnh
+    d = fuse(text("DEAD_BATTERY", 0.75), [image("FLAT_TIRE", 0.95)])
+    assert (d.label, d.secondary_label, d.decided_by, d.uncertain) == ("DEAD_BATTERY", "FLAT_TIRE", "TEXT+IMAGE", False)
+    assert d.flags == [FLAG_MULTIPLE_ISSUES]
 
 
 def test_no_visible_damage_trusts_text():
@@ -90,10 +92,27 @@ def test_image_evidence_overrides_irrelevant_text():
     assert d.decided_by == "IMAGE" and FLAG_IRRELEVANT_TEXT not in d.flags
 
 
-def test_conflicting_image_evidence_is_not_irrelevant():
-    # Chữ tự tin khác ảnh ⇒ kết luận theo chữ nhưng ảnh vẫn có bằng chứng sự cố ⇒ không phải lạc đề
+def test_confident_off_topic_text_does_not_compete_with_image():
+    # Nhãn của câu lạc đề là đoán mò ⇒ ảnh quyết định, không tính là 2 sự cố
     d = fuse(text("DEAD_BATTERY", 0.9), [image("FLAT_TIRE", 0.95)], relevant=False)
-    assert FLAG_CONFLICT in d.flags and FLAG_IRRELEVANT_TEXT not in d.flags
+    assert (d.label, d.decided_by, d.secondary_label) == ("FLAT_TIRE", "IMAGE", None)
+    assert FLAG_IRRELEVANT_TEXT not in d.flags
+
+
+def test_confident_vague_text_is_flagged():
+    # "xe bị hư" → va chạm 62%: có nói về xe nhưng không nêu triệu chứng
+    d = fuse(text("ACCIDENT", 0.62), [], specific=False)
+    assert d.uncertain and FLAG_VAGUE_TEXT in d.flags and FLAG_IRRELEVANT_TEXT not in d.flags
+
+
+def test_vague_text_with_no_damage_photo_is_flagged():
+    d = fuse(text("ACCIDENT", 0.62), [image("NO_VISIBLE_DAMAGE", 0.9)], specific=False)
+    assert FLAG_VAGUE_TEXT in d.flags
+
+
+def test_vague_text_with_photo_evidence_uses_photo():
+    d = fuse(text("ACCIDENT", 0.62), [image("FLAT_TIRE", 0.9)], specific=False)
+    assert (d.label, d.decided_by, d.flags) == ("FLAT_TIRE", "IMAGE", [])
 
 
 def vehicle(label: str, confidence: float) -> Prediction:
