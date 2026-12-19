@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
-  Text,
   StyleSheet,
   StatusBar,
   TextInput,
-  TouchableOpacity,
+  Pressable,
   ScrollView,
   KeyboardAvoidingView,
   Platform,
@@ -13,6 +12,7 @@ import {
   Image,
   Alert,
   ActivityIndicator,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -20,16 +20,16 @@ import * as ImagePicker from 'expo-image-picker';
 import * as SecureStore from 'expo-secure-store';
 import {
   ChevronLeft,
+  Image as ImageIcon,
+  MessageCircle,
   Phone,
   PhoneCall,
   PhoneIncoming,
-  PhoneOutgoing,
   PhoneMissed,
   PhoneOff,
-  Send,
-  Camera,
+  PhoneOutgoing,
   Plus,
-  CheckCheck,
+  SendHorizontal,
 } from 'lucide-react-native';
 import { useAuth } from '../contexts/AuthContext';
 import { chatApi, ChatMessageDto, ChatPeer } from '../api/chatApi';
@@ -38,8 +38,14 @@ import { chatSocket } from '../realtime/chatSocket';
 import { callManager } from '../realtime/callManager';
 import { canFreeCall } from '../utils/call';
 import { resolveFileUrl } from '../api/axiosClient';
+import { C, HIT, INPUT_TEXT, MAX_FONT_SCALE, R, S, T } from '@/theme/tokens';
+import { Button, EmptyState, ErrorState, Skeleton, StatusPill, Txt } from '@/components/rescue';
+import { Avatar, describeCall, isCallMessage, type CallLogKind } from '../components/chat/chatUi';
+import { rescueStatusShort } from '../utils/rescueStatus';
 
 const POLL_MS = 3000;
+/** Hai tin liên tiếp của cùng một người, cách nhau dưới 5 phút, được gộp thành một cụm (chỉ hiện giờ ở tin cuối). */
+const GROUP_GAP_MS = 5 * 60 * 1000;
 
 /** Gộp danh sách tin nhắn theo id (khử trùng), sắp xếp cũ → mới. */
 const mergeMessages = (prev: ChatMessageDto[], incoming: ChatMessageDto[]): ChatMessageDto[] => {
@@ -84,18 +90,53 @@ const formatDateDivider = (iso: string) => {
   return `${dd}/${mm}/${d.getFullYear()}`;
 };
 
-/** Kiểm tra tin nhắn có phải nhật ký cuộc gọi không */
-const isCallMessage = (content?: string | null): boolean => {
-  if (!content) return false;
-  return (
-    content.startsWith('Cuộc gọi') ||
-    content.startsWith('Đã hủy cuộc gọi') ||
-    content.includes('Cuộc gọi thoại') ||
-    content.includes('Cuộc gọi nhỡ') ||
-    content.includes('Cuộc gọi bị từ chối') ||
-    content.includes('Cuộc gọi không thành công')
-  );
+/** Hai tin có thuộc cùng một cụm hiển thị không (cùng người gửi, cùng ngày, sát nhau, không phải nhật ký cuộc gọi). */
+const sameCluster = (a?: ChatMessageDto, b?: ChatMessageDto): boolean => {
+  if (!a || !b) return false;
+  if (Number(a.senderId) !== Number(b.senderId)) return false;
+  if (isCallMessage(a.content) || isCallMessage(b.content)) return false;
+  const ta = new Date(a.createdAt);
+  const tb = new Date(b.createdAt);
+  return isSameDay(ta, tb) && Math.abs(tb.getTime() - ta.getTime()) < GROUP_GAP_MS;
 };
+
+const CALL_ICON: Record<CallLogKind, { icon: typeof Phone; color: string }> = {
+  outgoing: { icon: PhoneOutgoing, color: C.ink },
+  incoming: { icon: PhoneIncoming, color: C.positive },
+  missed: { icon: PhoneMissed, color: C.negative },
+  unanswered: { icon: PhoneOff, color: C.muted },
+  declined: { icon: PhoneOff, color: C.muted },
+  failed: { icon: PhoneOff, color: C.muted },
+};
+
+/** Nút chỉ có icon, vùng chạm 44pt, nền trung tính khi nhấn. */
+function IconButton({
+  label,
+  hint,
+  onPress,
+  disabled,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  onPress: () => void;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint={hint}
+      accessibilityState={{ disabled: !!disabled }}
+      style={({ pressed }) => [styles.iconBtn, pressed && !disabled && styles.iconBtnPressed]}
+    >
+      {children}
+    </Pressable>
+  );
+}
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -367,18 +408,34 @@ export default function ChatScreen() {
     return rawRole;
   }, [peer, rescueReq, rawRole]);
 
+  const { width } = useWindowDimensions();
+  const imageWidth = Math.min(260, Math.round(width * 0.64));
+  // Trạng thái đơn không cho gọi miễn phí: icon mờ đi (bấm vẫn hiện lý do như cũ).
+  const freeCallDimmed = !!rescueReq?.status && !canFreeCall(rescueReq.status);
+  const orderStatus = rescueStatusShort(rescueReq?.status);
+  const busy = uploading || sending;
+  const canSend = !!text.trim() && !sending;
+
   if (!hasThread) {
     return (
-      <SafeAreaView style={styles.container} edges={['top']}>
-        <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
-        <View style={styles.chatHeader}>
-          <TouchableOpacity onPress={handleBack} style={styles.iconBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <ChevronLeft size={24} color="#0f172a" strokeWidth={2.4} />
-          </TouchableOpacity>
-          <Text style={styles.peerName}>Tin nhắn</Text>
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+        <StatusBar barStyle="dark-content" />
+        <View style={styles.header}>
+          <IconButton label="Quay lại" onPress={handleBack}>
+            <ChevronLeft size={26} color={C.ink} strokeWidth={2.2} />
+          </IconButton>
+          <Txt variant="heading" accessibilityRole="header">
+            Tin nhắn
+          </Txt>
         </View>
-        <View style={styles.errorContainer}>
-          <Text style={styles.emptyHint}>Không mở được cuộc trò chuyện này.</Text>
+        <View style={styles.centerFill}>
+          <ErrorState
+            offline={false}
+            title="Không mở được cuộc trò chuyện"
+            body="Cuộc trò chuyện này thiếu thông tin đơn cứu hộ. Hãy mở lại từ danh sách tin nhắn."
+          >
+            <Button label="Về danh sách tin nhắn" variant="secondary" onPress={handleBack} />
+          </ErrorState>
         </View>
       </SafeAreaView>
     );
@@ -386,66 +443,53 @@ export default function ChatScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
+      <StatusBar barStyle="dark-content" />
 
-      {/* Header thanh lịch, chuẩn mẫu */}
-      <View style={styles.chatHeader}>
-        <TouchableOpacity
-          onPress={handleBack}
-          style={styles.iconBtn}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          activeOpacity={0.7}
-        >
-          <ChevronLeft size={24} color="#0f172a" strokeWidth={2.4} />
-        </TouchableOpacity>
+      {/* Đầu màn: ai đang nói chuyện với bạn + 2 cách gọi */}
+      <View style={styles.header}>
+        <IconButton label="Quay lại" onPress={handleBack}>
+          <ChevronLeft size={26} color={C.ink} strokeWidth={2.2} />
+        </IconButton>
 
-        {/* Avatar */}
-        <View style={styles.avatarWrapper}>
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>{peerName.trim().charAt(0).toUpperCase()}</Text>
-          </View>
-        </View>
+        <Avatar name={peerName} uri={resolveFileUrl(params.peerAvatar)} seed={peerId ?? peerName} size={40} />
 
-        {/* Tên & vai trò / xe cứu hộ */}
-        <View style={styles.peerInfoCol}>
-          <Text style={styles.peerName} numberOfLines={1}>{peerName}</Text>
+        <View style={styles.peerInfo}>
+          <Txt variant="heading" numberOfLines={1} accessibilityRole="header">
+            {peerName}
+          </Txt>
           {!!headerSubtitle && (
-            <Text style={[styles.peerSubtitle, { color: '#64748b' }]} numberOfLines={1}>
+            <Txt variant="meta" tone="muted" numberOfLines={1}>
               {headerSubtitle}
-            </Text>
+            </Txt>
           )}
         </View>
 
-        {/* Cụm nút gọi: Gọi qua ứng dụng (xanh lá) & Gọi số điện thoại (cam) */}
-        <View style={styles.headerActions}>
-          {hasThread && (
-            <TouchableOpacity
-              style={styles.freeCallButton}
-              onPress={handleMakeCall}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel="Gọi qua ứng dụng"
-            >
-              <PhoneCall size={18} color="#ffffff" strokeWidth={2.4} />
-            </TouchableOpacity>
-          )}
-
-          {!!peerPhone && (
-            <TouchableOpacity
-              style={styles.callButton}
-              onPress={() => Linking.openURL(`tel:${peerPhone}`)}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel="Gọi số điện thoại"
-            >
-              <Phone size={18} color="#ffffff" strokeWidth={2.4} />
-            </TouchableOpacity>
-          )}
-        </View>
+        <IconButton
+          label="Gọi miễn phí qua ứng dụng"
+          hint={freeCallDimmed ? 'Chỉ gọi được khi đơn đang được xử lý' : undefined}
+          onPress={handleMakeCall}
+        >
+          <PhoneCall size={22} color={freeCallDimmed ? C.iconFaint : C.ink} strokeWidth={2} />
+        </IconButton>
+        {!!peerPhone && (
+          <IconButton label={`Gọi số ${peerPhone}`} onPress={() => Linking.openURL(`tel:${peerPhone}`)}>
+            <Phone size={22} color={C.ink} strokeWidth={2} />
+          </IconButton>
+        )}
       </View>
 
+      {/* Ngữ cảnh: cuộc trò chuyện này thuộc đơn nào, đơn đang ở đâu */}
+      {!!rescueReq && (
+        <View style={styles.context}>
+          <Txt variant="meta" tone="muted" num numberOfLines={1} style={styles.contextCode}>
+            Đơn #{rescueReq.code}
+          </Txt>
+          {orderStatus ? <StatusPill tone={orderStatus.tone} label={orderStatus.label} /> : null}
+        </View>
+      )}
+
       <KeyboardAvoidingView
-        style={styles.contentWrap}
+        style={styles.body}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
@@ -453,628 +497,349 @@ export default function ChatScreen() {
           ref={scrollRef}
           contentContainerStyle={styles.msgList}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          {/* Badge ngày hôm nay */}
-          <View style={styles.dateDividerWrap}>
-            <View style={styles.dateBadge}>
-              <Text style={styles.dateBadgeText}>
-                {messages.length > 0 ? formatDateDivider(messages[0].createdAt) : 'Hôm nay'}
-              </Text>
+          {loading && (
+            <View accessibilityLabel="Đang tải tin nhắn">
+              <Skeleton width="58%" height={44} radius={18} style={styles.skelTheirs} />
+              <Skeleton width="46%" height={44} radius={18} style={styles.skelMine} />
+              <Skeleton width="64%" height={64} radius={18} style={styles.skelTheirs} />
             </View>
-          </View>
+          )}
 
-          {loading && <ActivityIndicator color="#ea580c" style={{ marginTop: 20 }} />}
+          {!loading && messages.length === 0 && !!loadError && (
+            <View style={styles.centerFill}>
+              <ErrorState offline={false} title="Không tải được tin nhắn" body={loadError} />
+            </View>
+          )}
 
-          {!loading && messages.length === 0 && (
-            <Text style={styles.emptyHint}>{loadError ?? `Bắt đầu trò chuyện với ${peerName}.`}</Text>
+          {!loading && messages.length === 0 && !loadError && (
+            <View style={styles.centerFill}>
+              <EmptyState
+                icon={MessageCircle}
+                title={`Bắt đầu trò chuyện với ${peerName}`}
+                body="Gõ tin nhắn hoặc chọn một câu trả lời nhanh bên dưới."
+              />
+            </View>
           )}
 
           {messages.map((m, index) => {
             const mine = myId != null && Number(m.senderId) === Number(myId);
             const img = resolveFileUrl(m.imageUrl);
             const timeStr = formatMsgTime(m.createdAt);
-
-            const isCall = isCallMessage(m.content);
-            const isMissed =
-              m.content?.includes('nhỡ') ||
-              m.content?.includes('từ chối') ||
-              m.content?.includes('không thành công');
-
-            let callTitle = m.content || '';
-            let callSubtitle = '';
-
-            if (mine) {
-              if (m.content?.startsWith('Cuộc gọi thoại')) {
-                callTitle = 'Cuộc gọi đi';
-                callSubtitle = m.content.split('·')[1]?.trim() || '';
-              } else if (m.content === 'Cuộc gọi nhỡ') {
-                callTitle = 'Cuộc gọi đi (đã hủy)';
-                callSubtitle = 'Không trả lời';
-              } else if (m.content === 'Cuộc gọi bị từ chối') {
-                callTitle = 'Cuộc gọi đi';
-                callSubtitle = 'Bị từ chối';
-              } else {
-                callTitle = m.content || 'Cuộc gọi đi';
-              }
-            } else {
-              if (m.content?.startsWith('Cuộc gọi thoại')) {
-                callTitle = 'Cuộc gọi đến';
-                callSubtitle = m.content.split('·')[1]?.trim() || '';
-              } else if (m.content === 'Cuộc gọi nhỡ') {
-                callTitle = 'Cuộc gọi nhỡ';
-                callSubtitle = 'Nhấn để gọi lại';
-              } else if (m.content === 'Cuộc gọi bị từ chối') {
-                callTitle = 'Đã từ chối cuộc gọi';
-                callSubtitle = 'Cuộc gọi đến';
-              } else {
-                callTitle = m.content || 'Cuộc gọi đến';
-              }
-            }
-
-            // Kiểm tra phân cách ngày giữa các tin nhắn
             const prev = messages[index - 1];
-            const showDateDivider =
-              index > 0 &&
-              !isSameDay(new Date(m.createdAt), new Date(prev.createdAt));
+            const next = messages[index + 1];
+            const showDateDivider = !prev || !isSameDay(new Date(m.createdAt), new Date(prev.createdAt));
+            const joinPrev = !showDateDivider && sameCluster(prev, m);
+            const joinNext = sameCluster(m, next);
+            const isCall = isCallMessage(m.content);
+
+            let bubble: React.ReactNode;
+            if (isCall) {
+              const call = describeCall(m.content || '', mine);
+              const { icon: CallIcon, color } = CALL_ICON[call.kind];
+              const missed = call.kind === 'missed';
+              bubble = (
+                <Pressable
+                  onPress={handleMakeCall}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${call.title}${call.detail ? `, ${call.detail}` : ''}. Gọi lại`}
+                  style={({ pressed }) => [styles.callCard, missed && styles.callCardMissed, pressed && styles.callCardPressed]}
+                >
+                  <CallIcon size={20} color={color} strokeWidth={2.2} />
+                  <View style={styles.callText}>
+                    <Txt variant="label" style={{ color: missed ? C.negativeInk : C.ink }}>
+                      {call.title}
+                    </Txt>
+                    {!!call.detail && (
+                      <Txt variant="meta" tone="muted" num>
+                        {call.detail}
+                      </Txt>
+                    )}
+                  </View>
+                  <Txt variant="label" maxFontSizeMultiplier={MAX_FONT_SCALE} style={styles.callBack}>
+                    Gọi lại
+                  </Txt>
+                </Pressable>
+              );
+            } else {
+              // Góc phía người gửi bo nhỏ khi nối với tin trước / sau trong cùng cụm.
+              const corners = (top: boolean, bottom: boolean) =>
+                mine
+                  ? { borderTopRightRadius: top ? 6 : 18, borderBottomRightRadius: bottom ? 6 : 18 }
+                  : { borderTopLeftRadius: top ? 6 : 18, borderBottomLeftRadius: bottom ? 6 : 18 };
+              const hasText = !!m.content;
+              // Ảnh đứng riêng, không nằm trong nền bong bóng (tránh khung đen/trắng quanh ảnh); chữ kèm ảnh là bong bóng ngay dưới.
+              bubble = (
+                <>
+                  {!!img && (
+                    <Image
+                      source={{ uri: img }}
+                      style={[
+                        styles.bubbleImage,
+                        { width: imageWidth, height: Math.round(imageWidth * 0.72) },
+                        corners(joinPrev, joinNext || hasText),
+                      ]}
+                      resizeMode="cover"
+                      accessibilityLabel="Ảnh đính kèm"
+                    />
+                  )}
+                  {hasText && (
+                    <View
+                      style={[
+                        styles.bubble,
+                        mine ? styles.bubbleMine : styles.bubbleTheirs,
+                        corners(joinPrev || !!img, joinNext),
+                        !!img && styles.captionGap,
+                      ]}
+                    >
+                      <Txt variant="body" selectable style={mine ? styles.textMine : styles.textTheirs}>
+                        {m.content}
+                      </Txt>
+                    </View>
+                  )}
+                </>
+              );
+            }
 
             return (
               <View key={m.id}>
                 {showDateDivider && (
-                  <View style={styles.dateDividerWrap}>
-                    <View style={styles.dateBadge}>
-                      <Text style={styles.dateBadgeText}>{formatDateDivider(m.createdAt)}</Text>
-                    </View>
-                  </View>
+                  <Txt variant="label" tone="faint" align="center" style={styles.dateDivider}>
+                    {formatDateDivider(m.createdAt)}
+                  </Txt>
                 )}
-
-                {mine ? (
-                  isCall ? (
-                    // Nhật ký cuộc gọi của TÔI
-                    <View style={styles.mineRow}>
-                      <TouchableOpacity
-                        style={styles.bubbleMineCall}
-                        onPress={handleMakeCall}
-                        activeOpacity={0.85}
-                      >
-                        <View style={styles.callIconWrapMine}>
-                          {isMissed ? (
-                            <PhoneOff size={18} color="#ffffff" strokeWidth={2.4} />
-                          ) : (
-                            <PhoneOutgoing size={18} color="#ffffff" strokeWidth={2.4} />
-                          )}
-                        </View>
-                        <View style={styles.callTextWrap}>
-                          <Text style={styles.callTitleMine}>{callTitle}</Text>
-                          {!!callSubtitle && <Text style={styles.callSubMine}>{callSubtitle}</Text>}
-                        </View>
-                      </TouchableOpacity>
-                      <View style={styles.metaMineRow}>
-                        <Text style={styles.timeText}>{timeStr}</Text>
-                        <CheckCheck size={14} color="#ea580c" strokeWidth={2.4} />
-                      </View>
-                    </View>
-                  ) : (
-                    // Tin nhắn của TÔI (Màu cam)
-                    <View style={styles.mineRow}>
-                      <View style={styles.bubbleMine}>
-                        {!!img && (
-                          <Image source={{ uri: img }} style={styles.bubbleImage} resizeMode="cover" />
-                        )}
-                        {!!m.content && (
-                          <Text style={[styles.bubbleText, styles.bubbleTextMine, !!img && styles.captionMine]}>
-                            {m.content}
-                          </Text>
-                        )}
-                      </View>
-                      <View style={styles.metaMineRow}>
-                        <Text style={styles.timeText}>{timeStr}</Text>
-                        <CheckCheck size={14} color="#ea580c" strokeWidth={2.4} />
-                      </View>
-                    </View>
-                  )
-                ) : isCall ? (
-                  // Nhật ký cuộc gọi của ĐỐI PHƯƠNG
-                  <View style={styles.theirsRow}>
-                    <TouchableOpacity
-                      style={[styles.bubbleTheirsCall, isMissed && styles.bubbleTheirsCallMissed]}
-                      onPress={handleMakeCall}
-                      activeOpacity={0.85}
-                    >
-                      <View style={[styles.callIconWrapTheirs, isMissed && styles.callIconWrapMissed]}>
-                        {isMissed ? (
-                          <PhoneMissed size={18} color="#ef4444" strokeWidth={2.4} />
-                        ) : (
-                          <PhoneIncoming size={18} color="#10b981" strokeWidth={2.4} />
-                        )}
-                      </View>
-                      <View style={styles.callTextWrap}>
-                        <Text style={[styles.callTitleTheirs, isMissed && styles.callTitleMissed]}>
-                          {callTitle}
-                        </Text>
-                        {!!callSubtitle && (
-                          <Text style={[styles.callSubTheirs, isMissed && styles.callSubMissed]}>
-                            {callSubtitle}
-                          </Text>
-                        )}
-                      </View>
-                    </TouchableOpacity>
-                    <View style={styles.metaTheirsRow}>
-                      <Text style={styles.timeText}>{timeStr}</Text>
-                    </View>
-                  </View>
-                ) : (
-                  // Tin nhắn của ĐỐI PHƯƠNG (Màu xám nhạt)
-                  <View style={styles.theirsRow}>
-                    <View style={styles.bubbleTheirs}>
-                      {!!img && (
-                        <Image source={{ uri: img }} style={styles.bubbleImage} resizeMode="cover" />
-                      )}
-                      {!!m.content && (
-                        <Text style={[styles.bubbleText, styles.bubbleTextTheirs, !!img && styles.captionTheirs]}>
-                          {m.content}
-                        </Text>
-                      )}
-                    </View>
-                    <View style={styles.metaTheirsRow}>
-                      <Text style={styles.timeText}>{timeStr}</Text>
-                    </View>
-                  </View>
-                )}
+                <View style={[mine ? styles.rowMine : styles.rowTheirs, { marginTop: joinPrev ? 2 : S.md }]}>
+                  {bubble}
+                  {!joinNext && !!timeStr && (
+                    <Txt variant="meta" tone="faint" num style={mine ? styles.timeMine : styles.timeTheirs}>
+                      {timeStr}
+                    </Txt>
+                  )}
+                </View>
               </View>
             );
           })}
         </ScrollView>
 
-        {/* Thanh gợi ý tin nhắn nhanh dạng Pill ngang gọn gàng */}
-        {quickReplies.length > 0 && (
-          <View style={styles.quickBar}>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.quickScrollContent}
-            >
-              {quickReplies.map((q) => (
-                <TouchableOpacity
-                  key={q}
-                  style={styles.quickPill}
-                  onPress={() => sendText(q)}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.quickPillText}>{q}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
+        {/* Câu trả lời nhanh — ẩn khi đang gõ để khung chat thoáng */}
+        {quickReplies.length > 0 && !text && !loading && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.quickBar}
+            contentContainerStyle={styles.quickContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            {quickReplies.map((q) => (
+              <Pressable
+                key={q}
+                onPress={() => sendText(q)}
+                disabled={sending}
+                accessibilityRole="button"
+                accessibilityLabel={`Gửi nhanh: ${q}`}
+                style={({ pressed }) => [styles.quickChip, pressed && styles.quickChipPressed]}
+              >
+                <Txt variant="label" numberOfLines={1} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                  {q}
+                </Txt>
+              </Pressable>
+            ))}
+          </ScrollView>
         )}
 
-        {/* Thanh nhập tin nhắn chuẩn mẫu */}
-        <View style={styles.inputContainer}>
-          {/* Nút đính kèm Plus */}
-          <TouchableOpacity
-            style={styles.plusBtn}
-            onPress={onPlusPress}
-            activeOpacity={0.8}
-            disabled={uploading || sending}
-          >
-            <Plus size={20} color="#64748b" strokeWidth={2.4} />
-          </TouchableOpacity>
+        {/* Ô soạn tin */}
+        <View style={styles.composer}>
+          <IconButton label="Đính kèm ảnh" hint="Chụp ảnh mới hoặc chọn từ thư viện" onPress={onPlusPress} disabled={busy}>
+            <Plus size={24} color={busy ? C.iconFaint : C.ink} strokeWidth={2.2} />
+          </IconButton>
 
-          {/* Khung nhập text kèm camera icon */}
-          <View style={styles.inputPill}>
+          <View style={styles.field}>
             <TextInput
-              style={styles.textInput}
-              placeholder="Nhập tin nhắn..."
-              placeholderTextColor="#94a3b8"
+              style={styles.input}
+              placeholder="Nhắn tin"
+              placeholderTextColor={C.faint}
               value={text}
               onChangeText={setText}
               multiline
               maxLength={1000}
+              accessibilityLabel={`Nhắn tin cho ${peerName}`}
             />
-            <TouchableOpacity
-              style={styles.cameraIconBtn}
+            <Pressable
               onPress={() => pickImage(false)}
-              disabled={uploading || sending}
-              activeOpacity={0.7}
+              disabled={busy}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={uploading ? 'Đang gửi ảnh' : 'Gửi ảnh từ thư viện'}
+              accessibilityState={{ disabled: busy, busy: uploading }}
+              style={styles.fieldIcon}
             >
               {uploading ? (
-                <ActivityIndicator size="small" color="#ea580c" />
+                <ActivityIndicator size="small" color={C.muted} />
               ) : (
-                <Camera size={20} color="#64748b" strokeWidth={2.2} />
+                <ImageIcon size={22} color={busy ? C.iconFaint : C.muted} strokeWidth={2} />
               )}
-            </TouchableOpacity>
+            </Pressable>
           </View>
 
-          {/* Nút gửi cam tròn */}
-          <TouchableOpacity
-            style={[styles.sendCircleBtn, (!text.trim() || sending) && styles.sendBtnDisabled]}
+          <Pressable
             onPress={() => sendText()}
-            disabled={!text.trim() || sending}
-            activeOpacity={0.85}
+            disabled={!canSend}
+            accessibilityRole="button"
+            accessibilityLabel="Gửi tin nhắn"
+            accessibilityState={{ disabled: !canSend, busy: sending }}
+            style={({ pressed }) => [
+              styles.send,
+              !canSend && styles.sendOff,
+              pressed && canSend && styles.sendPressed,
+            ]}
           >
-            <Send size={18} color="#ffffff" strokeWidth={2.4} />
-          </TouchableOpacity>
+            {sending ? (
+              <ActivityIndicator size="small" color={C.disabledInk} />
+            ) : (
+              <SendHorizontal size={22} color={canSend ? C.onFill : C.disabledInk} strokeWidth={2.2} />
+            )}
+          </Pressable>
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
+const BUBBLE_MAX = '80%';
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#ffffff',
-  },
-  contentWrap: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
+  container: { flex: 1, backgroundColor: C.surface },
+  body: { flex: 1, backgroundColor: C.ground },
+  centerFill: { flexGrow: 1, justifyContent: 'center' },
 
-  // ── Header ──
-  chatHeader: {
+  // ── Đầu màn ──
+  header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    backgroundColor: '#ffffff',
+    gap: S.sm,
+    paddingLeft: S.xs,
+    paddingRight: S.xs,
+    minHeight: 60,
+    backgroundColor: C.surface,
     borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-    gap: 10,
+    borderBottomColor: C.border,
   },
+  peerInfo: { flex: 1, minWidth: 0, marginLeft: S.xs },
   iconBtn: {
-    width: 36,
-    height: 36,
+    width: HIT.min,
+    height: HIT.min,
+    borderRadius: R.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarWrapper: {
-    position: 'relative',
-  },
-  avatar: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#ea580c',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: {
-    color: '#ffffff',
-    fontSize: 17,
-    fontWeight: '800',
-  },
-  peerInfoCol: {
-    flex: 1,
-    justifyContent: 'center',
-  },
-  peerName: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#0f172a',
-    letterSpacing: -0.2,
-  },
-  peerSubtitle: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#ea580c',
-    marginTop: 2,
-  },
-  headerActions: {
+  iconBtnPressed: { backgroundColor: C.sunken },
+
+  context: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: S.sm,
+    paddingHorizontal: S.lg,
+    paddingVertical: S.sm,
+    backgroundColor: C.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
   },
-  callButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#ea580c',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#ea580c',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3,
-    elevation: 3,
-  },
-  freeCallButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#16a34a',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#16a34a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3,
-    elevation: 3,
-  },
+  contextCode: { flexShrink: 1 },
 
-  errorContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 40,
-  },
+  // ── Danh sách tin ──
+  msgList: { paddingHorizontal: S.lg, paddingTop: S.xs, paddingBottom: S.lg, flexGrow: 1 },
+  dateDivider: { marginTop: S.xl, marginBottom: S.xs },
+  skelTheirs: { marginTop: S.md },
+  skelMine: { marginTop: S.md, alignSelf: 'flex-end' },
 
-  // ── Messages List ──
-  msgList: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 16,
-    flexGrow: 1,
-  },
-  emptyHint: {
-    fontSize: 13.5,
-    color: '#94a3b8',
-    textAlign: 'center',
-    marginTop: 30,
-  },
+  rowMine: { alignSelf: 'flex-end', alignItems: 'flex-end', maxWidth: BUBBLE_MAX },
+  rowTheirs: { alignSelf: 'flex-start', alignItems: 'flex-start', maxWidth: BUBBLE_MAX },
 
-  dateDividerWrap: {
-    alignItems: 'center',
-    marginVertical: 14,
-  },
-  dateBadge: {
-    backgroundColor: '#f1f5f9',
-    paddingHorizontal: 14,
-    paddingVertical: 5,
-    borderRadius: 14,
-  },
-  dateBadgeText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748b',
-  },
+  // Tin của tôi: nền mực, chữ trắng (17.9:1) — đọc rõ dưới nắng, không tranh màu với nút gửi.
+  bubble: { borderRadius: 18, paddingHorizontal: S.md + 2, paddingVertical: S.sm + 2 },
+  bubbleMine: { backgroundColor: C.ink },
+  bubbleTheirs: { backgroundColor: C.surface, borderWidth: 1, borderColor: C.border },
+  bubbleImage: { borderRadius: 18, backgroundColor: C.sunken },
+  captionGap: { marginTop: 2 },
+  textMine: { color: C.onFill },
+  textTheirs: { color: C.ink },
+  timeMine: { marginTop: S.xs, marginRight: S.xs },
+  timeTheirs: { marginTop: S.xs, marginLeft: S.xs },
 
-  // ── My Message (Orange) ──
-  mineRow: {
-    alignSelf: 'flex-end',
-    maxWidth: '82%',
-    marginBottom: 12,
-  },
-  bubbleMine: {
-    backgroundColor: '#ea580c',
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    shadowColor: '#ea580c',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  bubbleTextMine: {
-    color: '#ffffff',
-  },
-  metaMineRow: {
+  // Nhật ký cuộc gọi: thẻ trung tính, chỉ cuộc gọi nhỡ mang màu cảnh báo.
+  callCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 4,
-    marginTop: 4,
-    marginRight: 4,
-  },
-
-  // ── Their Message (Gray) ──
-  theirsRow: {
-    alignSelf: 'flex-start',
-    maxWidth: '82%',
-    marginBottom: 12,
-  },
-  bubbleTheirs: {
-    backgroundColor: '#eef2f6',
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
-  bubbleTextTheirs: {
-    color: '#1e293b',
-  },
-
-  // ── Call Log Bubbles ──
-  bubbleMineCall: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ea580c',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 18,
-    borderBottomRightRadius: 4,
-    gap: 10,
-    shadowColor: '#ea580c',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.15,
-    shadowRadius: 3,
-    elevation: 2,
-  },
-  callIconWrapMine: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  callTextWrap: {
-    flexShrink: 1,
-  },
-  callTitleMine: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#ffffff',
-  },
-  callSubMine: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#ffedd5',
-    marginTop: 1,
-  },
-  bubbleTheirsCall: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ffffff',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 18,
-    borderBottomLeftRadius: 4,
+    gap: S.md,
+    minHeight: 60,
+    paddingLeft: S.md + 2,
+    paddingRight: S.lg,
+    paddingVertical: S.sm + 2,
+    borderRadius: R.card,
+    backgroundColor: C.surface,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    gap: 10,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 1,
+    borderColor: C.border,
   },
-  bubbleTheirsCallMissed: {
-    backgroundColor: '#fffaf5',
-    borderColor: '#fed7aa',
-  },
-  callIconWrapTheirs: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#dcfce7',
-    alignItems: 'center',
+  callCardMissed: { backgroundColor: C.negativeBg, borderColor: C.negativeBorder },
+  callCardPressed: { backgroundColor: C.sunken },
+  callText: { flexShrink: 1 },
+  callBack: { color: C.ink, textDecorationLine: 'underline', marginLeft: S.xs },
+
+  // ── Câu trả lời nhanh ──
+  quickBar: { flexGrow: 0 },
+  // Có padding trên + dưới: viền chip không chạm mép ScrollView ngang (mép đó cắt mất viền 1px).
+  quickContent: { paddingHorizontal: S.lg, paddingVertical: S.sm, gap: S.sm, alignItems: 'center' },
+  quickChip: {
+    minHeight: 40,
+    maxWidth: 280,
     justifyContent: 'center',
-  },
-  callIconWrapMissed: {
-    backgroundColor: '#fee2e2',
-  },
-  callTitleTheirs: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#0f172a',
-  },
-  callTitleMissed: {
-    color: '#e11d48',
-  },
-  callSubTheirs: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748b',
-    marginTop: 1,
-  },
-  callSubMissed: {
-    color: '#ea580c',
-  },
-  metaTheirsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 4,
-    marginLeft: 4,
-  },
-
-  bubbleText: {
-    fontSize: 14.5,
-    lineHeight: 22,
-  },
-  bubbleImage: {
-    width: 230,
-    height: 160,
-    borderRadius: 12,
-    marginBottom: 6,
-  },
-  captionTheirs: {
-    fontSize: 13,
-    fontStyle: 'italic',
-    color: '#475569',
-    marginTop: 4,
-  },
-  captionMine: {
-    fontSize: 13,
-    fontStyle: 'italic',
-    color: '#ffedd5',
-    marginTop: 4,
-  },
-  timeText: {
-    fontSize: 11,
-    color: '#94a3b8',
-    fontWeight: '600',
-  },
-
-  // ── Quick Replies ──
-  quickBar: {
-    maxHeight: 46,
-    marginBottom: 8,
-  },
-  quickScrollContent: {
-    paddingHorizontal: 12,
-    gap: 8,
-    alignItems: 'center',
-  },
-  quickPill: {
-    backgroundColor: '#ffffff',
+    paddingHorizontal: S.md + 2,
+    borderRadius: R.pill,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
+    borderColor: C.borderStrong,
+    backgroundColor: C.surface,
   },
-  quickPillText: {
-    fontSize: 12.5,
-    color: '#334155',
-    fontWeight: '600',
-  },
+  quickChipPressed: { backgroundColor: C.sunken },
 
-  // ── Bottom Input Bar ──
-  inputContainer: {
+  // ── Ô soạn tin ──
+  composer: {
     flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: '#ffffff',
+    alignItems: 'flex-end',
+    gap: S.xs,
+    paddingLeft: S.xs,
+    paddingRight: S.sm,
+    paddingVertical: S.sm,
+    backgroundColor: C.surface,
     borderTopWidth: 1,
-    borderTopColor: '#f1f5f9',
-    gap: 8,
+    borderTopColor: C.border,
   },
-  plusBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#f1f5f9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  inputPill: {
+  field: {
     flex: 1,
     flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
+    alignItems: 'flex-end',
+    minHeight: HIT.min,
     borderRadius: 22,
-    paddingHorizontal: 14,
-    paddingVertical: Platform.OS === 'ios' ? 8 : 4,
-    minHeight: 42,
+    backgroundColor: C.sunken,
+    paddingLeft: S.lg,
+    paddingRight: S.xs,
   },
-  textInput: {
+  input: {
+    ...INPUT_TEXT,
     flex: 1,
-    fontSize: 14.5,
-    color: '#0f172a',
-    maxHeight: 90,
-    paddingTop: 0,
-    paddingBottom: 0,
+    maxHeight: T.body.lineHeight * 5,
+    paddingTop: (HIT.min - INPUT_TEXT.lineHeight!) / 2,
+    paddingBottom: (HIT.min - INPUT_TEXT.lineHeight!) / 2,
   },
-  cameraIconBtn: {
-    padding: 4,
-    marginLeft: 6,
-  },
-  sendCircleBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#ea580c',
+  fieldIcon: { width: 36, height: HIT.min, alignItems: 'center', justifyContent: 'center' },
+  send: {
+    width: HIT.min,
+    height: HIT.min,
+    borderRadius: R.pill,
+    backgroundColor: C.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sendBtnDisabled: {
-    backgroundColor: '#cbd5e1',
-  },
+  sendPressed: { backgroundColor: C.primaryPressed },
+  sendOff: { backgroundColor: C.disabledBg },
 });

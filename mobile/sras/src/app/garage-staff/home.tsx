@@ -86,9 +86,9 @@ const VEHICLE_LABEL: Record<string, string> = { CAR: 'Ô tô', MOTORBIKE: 'Xe m�
 const NEXT: Record<string, { to: RescueStatus; label: string; color: string }> = {
   ACCEPTED: { to: 'EN_ROUTE', label: 'Trượt để bắt đầu di chuyển', color: BRAND },
   ASSIGNED: { to: 'EN_ROUTE', label: 'Trượt để bắt đầu di chuyển', color: BRAND },
-  EN_ROUTE: { to: 'ARRIVED', label: 'Trượt xác nhận ĐÃ ĐẾN nơi', color: BLUE },
-  ARRIVED: { to: 'COMPLETED', label: 'Trượt xác nhận HOÀN THÀNH', color: GREEN },
-  TOW_TO_GARAGE: { to: 'COMPLETED', label: 'Trượt xác nhận HOÀN THÀNH', color: GREEN },
+  EN_ROUTE: { to: 'ARRIVED', label: 'Trượt để xác nhận đã đến nơi', color: BLUE },
+  ARRIVED: { to: 'COMPLETED', label: 'Trượt để xác nhận hoàn thành', color: GREEN },
+  TOW_TO_GARAGE: { to: 'COMPLETED', label: 'Trượt để xác nhận hoàn thành', color: GREEN },
 };
 
 const STATUS_TEXT: Record<string, string> = {
@@ -1152,10 +1152,10 @@ export default function GarageStaffHomeScreen() {
                   Đã thanh toán <Text style={styles.etaSub}>· {feeText}</Text>
                 </Text>
               ) : job.status === 'COMPLETED' || job.status === 'AWAITING_PAYMENT' ? (
-                <Text style={styles.etaBig}>
-                  {job.cashConfirmedByCustomer
+                <Text style={styles.etaBig} numberOfLines={1}>
+                  {job.cashConfirmedByCustomer || chosenPay === 'CASH'
                     ? 'Thu tiền mặt'
-                    : (job.paymentMethod === 'BANK_TRANSFER' || staffPayOSData != null)
+                    : chosenPay === 'QR' || job.paymentMethod === 'BANK_TRANSFER'
                     ? 'Khách chuyển khoản'
                     : 'Chờ khách thanh toán'}{' '}
                   <Text style={styles.etaSub}>· {feeText}</Text>
@@ -1257,7 +1257,7 @@ export default function GarageStaffHomeScreen() {
                 activeOpacity={0.88}
               >
                 <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
-                  📝 Lập Báo Giá & Gửi Khách
+                  Lập báo giá & gửi khách
                 </Text>
               </TouchableOpacity>
 
@@ -1404,13 +1404,12 @@ export default function GarageStaffHomeScreen() {
                 <>
                   <View style={{ backgroundColor: '#fff7ed', borderWidth: 1.5, borderColor: '#fed7aa', borderRadius: 14, padding: 14, marginBottom: 8 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-                      <Text style={{ fontSize: 16 }}>🛠️</Text>
-                      <Text style={{ color: '#c2410c', fontWeight: '800', fontSize: 15, marginLeft: 6 }}>
-                        ĐÃ TỚI GARAGE & ĐANG SỬA CHỮA ({feeText})
-                      </Text>
+                      <Wrench size={18} color="#c2410c" strokeWidth={2.4} />
+                      <Text style={styles.jobStageTitle} numberOfLines={1}>Xe đang sửa tại garage</Text>
+                      <Text style={styles.jobStageFee}>{feeText}</Text>
                     </View>
-                    <Text style={{ color: '#9a3412', fontSize: 13, lineHeight: 18 }}>
-                      Xe đã được đưa về garage an toàn. Nhấn nút bên dưới để mở Bảng tiến độ sửa chữa, cập nhật dịch vụ hoặc bấm hoàn thành sau khi sửa xong.
+                    <Text style={styles.jobStageText}>
+                      Mở bảng tiến độ để thêm hạng mục phát sinh và bấm hoàn thành khi sửa xong.
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -1421,11 +1420,6 @@ export default function GarageStaffHomeScreen() {
                       flexDirection: 'row',
                       justifyContent: 'center',
                       alignItems: 'center',
-                      shadowColor: BRAND,
-                      shadowOffset: { width: 0, height: 3 },
-                      shadowOpacity: 0.25,
-                      shadowRadius: 5,
-                      elevation: 3,
                     }}
                     onPress={() => router.push({
                       pathname: '/garage-staff/repair-progress',
@@ -1437,7 +1431,7 @@ export default function GarageStaffHomeScreen() {
                     activeOpacity={0.88}
                   >
                     <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
-                      ⚙️ Bảng Tiến Độ Sửa Chữa Tại Garage
+                      Mở bảng tiến độ sửa chữa
                     </Text>
                   </TouchableOpacity>
                 </>
@@ -1446,15 +1440,16 @@ export default function GarageStaffHomeScreen() {
                 <>
                   <View style={{ backgroundColor: '#fff7ed', borderWidth: 1.5, borderColor: '#fed7aa', borderRadius: 14, padding: 14, marginBottom: 8 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-                      <Text style={{ fontSize: 16 }}>🚚</Text>
-                      <Text style={{ color: '#c2410c', fontWeight: '800', fontSize: 15, marginLeft: 6 }}>
-                        ĐANG KÉO XE VỀ GARAGE ({feeText})
-                      </Text>
+                      <Truck size={18} color="#c2410c" strokeWidth={2.4} />
+                      <Text style={styles.jobStageTitle} numberOfLines={1}>Đang kéo xe về garage</Text>
+                      <Text style={styles.jobStageFee}>{feeText}</Text>
                     </View>
-                    <Text style={{ color: '#9a3412', fontSize: 13, lineHeight: 18 }}>
-                      Khách hàng đã đồng ý kéo xe về garage {job.towingReason ? `(Lý do: ${job.towingReason})` : ''}.
-                      {'\n'}Vui lòng kéo xe về xưởng. Khi đã kéo xe về tới garage, nhấn nút bên dưới để cập nhật trạng thái tới garage và sửa chữa.
+                    <Text style={styles.jobStageText}>
+                      Khách đã đồng ý kéo xe. Bấm nút bên dưới khi xe đã vào xưởng.
                     </Text>
+                    {job.towingReason ? (
+                      <Text style={[styles.jobStageText, { marginTop: 4 }]}>Lý do kéo: {job.towingReason}</Text>
+                    ) : null}
                   </View>
                   <TouchableOpacity
                     style={{
@@ -1464,17 +1459,12 @@ export default function GarageStaffHomeScreen() {
                       flexDirection: 'row',
                       justifyContent: 'center',
                       alignItems: 'center',
-                      shadowColor: BRAND,
-                      shadowOffset: { width: 0, height: 3 },
-                      shadowOpacity: 0.25,
-                      shadowRadius: 5,
-                      elevation: 3,
                     }}
                     onPress={handleArrivedGarage}
                     activeOpacity={0.88}
                   >
                     <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
-                      🚚 Đã Tới Garage & Bắt Đầu Sửa Chữa
+                      Xe đã tới garage
                     </Text>
                   </TouchableOpacity>
                 </>
@@ -1485,13 +1475,12 @@ export default function GarageStaffHomeScreen() {
             <View style={{ marginBottom: 10, marginTop: 4 }}>
               <View style={{ backgroundColor: '#fff7ed', borderWidth: 1.5, borderColor: '#fed7aa', borderRadius: 14, padding: 14, marginBottom: 8 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-                  <Text style={{ fontSize: 16 }}>✅</Text>
-                  <Text style={{ color: '#c2410c', fontWeight: '800', fontSize: 15, marginLeft: 6 }}>
-                    KHÁCH ĐÃ DUYỆT BÁO GIÁ ({feeText})
-                  </Text>
+                  <CheckCircle2 size={18} color="#c2410c" strokeWidth={2.4} />
+                  <Text style={styles.jobStageTitle} numberOfLines={1}>Khách đã duyệt báo giá</Text>
+                  <Text style={styles.jobStageFee}>{feeText}</Text>
                 </View>
-                <Text style={{ color: '#9a3412', fontSize: 13, lineHeight: 18 }}>
-                  Khách hàng đã đồng ý sửa chữa xe tại chỗ. Bấm nút bên dưới để mở Bảng tiến độ và kích hoạt đồng hồ tính thời gian thực hiện.
+                <Text style={styles.jobStageText}>
+                  Mở bảng tiến độ để bắt đầu sửa tại chỗ; đồng hồ tính giờ chạy từ lúc này.
                 </Text>
               </View>
               <TouchableOpacity
@@ -1502,11 +1491,6 @@ export default function GarageStaffHomeScreen() {
                   flexDirection: 'row',
                   justifyContent: 'center',
                   alignItems: 'center',
-                  shadowColor: BRAND,
-                  shadowOffset: { width: 0, height: 3 },
-                  shadowOpacity: 0.25,
-                  shadowRadius: 5,
-                  elevation: 3,
                 }}
                 onPress={() => router.push({
                   pathname: '/garage-staff/repair-progress',
@@ -1518,7 +1502,7 @@ export default function GarageStaffHomeScreen() {
                 activeOpacity={0.88}
               >
                 <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
-                  🛠️ Bắt Đầu Sửa Xe & Tính Giờ Thực Hiện
+                  Bắt đầu sửa xe
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1539,7 +1523,7 @@ export default function GarageStaffHomeScreen() {
                   }}
                 >
                   <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#15803d' }}>
-                    ✓ Đơn có cọc trước -{formatVnd(depositDeduction)} (Sàn đang giữ)
+                    Đơn có cọc trước -{formatVnd(depositDeduction)} (sàn đang giữ)
                   </Text>
                   <Text style={{ fontSize: 11.5, color: '#166534', marginTop: 2, lineHeight: 16 }}>
                     Số tiền thu khách bên dưới đã trừ {formatVnd(depositDeduction)} tiền cọc. Sàn sẽ tự động giải ngân trả đủ {formatVnd(depositDeduction)} về ví tiền mặt Gara ngay khi hoàn tất.
@@ -1580,29 +1564,36 @@ export default function GarageStaffHomeScreen() {
                 </View>
 
 
-                {chosenPay === null ? (
-                  <View style={{ flexDirection: 'row', gap: 10, marginBottom: 8 }}>
-                    <TouchableOpacity
-                      style={{ flex: 1, backgroundColor: '#16a34a', borderRadius: 12, height: 52, flexDirection: 'row', justifyContent: 'center', alignItems: 'center' }}
-                      onPress={() => setPayChoice({ jobId: job.id, method: 'CASH' })}
-                      activeOpacity={0.88}
-                    >
-                      <Coins size={18} color="#ffffff" strokeWidth={2.4} style={{ marginRight: 6 }} />
-                      <Text style={{ color: '#ffffff', fontWeight: '800', fontSize: 14 }}>Tiền mặt</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={{ flex: 1, backgroundColor: '#2563eb', borderRadius: 12, height: 52, flexDirection: 'row', justifyContent: 'center', alignItems: 'center' }}
-                      onPress={() => {
-                        setPayChoice({ jobId: job.id, method: 'QR' });
-                        if (!staffPayOSData && !loadingStaffPayOS) loadStaffPayOS(job.id, true);
-                      }}
-                      activeOpacity={0.88}
-                    >
-                      <QrCode size={18} color="#ffffff" strokeWidth={2.4} style={{ marginRight: 6 }} />
-                      <Text style={{ color: '#ffffff', fontWeight: '800', fontSize: 14 }}>Chuyển khoản QR</Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : chosenPay === 'QR' ? (
+                {/* Chọn / đổi phương thức thanh toán — luôn hiển thị để chuyển qua lại QR ⇄ tiền mặt */}
+                <View style={styles.payTabs}>
+                  {([
+                    { key: 'CASH', label: 'Tiền mặt', Icon: Coins, color: GREEN },
+                    { key: 'QR', label: 'Chuyển khoản QR', Icon: QrCode, color: BLUE },
+                  ] as const).map(({ key, label, Icon, color }) => {
+                    const active = chosenPay === key;
+                    return (
+                      <TouchableOpacity
+                        key={key}
+                        style={[styles.payTab, active && { backgroundColor: '#ffffff', borderColor: color }]}
+                        onPress={() => {
+                          if (active) return;
+                          setPayChoice({ jobId: job.id, method: key });
+                          if (key === 'QR' && !staffPayOSData && !loadingStaffPayOS) loadStaffPayOS(job.id, true);
+                        }}
+                        activeOpacity={0.85}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected: active }}
+                      >
+                        <Icon size={16} color={active ? color : SUB} strokeWidth={2.4} style={{ marginRight: 6 }} />
+                        <Text style={[styles.payTabText, active && { color }]} numberOfLines={1}>
+                          {label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {chosenPay === null ? null : chosenPay === 'QR' ? (
                   <View>
                     {staffPayOSData || loadingStaffPayOS ? (
                       <View style={{ backgroundColor: '#eff6ff', borderWidth: 1.5, borderColor: '#bfdbfe', borderRadius: 16, padding: 14, marginBottom: 10 }}>
@@ -1745,15 +1736,6 @@ export default function GarageStaffHomeScreen() {
                         </Text>
                       </TouchableOpacity>
                     )}
-                    <TouchableOpacity
-                      style={{ alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 12 }}
-                      onPress={() => setPayChoice({ jobId: job.id, method: 'CASH' })}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={{ color: SUB, fontWeight: '700', fontSize: 13, textDecorationLine: 'underline' }}>
-                        Khách trả tiền mặt? Đổi sang tiền mặt
-                      </Text>
-                    </TouchableOpacity>
                   </View>
                 ) : (
                   <View>
@@ -1765,15 +1747,6 @@ export default function GarageStaffHomeScreen() {
                         busy={advancing}
                       />
                     </View>
-                    <TouchableOpacity
-                      style={{ alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 12 }}
-                      onPress={() => setPayChoice({ jobId: job.id, method: 'QR' })}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={{ color: SUB, fontWeight: '700', fontSize: 13, textDecorationLine: 'underline' }}>
-                        Khách chuyển khoản? Đổi sang mã QR
-                      </Text>
-                    </TouchableOpacity>
                   </View>
                 )}
               </View>
@@ -1801,11 +1774,6 @@ export default function GarageStaffHomeScreen() {
                   height: 48,
                   justifyContent: 'center',
                   alignItems: 'center',
-                  shadowColor: BRAND,
-                  shadowOffset: { width: 0, height: 3 },
-                  shadowOpacity: 0.25,
-                  shadowRadius: 5,
-                  elevation: 3,
                 }}
                 onPress={() => {
                   const finishedId = job.id;
@@ -1819,7 +1787,7 @@ export default function GarageStaffHomeScreen() {
                 activeOpacity={0.88}
               >
                 <Text style={{ color: '#ffffff', fontWeight: '800', fontSize: 14 }}>
-                  📋 Xem chi tiết ca cứu hộ đã hoàn tất
+                  Xem chi tiết ca cứu hộ đã hoàn tất
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1896,7 +1864,7 @@ export default function GarageStaffHomeScreen() {
                   >
                     <View style={{ flex: 1, paddingRight: 8 }}>
                       <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#15803d' }}>
-                        ✓ Khách đã đặt cọc trước tại sàn
+                        Khách đã đặt cọc trước tại sàn
                       </Text>
                       <Text style={{ fontSize: 11.5, color: '#166534', marginTop: 2 }}>
                         Sàn chuyển trả đủ {formatVnd(depositDeduction)} về ví Gara khi hoàn tất
@@ -2192,7 +2160,7 @@ export default function GarageStaffHomeScreen() {
               <Text style={styles.confirmModalTitle}>Xác nhận tới garage?</Text>
 
               <Text style={styles.confirmModalDesc}>
-                Bạn đã vận chuyển xe về tới garage an toàn và chuẩn bị bắt đầu sửa chữa tại xưởng?
+                Xe đã vào xưởng và bàn giao cho gara? Sau khi xác nhận, bạn và xe cứu hộ được trả về trạng thái sẵn sàng nhận đơn mới.
               </Text>
 
               <View style={styles.confirmModalBtnRowStaff}>
@@ -2201,7 +2169,7 @@ export default function GarageStaffHomeScreen() {
                   onPress={() => setArrivedGarageModalVisible(false)}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.confirmModalCancelTextStaff}>Chưa</Text>
+                  <Text style={styles.confirmModalCancelTextStaff}>Chưa tới</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
@@ -2408,7 +2376,7 @@ export default function GarageStaffHomeScreen() {
             <Text style={styles.confirmModalTitle}>Đã bàn giao xe về xưởng</Text>
 
             <Text style={styles.confirmModalDesc}>
-              Trạng thái làm việc của bạn và xe cứu hộ đã được giải phóng (Sẵn sàng) để nhận cuốc cứu hộ mới. Bạn có thể theo dõi đơn này bất cứ lúc nào ở tab "Tại xưởng" trong mục Nhiệm vụ.
+              Bạn và xe cứu hộ đã sẵn sàng nhận đơn mới. Đơn này vẫn theo dõi được ở tab "Tại xưởng" trong mục Nhiệm vụ.
             </Text>
 
             <View style={{ width: '100%', gap: 10 }}>
@@ -2470,6 +2438,10 @@ const CARD_SHADOW = {
 };
 
 const styles = StyleSheet.create({
+  // Khối giai đoạn đơn (kéo xe / tại xưởng / sửa tại chỗ): icon + tiêu đề viết thường câu, số tiền tách riêng bên phải
+  jobStageTitle: { flex: 1, color: '#c2410c', fontWeight: '800', fontSize: 15, marginLeft: 8 },
+  jobStageFee: { color: '#c2410c', fontWeight: '800', fontSize: 15, marginLeft: 8, fontVariant: ['tabular-nums'] },
+  jobStageText: { color: '#9a3412', fontSize: 13, lineHeight: 19 },
   /* Root & Map */
   root: { flex: 1, backgroundColor: '#e5e7eb' },
   mapRegion: { flex: 1, backgroundColor: '#e5e7eb' },
@@ -2611,6 +2583,30 @@ const styles = StyleSheet.create({
   },
   slideWrap: {
     marginTop: 2,
+  },
+  payTabs: {
+    flexDirection: 'row',
+    gap: 6,
+    padding: 4,
+    marginBottom: 10,
+    borderRadius: 14,
+    backgroundColor: '#f1f5f9',
+  },
+  payTab: {
+    flex: 1,
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+    paddingHorizontal: 6,
+  },
+  payTabText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: SUB,
   },
 
   /* Idle Mode */

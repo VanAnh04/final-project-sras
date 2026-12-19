@@ -11,7 +11,9 @@ import {
   Animated,
   Easing,
   ActivityIndicator,
-  Dimensions,
+  useWindowDimensions,
+  AccessibilityInfo,
+  Pressable,
   PanResponder,
   Share,
   Modal,
@@ -29,10 +31,11 @@ const RNWebView = WebView as any;
 import {
   ChevronLeft,
   ArrowLeft,
+  Home,
   Phone,
-  PhoneCall,
-  MessageCircle,
   Star,
+  FileText,
+  Wrench,
   ShieldCheck,
   CheckCircle2,
   X,
@@ -48,17 +51,12 @@ import {
   AlertTriangle,
   AlertCircle,
   MapPin,
-  Building2,
   Camera,
   Copy,
   ExternalLink,
   Compass,
 } from 'lucide-react-native';
 import * as Location from 'expo-location';
-import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { GpsFix, NavFrame, NavigationTracker } from '../../navigation/NavigationTracker';
-import { goongApi, GoongRoute } from '../../api/goongApi';
-import { buildRouteIndex } from '../../navigation/routeGeometry';
 import { rescueApi, RescueRequestDto, RescueStatus } from '../../api/rescueApi';
 import { resolveFileUrl } from '../../api/axiosClient';
 import { complaintApi, ComplaintDto } from '../../api/complaintApi';
@@ -74,24 +72,36 @@ import ComplaintModal from '../../components/ComplaintModal';
 import ComplaintTrackingModal from '../../components/ComplaintTrackingModal';
 import { canFreeCall } from '../../utils/call';
 import { callManager } from '../../realtime/callManager';
+import { C, E, HIT, LAYOUT, R, S } from '@/theme/tokens';
+import {
+  Button,
+  ContactActions,
+  ErrorState,
+  FeeBreakdown,
+  Notice,
+  PeerCard,
+  Skeleton,
+  StaleBanner,
+  StatusHero,
+  Txt,
+  type MoneyLine,
+} from '@/components/rescue';
 
-// Design tokens — 1 accent thương hiệu (cam-đỏ) cho hành động/khẩn; xanh dương = thông tin/bản đồ;
-// xanh lá = đến/hoàn tất; hổ phách = chờ; đỏ = huỷ.
-const BRAND = '#ea580c';
-const INFO = '#2563eb';
-const GREEN = '#16a34a';
-const AMBER_BG = '#fef3c7';
-const AMBER_INK = '#b45309';
-const DANGER = '#dc2626';
-const DANGER_BG = '#fef2f2';
-const INK = '#1c1917';
-const SUB = '#78716c';
-const LINE = '#e7e5e4';
-const CARD = '#ffffff';
-const BG = '#f7f7f5';
-const FIELD = '#f5f5f4';
+// Màu lấy từ design system (src/theme/tokens.ts). Alias giữ tên cũ cho các khối chưa tách (modal, luồng kéo xe).
+const BRAND = C.accent;
+const GREEN = C.positive;
+const AMBER_BG = C.warningBg;
+const AMBER_INK = C.warningInk;
+const DANGER = C.negative;
+const DANGER_BG = C.negativeBg;
+const INK = C.ink;
+const SUB = C.muted;
+const LINE = C.border;
+const CARD = C.surface;
+const BG = C.ground;
+const FIELD = C.sunken;
 
-const STEPS = ['Tìm gara', 'Nhận', 'Đang tới', 'Đã đến', 'Thanh toán'];
+const STEPS = ['Tìm gara', 'Nhận đơn', 'Đang đến', 'Đã đến', 'Thanh toán'];
 const POLL_MS = 4000;
 const TERMINAL: RescueStatus[] = ['NO_GARAGE_FOUND', 'DECLINED', 'CANCELLED', 'PAID', 'RATED'];
 
@@ -108,15 +118,10 @@ const formatDateTime = (iso?: string | null) => {
 };
 
 const SAFETY_TIPS = [
-  'Bật đèn cảnh báo (hazard) để xe khác dễ nhận thấy.',
-  'Rời khỏi lòng đường, đứng ở nơi an toàn phía sau rào chắn nếu có.',
+  'Bật đèn cảnh báo nguy hiểm để xe khác dễ thấy.',
+  'Rời khỏi lòng đường, đứng ở nơi an toàn, sau rào chắn nếu có.',
   'Đặt vật cảnh báo cách xe khoảng 5–10 m về phía sau.',
 ];
-
-const { height: SCREEN_H } = Dimensions.get('window');
-const SHEET_MAX = Math.round(SCREEN_H * 0.88);
-const SHEET_MIN = Math.round(SCREEN_H * 0.58);
-const DRAG_RANGE = SHEET_MAX - SHEET_MIN;
 
 function stepOf(status?: RescueStatus): number {
   switch (status) {
@@ -134,6 +139,7 @@ function stepOf(status?: RescueStatus): number {
     case 'COMPLETED':
     case 'AWAITING_PAYMENT':
     case 'PAID':
+    case 'RATED':
       return 4;
     default:
       return 0;
@@ -146,84 +152,10 @@ function mmss(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-// Avatar phẳng do app render (initials) — không dùng ảnh giả. Ảnh thật sẽ thay khi DTO có avatarUrl.
-function Avatar({ name, dark, size = 48 }: { name?: string; dark?: boolean; size?: number }) {
-  const ch = (name?.trim()?.[0] || '?').toUpperCase();
-  return (
-    <View
-      style={[
-        styles.avatar,
-        { width: size, height: size, borderRadius: Math.round(size * 0.29) },
-        dark ? styles.avatarDark : styles.avatarBrand,
-      ]}
-    >
-      <Text style={[styles.avatarText, size >= 56 && { fontSize: 22 }]}>{ch}</Text>
-    </View>
-  );
-}
-
-// Hàng hành động dưới mỗi mục: Nhắn tin | Gọi miễn phí | Gọi (ngăn bằng vạch dọc).
-function ActionRow({
-  phone,
-  onMessage,
-  onFreeCall,
-  freeCallDisabled,
-  onCall,
-}: {
-  phone?: string;
-  onMessage: () => void;
-  onFreeCall: () => void;
-  /** Đơn chưa/không còn ở trạng thái cho phép gọi thoại trong app. */
-  freeCallDisabled?: boolean;
-  onCall: () => void;
-}) {
-  return (
-    <View style={styles.actionRow}>
-      <TouchableOpacity style={styles.action} onPress={onMessage} activeOpacity={0.65}>
-        <MessageCircle size={17} color={INFO} strokeWidth={2.3} />
-        <Text style={[styles.actionText, { color: INFO }]}>Nhắn tin</Text>
-      </TouchableOpacity>
-      <View style={styles.actionSep} />
-      <TouchableOpacity
-        style={[styles.action, freeCallDisabled && styles.actionDisabled]}
-        onPress={onFreeCall}
-        disabled={freeCallDisabled}
-        activeOpacity={0.65}
-      >
-        <PhoneCall size={17} color={GREEN} strokeWidth={2.3} />
-        <Text style={[styles.actionText, { color: GREEN }]}>Gọi miễn phí</Text>
-      </TouchableOpacity>
-      <View style={styles.actionSep} />
-      <TouchableOpacity
-        style={[styles.action, !phone && styles.actionDisabled]}
-        onPress={onCall}
-        disabled={!phone}
-        activeOpacity={0.65}
-      >
-        <Phone size={17} color={BRAND} strokeWidth={2.3} />
-        <Text style={[styles.actionText, { color: BRAND }]}>Gọi</Text>
-      </TouchableOpacity>
-    </View>
-  );
-}
-
 // Đốm sáng chạy dọc đoạn "đang diễn ra" — kích thước & khoảng chừa để không đè lên chấm.
 const COMET = 10;
 const SEG_START_INSET = 9; // chừa mép chấm hiện tại (to hơn)
 const SEG_END_INSET = 4; // để đốm chạy sát tới chấm kế tiếp
-
-function RatingInline({ rating, count }: { rating?: number | null; count?: number | null }) {
-  if (rating != null && (count ?? 0) > 0) {
-    return (
-      <View style={styles.ratingChip}>
-        <Star size={12} color={AMBER_INK} fill={AMBER_INK} strokeWidth={0} />
-        <Text style={styles.ratingVal}>{Number(rating).toFixed(1)}</Text>
-        <Text style={styles.ratingCnt}>({count})</Text>
-      </View>
-    );
-  }
-  return <Text style={styles.noRating}>Chưa có đánh giá</Text>;
-}
 
 export default function RescueTrackingScreen() {
   const router = useRouter();
@@ -231,9 +163,24 @@ export default function RescueTrackingScreen() {
   const requestId = params.id ? parseInt(params.id, 10) : NaN;
   const insets = useSafeAreaInsets();
   const webRef = useRef<WebView>(null);
+  // Sheet 2 nấc tính theo kích thước màn thật (xoay màn / chia đôi màn hình vẫn đúng).
+  const { height: winH } = useWindowDimensions();
+  const SHEET_MAX = Math.round(winH * 0.88);
+  const SHEET_MIN = Math.round(winH * 0.48);
+  const DRAG_RANGE = SHEET_MAX - SHEET_MIN;
+  const dragRangeRef = useRef(DRAG_RANGE);
 
   const [data, setData] = useState<RescueRequestDto | null>(null);
   const [loading, setLoading] = useState(true);
+  // Trạng thái mạng (DS-STA-02/03): poll lỗi → báo mất kết nối, giữ dữ liệu cũ.
+  const [pollError, setPollError] = useState(false);
+  const [lastOkAt, setLastOkAt] = useState<Date | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const retryLoad = () => setReloadKey((k) => k + 1);
+  const [mapError, setMapError] = useState(false);
+  const [mapKey, setMapKey] = useState(0);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [nowTs, setNowTs] = useState(() => Date.now());
   const [etaSec, setEtaSec] = useState<number | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [showRatingModal, setShowRatingModal] = useState(false);
@@ -267,7 +214,6 @@ export default function RescueTrackingScreen() {
   const ringOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0] });
   const cometX = useRef(new Animated.Value(0)).current;
   const [stepperW, setStepperW] = useState(0);
-  const quoteRedirectedRef = useRef(false);
   const declinedAlertShownRef = useRef(false);
   const paidModalShownRef = useRef(false);
 
@@ -281,19 +227,33 @@ export default function RescueTrackingScreen() {
       onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 6,
       onPanResponderGrant: () => translateY.stopAnimation((v) => (startYRef.current = v)),
       onPanResponderMove: (_, g) => {
-        const next = Math.max(0, Math.min(DRAG_RANGE, startYRef.current + g.dy));
+        const next = Math.max(0, Math.min(dragRangeRef.current, startYRef.current + g.dy));
         translateY.setValue(next);
       },
       onPanResponderRelease: (_, g) => {
         const cur = startYRef.current + g.dy;
-        snapTo(cur > DRAG_RANGE / 2 ? DRAG_RANGE : 0);
+        snapTo(cur > dragRangeRef.current / 2 ? dragRangeRef.current : 0);
       },
     })
   ).current;
+  useEffect(() => {
+    if (dragRangeRef.current === DRAG_RANGE) return;
+    dragRangeRef.current = DRAG_RANGE;
+    translateY.setValue(DRAG_RANGE);
+  }, [DRAG_RANGE, translateY]);
+
+  // Tôn trọng tuỳ chọn "Giảm chuyển động" của hệ thống (DS-MOT-02).
+  useEffect(() => {
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then(setReduceMotion)
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+    return () => sub.remove();
+  }, []);
 
   const status = data?.status;
   const activeStep = stepOf(status);
-  const searching = status === 'DRAFT' || status === 'SEARCHING' || status === 'PENDING_GARAGE' || !status;
+  const searching = status === 'DRAFT' || status === 'SEARCHING' || status === 'PENDING_GARAGE';
 
   // Lập tức reset state đơn cũ khi đổi requestId để không bị hiển thị chồng chéo dữ liệu đơn trước
   useEffect(() => {
@@ -304,7 +264,6 @@ export default function RescueTrackingScreen() {
     setShowRatingModal(false);
     setShowComplaintModal(false);
     setShowComplaintTrackingModal(false);
-    quoteRedirectedRef.current = false;
     declinedAlertShownRef.current = false;
     paidModalShownRef.current = false;
   }, [requestId]);
@@ -323,15 +282,10 @@ export default function RescueTrackingScreen() {
         if (!alive) return;
         setData(res);
         setLoading(false);
+        setPollError(false);
+        setLastOkAt(new Date());
 
-        // Khi thợ vừa gửi báo giá (DIAGNOSED) -> tự động mở màn hình duyệt báo giá cho khách
-        if (res.status === 'DIAGNOSED' && !quoteRedirectedRef.current) {
-          quoteRedirectedRef.current = true;
-          router.push({
-            pathname: '/customer/rescue-quote',
-            params: { id: String(requestId) },
-          });
-        }
+        // Thợ gửi báo giá (DIAGNOSED): KHÔNG tự mở màn duyệt — khách tự bấm "Xem & duyệt báo giá" trên sheet.
 
         // COMPLETED: khách không tự chọn hình thức thanh toán nữa — trả trực tiếp cho nhân viên,
         // màn này hiện hoá đơn và tự chuyển sang PAID khi nhân viên xác nhận / payOS báo về.
@@ -348,8 +302,8 @@ export default function RescueTrackingScreen() {
         if (res.status === 'DECLINED' && !declinedAlertShownRef.current) {
           declinedAlertShownRef.current = true;
           Alert.alert(
-            'Gara không thể nhận yêu cầu',
-            `${res.garage?.name || 'Gara bạn chọn'} đã từ chối tiếp nhận hoặc không phản hồi sau 90 giây.\n\nBạn có muốn chọn ngay một Gara khác gần đây hoặc chuyển sang Cứu hộ khẩn cấp không?`,
+            'Gara không nhận yêu cầu',
+            `${res.garage?.name || 'Gara bạn chọn'} đã từ chối hoặc không phản hồi trong 90 giây.\n\nBạn muốn chọn gara khác hay gửi cứu hộ khẩn cấp?`,
             [
               {
                 text: 'Cứu hộ khẩn cấp',
@@ -357,7 +311,7 @@ export default function RescueTrackingScreen() {
                 style: 'cancel',
               },
               {
-                text: 'Chọn Gara khác ngay',
+                text: 'Chọn gara khác',
                 onPress: () => goPickAnotherGarage(res),
               },
             ],
@@ -377,6 +331,7 @@ export default function RescueTrackingScreen() {
       } catch {
         if (!alive) return;
         setLoading(false);
+        setPollError(true);
         timer = setTimeout(tick, POLL_MS);
       }
     };
@@ -385,7 +340,7 @@ export default function RescueTrackingScreen() {
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, [requestId]);
+  }, [requestId, reloadKey]);
 
   // Kiểm tra xem đơn này đã từng khiếu nại hoặc đánh giá chưa (truy xuất từ bảng ratings và complaints)
   useEffect(() => {
@@ -434,24 +389,29 @@ export default function RescueTrackingScreen() {
   // Radar khi đang quét.
   useEffect(() => {
     if (!searching) return;
+    const t = setInterval(() => setNowTs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [searching]);
+  useEffect(() => {
+    if (!searching || reduceMotion) return;
     const loop = Animated.loop(
       Animated.timing(pulse, { toValue: 1, duration: 1600, easing: Easing.out(Easing.ease), useNativeDriver: true })
     );
     loop.start();
     return () => loop.stop();
-  }, [searching, pulse]);
+  }, [searching, pulse, reduceMotion]);
 
   // Đốm sáng chạy dọc đoạn đang diễn ra: lặp lại khi còn bước kế tiếp.
   const hasRunningStep = activeStep < STEPS.length - 1;
   useEffect(() => {
-    if (!hasRunningStep) return;
+    if (!hasRunningStep || reduceMotion) return;
     cometX.setValue(0);
     const loop = Animated.loop(
       Animated.timing(cometX, { toValue: 1, duration: 1400, easing: Easing.inOut(Easing.ease), useNativeDriver: true })
     );
     loop.start();
     return () => loop.stop();
-  }, [hasRunningStep, activeStep, cometX]);
+  }, [hasRunningStep, activeStep, cometX, reduceMotion]);
 
   // Toạ độ khởi tạo an toàn (dùng fallback nếu API chưa trả về hoặc chưa có toạ độ)
   const initialCoord = useMemo(() => {
@@ -475,7 +435,7 @@ export default function RescueTrackingScreen() {
       destinationColor: BRAND,
       fitPadding: { top: 80, left: 50, right: 50, bottom: SHEET_MIN + 25 },
     });
-  }, [pickupLat, pickupLng, initialCoord.lat, initialCoord.lng]);
+  }, [pickupLat, pickupLng, initialCoord.lat, initialCoord.lng, SHEET_MIN]);
 
   // Định vị người nhân viên sửa chữa của gara:
   // Lấy toạ độ GPS thời gian thực của thợ, tự động fallback về Gara nếu thợ vừa nhận đơn chưa gửi GPS
@@ -552,7 +512,7 @@ export default function RescueTrackingScreen() {
       if (locationShare.sharing) {
         await locationShare.stop();
       } else if (!(await locationShare.start())) {
-        Alert.alert('Không lấy được vị trí', 'Hãy cho phép SRAS dùng vị trí và bật GPS để chia sẻ với nhân viên cứu hộ.', [
+        Alert.alert('Không lấy được vị trí', 'Hãy cho phép SRAS dùng vị trí và bật GPS để chia sẻ với thợ cứu hộ.', [
           { text: 'Để sau', style: 'cancel' },
           { text: 'Mở cài đặt', onPress: () => Linking.openSettings() },
         ]);
@@ -608,7 +568,7 @@ export default function RescueTrackingScreen() {
     const lng = liveNavDestination?.lng ?? pickupLng ?? 108.0;
     return buildNavMapHtml(lat, lng, {
       camera: 'follow', // Chế độ Follow 3D bám theo xe nhân viên cứu hộ
-      destinationColor: '#ef4444',
+      destinationColor: C.negative,
       fitPadding: { top: 70, left: 40, right: 40, bottom: 220 },
     });
   }, [liveNavDestination?.lat, liveNavDestination?.lng, pickupLat, pickupLng]);
@@ -664,7 +624,7 @@ export default function RescueTrackingScreen() {
     const garageLng = data?.garage?.lng ?? 108.0;
     return buildNavMapHtml(garageLat, garageLng, {
       camera: 'follow', // Chế độ Follow 3D bám xe và tự xoay góc nhìn theo đường đi
-      destinationColor: '#16a34a',
+      destinationColor: C.positive,
       fitPadding: { top: 70, left: 40, right: 40, bottom: 220 },
     });
   }, [data?.garage?.lat, data?.garage?.lng]);
@@ -919,24 +879,25 @@ export default function RescueTrackingScreen() {
       await rescueApi.cancel(requestId);
       goHome();
     } catch (e: any) {
-      Alert.alert('Không huỷ được yêu cầu', e?.response?.data?.message || e?.message || 'Vui lòng thử lại.');
+      Alert.alert('Không hủy được yêu cầu', e?.response?.data?.message || e?.message || 'Kiểm tra kết nối mạng rồi thử lại.');
     } finally {
       setCancelling(false);
     }
   };
 
   const onCancel = () => {
-    let confirmMsg = 'Đơn sẽ bị huỷ và hệ thống ngừng tìm gara.';
+    let confirmMsg = 'Hệ thống sẽ ngừng tìm gara cho bạn.';
     if (status === 'EN_ROUTE') {
       confirmMsg =
-        'Kỹ thuật viên đang di chuyển trên đường tới bạn. Nếu kỹ thuật viên đã xuất phát trên 3 phút, hệ thống sẽ ghi nhận đối soát hỗ trợ chi phí xăng xe. Bạn có chắc chắn muốn huỷ không?';
+        'Thợ đang trên đường tới bạn. Nếu thợ đã xuất phát hơn 3 phút, hệ thống sẽ tính hỗ trợ chi phí xăng xe cho thợ theo quy định. Bạn vẫn muốn hủy?';
     } else if (status === 'ASSIGNED') {
-      confirmMsg =
-        'Gara đã phân công kỹ thuật viên chuẩn bị tới bạn. Bạn có chắc chắn muốn huỷ không?';
+      confirmMsg = 'Gara đã phân công thợ chuẩn bị tới bạn. Bạn vẫn muốn hủy?';
+    } else if (status === 'ACCEPTED') {
+      confirmMsg = 'Gara đã nhận yêu cầu và đang phân công thợ. Bạn vẫn muốn hủy?';
     }
-    Alert.alert('Huỷ yêu cầu cứu hộ?', confirmMsg, [
+    Alert.alert('Hủy yêu cầu cứu hộ?', confirmMsg, [
       { text: 'Không', style: 'cancel' },
-      { text: 'Huỷ yêu cầu', style: 'destructive', onPress: doCancel },
+      { text: 'Hủy yêu cầu', style: 'destructive', onPress: doCancel },
     ]);
   };
 
@@ -959,7 +920,7 @@ export default function RescueTrackingScreen() {
     try {
       const perm = await ImagePicker.requestCameraPermissionsAsync();
       if (!perm.granted) {
-        Alert.alert('Cần quyền camera', 'Vui lòng cấp quyền chụp ảnh để cung cấp bằng chứng đối soát.');
+        Alert.alert('Cần quyền camera', 'Hãy cấp quyền camera để chụp ảnh chứng minh.');
         return;
       }
       const res = await ImagePicker.launchCameraAsync({
@@ -976,10 +937,10 @@ export default function RescueTrackingScreen() {
   };
 
   const handleChooseCounterSource = () => {
-    Alert.alert('Đính kèm bằng chứng đối chứng', 'Chọn nguồn ảnh chứng minh bạn có mặt tại điểm hẹn', [
+    Alert.alert('Thêm ảnh chứng minh', 'Ảnh cho thấy bạn có mặt tại điểm hẹn', [
       { text: 'Chụp ảnh mới', onPress: handleTakeCounterPhoto },
       { text: 'Chọn từ thư viện', onPress: handlePickCounterImage },
-      { text: 'Huỷ', style: 'cancel' },
+      { text: 'Hủy', style: 'cancel' },
     ]);
   };
 
@@ -1006,7 +967,7 @@ export default function RescueTrackingScreen() {
       setData(updated);
       setCounterModalVisible(false);
       setCounterPhotoUri(null);
-      Alert.alert('Thành công', 'Giải trình và bằng chứng của bạn đã được gửi tới Ban quản trị để đối soát 2 chiều.');
+      Alert.alert('Đã gửi giải trình', 'Ban quản trị sẽ xem xét giải trình và ảnh của bạn.');
     } catch (e: any) {
       Alert.alert('Lỗi', e?.response?.data?.message || 'Không thể gửi giải trình.');
     } finally {
@@ -1082,7 +1043,7 @@ export default function RescueTrackingScreen() {
     status === 'EN_ROUTE' ||
     !status;
   const isCompleted =
-    status === 'COMPLETED' || status === 'AWAITING_PAYMENT' || status === 'PAID';
+    status === 'COMPLETED' || status === 'AWAITING_PAYMENT' || status === 'PAID' || status === 'RATED';
   const showStepper = status !== 'NO_GARAGE_FOUND' && status !== 'DECLINED' && status !== 'CANCELLED';
 
   const isDeclined = data?.quoteStatus === 'DECLINED';
@@ -1102,68 +1063,195 @@ export default function RescueTrackingScreen() {
     (data?.depositStatus === 'PAID' || data?.depositStatus === 'TRANSFERRED_TO_GARAGE');
   const depositDeduction = hasPaidDeposit ? (data?.depositAmount || 50000) : 0;
 
+  const km1 = (n: number) => n.toFixed(1).replace('.', ',');
+  const etaMin = etaSec != null ? Math.max(1, Math.ceil(etaSec / 60)) : null;
+  const waitedSec =
+    searching && data?.createdAt ? Math.max(0, Math.floor((nowTs - new Date(data.createdAt).getTime()) / 1000)) : null;
+  const isTowStage = status === 'TOW_TO_GARAGE' || status === 'TOWING' || (status === 'REPAIRING_ONSITE' && isTow);
+  const totalDue = data?.totalAmount ?? data?.rescueFee ?? 0;
+  const depositAmount = data?.depositAmount || 50000;
+
+  // Bảng tiền: không đánh số dòng; ở màn theo dõi tổng tiền là thông tin phụ nên dùng cỡ title (DS-CMP-15).
+  const feeLines: MoneyLine[] = [];
+  if (data?.rescueFee != null) {
+    feeLines.push({ label: 'Phí di chuyển & kiểm tra', amount: data.rescueFee });
+    if (!isDeclined && isTow && towingFee > 0) feeLines.push({ label: 'Phí kéo xe về gara', amount: towingFee });
+    if (!isDeclined && repairFee > 0) {
+      feeLines.push({
+        label: isTow ? (isCompleted ? 'Phí sửa chữa tại gara' : 'Phí sửa chữa (dự kiến)') : 'Phí sửa chữa tại chỗ',
+        amount: repairFee,
+      });
+    }
+    if (hasPaidDeposit) feeLines.push({ label: 'Trừ tiền cọc đã đặt', amount: depositDeduction, deduct: true });
+  }
+  const showFeeTotal =
+    !isDeclined && data?.totalAmount != null && (data.totalAmount !== data.rescueFee || hasPaidDeposit);
+  const feeNote = isDeclined
+    ? 'Bạn đã từ chối báo giá nên chỉ trả phí di chuyển & kiểm tra.'
+    : isTow
+    ? status === 'DIAGNOSED'
+      ? 'Thợ đề xuất kéo xe về gara, đang chờ bạn duyệt báo giá.'
+      : isCompleted
+      ? 'Xe đã sửa xong tại gara. Chi phí đã gồm các hạng mục phát sinh bạn đồng ý.'
+      : 'Đã đồng ý kéo xe về gara. Chi phí sửa chữa là dự kiến.'
+    : hasQuoteSubmitted
+    ? 'Thợ sửa tại chỗ theo báo giá bạn đã duyệt.'
+    : 'Nếu cần sửa, thợ sẽ gửi báo giá để bạn duyệt trước khi làm.';
+
   const feeBlock =
     data?.rescueFee != null ? (
-      <View style={styles.feeCard}>
-        {/* 1. Phí di chuyển */}
-        <View style={styles.feeRow}>
-          <Text style={styles.feeLabel}>Phí di chuyển</Text>
-          <Text style={styles.feeVal}>{formatVnd(data.rescueFee)}</Text>
-        </View>
-
-        {/* 2. Phí kéo xe về garage (chỉ khi có đề xuất kéo về garage và không từ chối) */}
-        {!isDeclined && isTow && towingFee > 0 && (
-          <View style={styles.feeRow}>
-            <Text style={styles.feeLabel}>Phí kéo xe về garage</Text>
-            <Text style={[styles.feeVal, { color: '#2563eb' }]}>{formatVnd(towingFee)}</Text>
-          </View>
-        )}
-
-        {/* 3. Phí sửa chữa (nếu có và không từ chối) */}
-        {!isDeclined && repairFee > 0 && (
-          <View style={styles.feeRow}>
-            <Text style={styles.feeLabel}>
-              {isTow ? 'Phí sửa chữa (Dự kiến)' : 'Phí sửa chữa tại chỗ'}
-            </Text>
-            <Text style={styles.feeVal}>{formatVnd(repairFee)}</Text>
-          </View>
-        )}
-
-        {/* Khấu trừ tiền cọc 50.000đ đã nộp trước (nếu có) */}
-        {hasPaidDeposit && (
-          <View style={styles.feeRow}>
-            <Text style={[styles.feeLabel, { color: GREEN, fontWeight: '700' }]}>
-              Tiền cọc đã nộp (Sàn giữ & trả Gara)
-            </Text>
-            <Text style={[styles.feeVal, { color: GREEN }]}>-{formatVnd(depositDeduction)}</Text>
-          </View>
-        )}
-
-        {/* Tổng chi phí / Còn cần thanh toán */}
-        {!isDeclined && data.totalAmount != null && (data.totalAmount !== data.rescueFee || hasPaidDeposit) && (
-          <View style={[styles.feeRow, { borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 8, marginTop: 4 }]}>
-            <Text style={[styles.feeLabel, { fontWeight: '700', color: INK }]}>
-              {hasPaidDeposit
-                ? 'Còn cần thanh toán'
-                : isTow
-                  ? 'Tổng chi phí dự kiến'
-                  : 'Tổng chi phí báo giá'}
-            </Text>
-            <Text style={[styles.feeVal, { fontWeight: '800', color: BRAND }]}>{formatVnd(data.totalAmount)}</Text>
-          </View>
-        )}
-
-        <Text style={styles.feeNote}>
-          {isDeclined
-            ? 'Bạn đã từ chối báo giá nên chỉ thanh toán phí di chuyển đến & kiểm tra xe. Không tính phí kéo xe hay sửa chữa.'
-            : isTow
-              ? 'Đã duyệt kéo xe về garage. Chi phí sửa chữa mang tính chất dự kiến.'
-              : hasQuoteSubmitted
-                ? 'Sửa chữa trực tiếp tại hiện trường theo báo giá đã lập.'
-                : 'Chi phí sửa chữa (nếu có) sẽ được thợ báo giá chi tiết để bạn duyệt trước khi thực hiện.'}
-        </Text>
+      <View style={styles.card}>
+        <Txt variant="heading" accessibilityRole="header">
+          Chi phí
+        </Txt>
+        <FeeBreakdown
+          lines={feeLines}
+          total={
+            showFeeTotal
+              ? {
+                  label: hasPaidDeposit
+                    ? 'Còn cần thanh toán'
+                    : isTow
+                    ? isCompleted
+                      ? 'Tổng chi phí'
+                      : 'Tổng dự kiến'
+                    : 'Tổng chi phí',
+                  amount: data.totalAmount ?? 0,
+                  size: 'title',
+                }
+              : undefined
+          }
+        />
+        <Txt variant="meta" tone="muted">
+          {feeNote}
+        </Txt>
       </View>
     ) : null;
+
+  // Đã thanh toán xong thì lối thoát hợp lý là về trang chủ; còn đang chờ thanh toán thì quay lại màn trước.
+  // Hai nút cùng hàng, cùng kiểu viền (secondary) để ngang hàng nhau.
+  const complaintActions = (afterPaid: boolean) => (
+    <View style={styles.rowGap}>
+      {existingComplaint ? (
+        <Button
+          label="Theo dõi khiếu nại"
+          icon={Clock}
+          variant="secondary"
+          onPress={() => setShowComplaintTrackingModal(true)}
+          style={styles.flex1}
+        />
+      ) : (
+        <Button
+          label="Khiếu nại"
+          icon={AlertTriangle}
+          variant="secondary"
+          onPress={() => setShowComplaintModal(true)}
+          style={styles.flex1}
+        />
+      )}
+      {afterPaid ? (
+        <Button label="Trang chủ" icon={Home} variant="secondary" onPress={goHome} style={styles.flex1} />
+      ) : (
+        <Button label="Quay lại" icon={ArrowLeft} variant="secondary" onPress={goBack} style={styles.flex1} />
+      )}
+    </View>
+  );
+
+  const cancelButton = canCancel ? (
+    <Button
+      label="Hủy yêu cầu"
+      icon={X}
+      variant="dangerGhost"
+      size="md"
+      onPress={onCancel}
+      busy={cancelling}
+      busyLabel="Đang hủy..."
+    />
+  ) : null;
+
+  const backButton = <Button label="Quay lại" icon={ArrowLeft} variant="ghost" size="md" onPress={goBack} />;
+
+  // Khuôn trạng thái chung cho các bước đang xử lý (DS-CMP-12).
+  const activeHero = (() => {
+    switch (status) {
+      case 'DIAGNOSED':
+        return (
+          <StatusHero
+            tone="warning"
+            icon={FileText}
+            title="Thợ đã gửi báo giá"
+            body="Xem và duyệt báo giá để thợ bắt đầu sửa xe."
+          />
+        );
+      case 'ARRIVED':
+        return (
+          <StatusHero
+            tone="positive"
+            icon={MapPin}
+            title="Thợ đã đến nơi"
+            body="Thợ đang kiểm tra xe và lập báo giá. Báo giá sẽ hiện để bạn duyệt."
+            aside={<ActivityIndicator color={C.positive} />}
+          />
+        );
+      case 'REPAIRING_ONSITE':
+        return (
+          <StatusHero
+            tone="positive"
+            icon={Wrench}
+            title="Thợ đang sửa xe"
+            body="Sửa xong, hóa đơn sẽ hiện ở đây để bạn thanh toán."
+          />
+        );
+      case 'EN_ROUTE':
+        return (
+          <StatusHero
+            tone="info"
+            icon={Navigation}
+            title="Thợ đang đến"
+            figure={
+              etaMin != null
+                ? {
+                    value: String(etaMin),
+                    unit: 'phút',
+                    caption: routeInfo ? `còn ${km1(routeInfo.distanceKm)} km` : undefined,
+                  }
+                : undefined
+            }
+            body={
+              etaMin != null
+                ? 'Giữ điện thoại bên mình để thợ liên lạc.'
+                : routeInfo
+                ? `Còn khoảng ${km1(routeInfo.distanceKm)} km.`
+                : 'Đang tính quãng đường...'
+            }
+          />
+        );
+      case 'ACCEPTED':
+        return (
+          <StatusHero
+            tone="accent"
+            icon={CheckCircle2}
+            title="Gara đã nhận yêu cầu"
+            body={`Gara đang phân công thợ cho bạn.${
+              data?.dispatchDistanceKm != null ? ` Gara cách bạn ${km1(Number(data.dispatchDistanceKm))} km.` : ''
+            }`}
+          />
+        );
+      default:
+        return (
+          <StatusHero
+            tone="accent"
+            icon={Wrench}
+            title="Thợ đang chuẩn bị xuất phát"
+            body={
+              data?.dispatchDistanceKm != null
+                ? `Gara cách bạn ${km1(Number(data.dispatchDistanceKm))} km.`
+                : 'Thợ sẽ lên đường ngay.'
+            }
+          />
+        );
+    }
+  })();
 
   return (
     <View style={styles.root}>
@@ -1171,8 +1259,20 @@ export default function RescueTrackingScreen() {
 
       {/* Map nền toàn màn */}
       <View style={styles.mapRegion}>
-        {mapHtml ? (
+        {mapError ? (
+          <View style={[styles.map, styles.mapPlaceholder]}>
+            <ErrorState
+              title="Không tải được bản đồ"
+              body="Thông tin đơn bên dưới vẫn cập nhật bình thường."
+              onRetry={() => {
+                setMapError(false);
+                setMapKey((k) => k + 1);
+              }}
+            />
+          </View>
+        ) : mapHtml ? (
           <RNWebView
+            key={mapKey}
             ref={webRef}
             originWhitelist={['*']}
             source={{ html: mapHtml, baseUrl: 'https://cdn.jsdelivr.net/' }}
@@ -1184,6 +1284,7 @@ export default function RescueTrackingScreen() {
             setSupportMultipleWindows={false}
             onLoadEnd={onMapLoadEnd}
             onMessage={onMapMessage}
+            onError={() => setMapError(true)}
             androidLayerType={Platform.OS === 'android' ? 'hardware' : undefined}
           />
         ) : (
@@ -1203,16 +1304,16 @@ export default function RescueTrackingScreen() {
             >
               <Compass
                 size={16}
-                color={mainCameraMode === 'follow' ? '#0284C7' : '#64748B'}
+                color={mainCameraMode === 'follow' ? C.info : C.muted}
                 strokeWidth={2.4}
               />
               <Text
                 style={[
                   styles.garageNavModeBtnText,
-                  mainCameraMode === 'follow' && { color: '#0284C7', fontWeight: '700' },
+                  mainCameraMode === 'follow' && { color: C.info, fontWeight: '700' },
                 ]}
               >
-                {mainCameraMode === 'follow' ? '3D Bám xe' : '2D Toàn cảnh'}
+                {mainCameraMode === 'follow' ? 'Bám theo xe' : 'Toàn cảnh'}
               </Text>
             </TouchableOpacity>
 
@@ -1220,6 +1321,8 @@ export default function RescueTrackingScreen() {
               style={styles.garageNavNorthBtn}
               onPress={handleResetNorthMain}
               activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Xoay bản đồ về hướng bắc"
             >
               <Text style={styles.garageNavNorthBtnText}>N</Text>
             </TouchableOpacity>
@@ -1236,14 +1339,21 @@ export default function RescueTrackingScreen() {
             }}
             activeOpacity={0.9}
           >
-            <LocateFixed size={18} color="#FFFFFF" strokeWidth={2.5} />
-            <Text style={styles.garageNavRecenterText}>Về vị trí xe cứu hộ</Text>
+            <LocateFixed size={18} color={C.onFill} strokeWidth={2.5} />
+            <Text style={styles.garageNavRecenterText}>Về xe của thợ</Text>
           </TouchableOpacity>
         )}
 
         {/* Nút nổi: back + chia sẻ vị trí cho nhân viên + chia sẻ chuyến đi (nguyên bản khách hàng) */}
         <SafeAreaView edges={['top']} style={styles.floatHeader} pointerEvents="box-none">
-          <TouchableOpacity style={styles.roundBtn} onPress={goBack} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} activeOpacity={0.85}>
+          <TouchableOpacity
+            style={styles.roundBtn}
+            onPress={goBack}
+            hitSlop={8}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Quay lại"
+          >
             <ChevronLeft size={22} color={INK} strokeWidth={2.4} />
           </TouchableOpacity>
           {locationShare.canShare && (
@@ -1255,13 +1365,20 @@ export default function RescueTrackingScreen() {
               accessibilityRole="switch"
               accessibilityState={{ checked: locationShare.sharing, disabled: locationShareBusy }}
             >
-              <LocateFixed size={17} color={locationShare.sharing ? '#ffffff' : INK} strokeWidth={2.4} />
+              <LocateFixed size={17} color={locationShare.sharing ? C.onFill : INK} strokeWidth={2.4} />
               <Text style={[styles.locationShareText, locationShare.sharing && styles.locationShareTextOn]}>
-                {locationShare.sharing ? 'Đang chia sẻ vị trí' : 'Chia sẻ vị trí'}
+                {locationShare.sharing ? 'Đang chia sẻ vị trí' : 'Chia sẻ vị trí với thợ'}
               </Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity style={styles.roundBtn} onPress={onShare} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} activeOpacity={0.85}>
+          <TouchableOpacity
+            style={styles.roundBtn}
+            onPress={onShare}
+            hitSlop={8}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Chia sẻ chuyến cứu hộ"
+          >
             <Share2 size={20} color={INK} strokeWidth={2.2} />
           </TouchableOpacity>
         </SafeAreaView>
@@ -1269,18 +1386,24 @@ export default function RescueTrackingScreen() {
 
       {/* Bottom sheet 2 nấc */}
       <Animated.View style={[styles.sheet, { height: SHEET_MAX, transform: [{ translateY }] }]}>
-        <View style={styles.handleZone} {...pan.panHandlers}>
+        <View
+          style={styles.handleZone}
+          {...pan.panHandlers}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="Kéo để mở rộng hoặc thu gọn thông tin đơn"
+        >
           <View style={styles.handle} />
         </View>
 
         <Animated.ScrollView
           style={styles.scroll}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.sheetBody}
+          contentContainerStyle={[styles.sheetBody, { paddingBottom: DRAG_RANGE + 40 + insets.bottom }]}
           keyboardShouldPersistTaps="handled"
         >
           {/* Stepper 5 bước */}
-          {showStepper && (
+          {showStepper && data && (
             <View style={styles.stepper} onLayout={(e) => setStepperW(e.nativeEvent.layout.width)}>
               {STEPS.map((label, i) => {
                 const done = i < activeStep;
@@ -1291,9 +1414,19 @@ export default function RescueTrackingScreen() {
                       {/* Luôn có 2 bar (bar ngoài cùng trong suốt) để mọi chấm nằm đúng tâm cột, cách đều nhau */}
                       <View style={[styles.stepBar, i === 0 && styles.stepBarHidden, i > 0 && i <= activeStep && styles.stepBarOn]} />
                       <View style={[styles.stepDot, (done || current) && styles.stepDotOn, current && styles.stepDotCurrent]} />
-                      <View style={[styles.stepBar, i === STEPS.length - 1 && styles.stepBarHidden, i < STEPS.length - 1 && i < activeStep && styles.stepBarOn]} />
+                      <View
+                        style={[
+                          styles.stepBar,
+                          i === STEPS.length - 1 && styles.stepBarHidden,
+                          i < STEPS.length - 1 && i < activeStep && styles.stepBarOn,
+                        ]}
+                      />
                     </View>
-                    <Text style={[styles.stepLabel, (done || current) && styles.stepLabelOn]} numberOfLines={1}>
+                    <Text
+                      style={[styles.stepLabel, (done || current) && styles.stepLabelOn]}
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={1.2}
+                    >
                       {label}
                     </Text>
                   </View>
@@ -1301,7 +1434,7 @@ export default function RescueTrackingScreen() {
               })}
 
               {/* Đốm sáng chạy trọn đoạn từ chấm hiện tại → chấm kế tiếp */}
-              {stepperW > 0 && hasRunningStep && (() => {
+              {stepperW > 0 && hasRunningStep && !reduceMotion && (() => {
                 const itemW = stepperW / STEPS.length;
                 const segLeft = (activeStep + 0.5) * itemW + SEG_START_INSET;
                 const segWidth = itemW - SEG_START_INSET - SEG_END_INSET;
@@ -1316,447 +1449,233 @@ export default function RescueTrackingScreen() {
             </View>
           )}
 
+          {pollError && data ? (
+            <StaleBanner lastUpdatedAt={lastOkAt} onRetry={retryLoad} />
+          ) : null}
+
           {loading && !data ? (
-            <View style={styles.centerBlock}>
-              <ActivityIndicator color={BRAND} />
-              <Text style={styles.subText}>Đang tải yêu cầu...</Text>
+            <View style={styles.section} accessibilityLabel="Đang tải yêu cầu">
+              <Skeleton width="70%" height={28} />
+              <Skeleton width="90%" height={16} />
+              <Skeleton height={120} radius={R.card} />
             </View>
           ) : Number.isNaN(requestId) ? (
-            <View style={styles.centerBlock}>
-              <Text style={styles.title}>Không tìm thấy yêu cầu</Text>
-              <TouchableOpacity style={[styles.primaryBtn, { flexDirection: 'row', gap: 6 }]} onPress={goBack} activeOpacity={0.9}>
-                <ArrowLeft size={18} color="#ffffff" strokeWidth={2.4} />
-                <Text style={styles.primaryText}>Quay lại</Text>
-              </TouchableOpacity>
-            </View>
+            <ErrorState title="Không tìm thấy yêu cầu" offline={false} body="Yêu cầu có thể đã bị xóa.">
+              {backButton}
+            </ErrorState>
+          ) : !data ? (
+            /* Lỗi tải lần đầu: không giả làm "đang tìm gara" (DS-STA-02) */
+            <ErrorState title="Không tải được yêu cầu" onRetry={retryLoad}>
+              {backButton}
+            </ErrorState>
           ) : status === 'CANCELLED' ? (
-            <View style={styles.centerBlock}>
-              <View style={[styles.stateIcon, { backgroundColor: data?.bomReason ? '#fef3c7' : DANGER_BG }]}>
-                {data?.bomReason ? (
-                  <AlertTriangle size={28} color="#d97706" strokeWidth={2.4} />
+            <View style={styles.section}>
+              <StatusHero
+                tone={data.bomReason ? 'warning' : 'negative'}
+                icon={data.bomReason ? AlertTriangle : X}
+                title={data.bomReason ? 'Gara báo bạn không có mặt' : 'Yêu cầu đã hủy'}
+                body={
+                  data.bomReason
+                    ? `Thợ báo không gặp bạn tại điểm hẹn sau ${data.bomWaitingMinutes ?? 10} phút chờ. Lý do: "${data.bomReason}".`
+                    : `Yêu cầu đã được hủy${
+                        data.cancelledAt || (data as any).updatedAt
+                          ? ` lúc ${formatDateTime(data.cancelledAt || (data as any).updatedAt)}`
+                          : ''
+                      }.`
+                }
+              />
+
+              {data.depositStatus === 'REFUNDED_TO_WALLET' && (
+                <Notice tone="positive" icon={ShieldCheck} title={`Đã giữ lại ${formatVnd(depositAmount)} tiền cọc`}>
+                  Bạn hủy trước khi gara xác nhận nên tiền cọc được giữ trong tài khoản và tự dùng cho lần cứu hộ sau.
+                </Notice>
+              )}
+
+              {data.depositStatus === 'FORFEITED_TO_SYSTEM' && (
+                <Notice tone="negative" icon={AlertCircle} title={`Không hoàn lại ${formatVnd(depositAmount)} tiền cọc`}>
+                  Đơn bị hủy sau khi gara đã xác nhận, hoặc báo cáo không có mặt đã được duyệt, nên tiền cọc không được hoàn
+                  theo quy định.
+                </Notice>
+              )}
+
+              {data.bomReason ? (
+                data.customerCounterExplanation ? (
+                  <Notice tone="neutral" icon={CheckCircle2} title="Đã gửi giải trình">
+                    {`"${data.customerCounterExplanation}" — Ban quản trị đang xem xét.`}
+                  </Notice>
                 ) : (
-                  <X size={28} color={DANGER} strokeWidth={2.6} />
-                )}
-              </View>
-              <Text style={styles.title}>
-                {data?.bomReason ? 'Đơn bị báo bom đơn' : 'Yêu cầu đã huỷ'}
-              </Text>
-              <Text style={styles.subText}>
-                {data?.bomReason
-                  ? `Kỹ thuật viên đã báo cáo bom đơn với lý do: "${data.bomReason}" (sau ${data.bomWaitingMinutes ?? 10} phút chờ).`
-                  : `Yêu cầu cứu hộ này đã được huỷ${(data?.cancelledAt || (data as any)?.updatedAt) ? ` lúc ${formatDateTime(data?.cancelledAt || (data as any)?.updatedAt)}` : ''}.`}
-              </Text>
+                  <Button
+                    label="Không đúng? Gửi giải trình"
+                    icon={AlertCircle}
+                    variant="secondary"
+                    onPress={() => setCounterModalVisible(true)}
+                  />
+                )
+              ) : null}
 
-              {data?.depositStatus === 'REFUNDED_TO_WALLET' && (
-                <View
-                  style={{
-                    width: '100%',
-                    marginTop: 12,
-                    padding: 12,
-                    borderRadius: 12,
-                    backgroundColor: '#f0fdf4',
-                    borderWidth: 1,
-                    borderColor: '#86efac',
-                  }}
-                >
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#15803d', textAlign: 'center' }}>
-                    ✓ Đã bảo lưu {formatVnd(data?.depositAmount || 50000)} tiền cọc vào tài khoản
-                  </Text>
-                  <Text style={{ fontSize: 12, color: '#166534', textAlign: 'center', marginTop: 4, lineHeight: 17 }}>
-                    Do bạn huỷ đơn trước khi Gara xác nhận, số tiền cọc này được lưu vào tài khoản của bạn để tự động dùng cho lần cứu hộ tiếp theo.
-                  </Text>
-                </View>
-              )}
-
-              {data?.depositStatus === 'FORFEITED_TO_SYSTEM' && (
-                <View
-                  style={{
-                    width: '100%',
-                    marginTop: 12,
-                    padding: 12,
-                    borderRadius: 12,
-                    backgroundColor: '#fef2f2',
-                    borderWidth: 1,
-                    borderColor: '#fecaca',
-                  }}
-                >
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#b91c1c', textAlign: 'center' }}>
-                    ⚠️ Tiền cọc {formatVnd(data?.depositAmount || 50000)} đã thuộc về sàn
-                  </Text>
-                  <Text style={{ fontSize: 12, color: '#991b1b', textAlign: 'center', marginTop: 4, lineHeight: 17 }}>
-                    Đơn bị huỷ sau khi Gara đã xác nhận hoặc bị phê duyệt báo cáo bom đơn nên khoản tiền cọc thuộc về sàn theo quy định.
-                  </Text>
-                </View>
-              )}
-
-              {/* Giải trình của khách nếu bị báo bom */}
-              {data?.bomReason && (
-                <View style={{ width: '100%', marginTop: 12, paddingHorizontal: 16 }}>
-                  {data?.customerCounterExplanation ? (
-                    <View style={styles.counterSubmittedBox}>
-                      <Text style={styles.counterSubmittedTitle}>Đã gửi giải trình phản hồi</Text>
-                      <Text style={styles.counterSubmittedText}>{`"${data.customerCounterExplanation}"`}</Text>
-                      <Text style={styles.counterSubmittedSub}>Ban quản trị đang tiến hành đối soát 2 chiều.</Text>
-                    </View>
-                  ) : (
-                    <TouchableOpacity
-                      style={styles.counterBtn}
-                      onPress={() => setCounterModalVisible(true)}
-                      activeOpacity={0.88}
-                    >
-                      <AlertCircle size={16} color="#ffffff" strokeWidth={2.2} />
-                      <Text style={styles.counterBtnText}>Tôi không bom đơn! Gửi giải trình</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              )}
-
-              <TouchableOpacity style={[styles.primaryBtn, { flexDirection: 'row', gap: 6, marginTop: 14 }]} onPress={goBack} activeOpacity={0.9}>
-                <ArrowLeft size={18} color="#ffffff" strokeWidth={2.4} />
-                <Text style={styles.primaryText}>Quay lại</Text>
-              </TouchableOpacity>
+              <Button label="Quay lại" icon={ArrowLeft} onPress={goBack} />
             </View>
           ) : status === 'NO_GARAGE_FOUND' || status === 'DECLINED' ? (
-            <View style={styles.centerBlock}>
-              <View style={[styles.stateIcon, { backgroundColor: DANGER_BG }]}>
-                <SearchX size={28} color={DANGER} strokeWidth={2.3} />
-              </View>
-              <Text style={styles.title}>
-                {status === 'NO_GARAGE_FOUND' ? 'Chưa tìm được gara phù hợp' : 'Gara đã từ chối yêu cầu'}
-              </Text>
-              <Text style={styles.subText}>
-                {status === 'NO_GARAGE_FOUND'
-                  ? 'Hiện chưa có gara nào nhận đơn trong khu vực sau khi quét bán kính tối đa. Bạn có thể thử gửi lại yêu cầu hoặc liên hệ hotline 1900 6868.'
-                  : `${data?.garage?.name || 'Gara'} không thể tiếp nhận yêu cầu lúc này (đã từ chối hoặc hết thời gian 90 giây). Bạn có thể chọn gara khác hoặc chuyển sang cứu hộ khẩn cấp.`}
-              </Text>
+            <View style={styles.section}>
+              <StatusHero
+                tone="negative"
+                icon={SearchX}
+                title={status === 'NO_GARAGE_FOUND' ? 'Chưa tìm được gara' : 'Gara không nhận yêu cầu'}
+                body={
+                  status === 'NO_GARAGE_FOUND'
+                    ? 'Chưa có gara nào nhận đơn trong khu vực. Bạn có thể gửi lại yêu cầu hoặc gọi tổng đài.'
+                    : `${data.garage?.name || 'Gara'} đã từ chối hoặc không phản hồi trong 90 giây. Chọn gara khác hoặc gửi cứu hộ khẩn cấp.`
+                }
+              />
 
-              {data?.depositStatus === 'REFUNDED_TO_WALLET' && (
-                <View
-                  style={{
-                    width: '100%',
-                    marginTop: 12,
-                    padding: 12,
-                    borderRadius: 12,
-                    backgroundColor: '#f0fdf4',
-                    borderWidth: 1,
-                    borderColor: '#86efac',
-                  }}
-                >
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#15803d', textAlign: 'center' }}>
-                    ✓ Đã bảo lưu {formatVnd(data?.depositAmount || 50000)} tiền cọc vào tài khoản
-                  </Text>
-                  <Text style={{ fontSize: 12, color: '#166534', textAlign: 'center', marginTop: 4, lineHeight: 17 }}>
-                    Khoản tiền cọc 50.000đ của bạn đã được lưu lại trong tài khoản và sẽ tự động áp dụng khi bạn chọn Gara khác hoặc tạo lại yêu cầu.
-                  </Text>
-                </View>
+              {data.depositStatus === 'REFUNDED_TO_WALLET' && (
+                <Notice tone="positive" icon={ShieldCheck} title={`Đã giữ lại ${formatVnd(depositAmount)} tiền cọc`}>
+                  Tiền cọc tự dùng khi bạn chọn gara khác hoặc tạo lại yêu cầu.
+                </Notice>
               )}
 
-              <TouchableOpacity
-                style={styles.primaryBtn}
+              <Button
+                label={status === 'DECLINED' ? 'Chọn gara khác' : 'Tạo lại yêu cầu'}
+                icon={RotateCcw}
                 onPress={() => (status === 'DECLINED' ? goPickAnotherGarage() : goRecreate())}
-                activeOpacity={0.9}
-              >
-                <RotateCcw size={18} color="#ffffff" strokeWidth={2.4} />
-                <Text style={styles.primaryText}>{status === 'DECLINED' ? 'Chọn Gara khác ngay' : 'Tạo lại yêu cầu'}</Text>
-              </TouchableOpacity>
-              {status === 'DECLINED' && (
-                <TouchableOpacity
-                  style={[styles.primaryBtn, { backgroundColor: '#1c1917', marginTop: 10 }]}
-                  onPress={() => goEmergencyDirect()}
-                  activeOpacity={0.9}
-                >
-                  <Navigation size={18} color="#ffffff" strokeWidth={2.4} />
-                  <Text style={styles.primaryText}>Chuyển sang Cứu hộ khẩn cấp</Text>
-                </TouchableOpacity>
+              />
+              {status === 'DECLINED' ? (
+                <Button label="Gửi cứu hộ khẩn cấp" icon={Navigation} variant="secondary" onPress={() => goEmergencyDirect()} />
+              ) : (
+                <Button
+                  label="Gọi tổng đài 1900 6868"
+                  icon={Phone}
+                  variant="secondary"
+                  onPress={() => Linking.openURL('tel:19006868')}
+                />
               )}
-              <TouchableOpacity style={styles.ghostLink} onPress={goBack} activeOpacity={0.7}>
-                <Text style={styles.ghostLinkText}>Quay lại</Text>
-              </TouchableOpacity>
+              {backButton}
             </View>
           ) : searching ? (
-            data?.depositRequired && data?.depositStatus === 'PENDING' ? (
-              <View style={styles.centerBlock}>
-                <View style={[styles.stateIcon, { backgroundColor: '#fff7ed', borderWidth: 1.5, borderColor: '#fed7aa' }]}>
-                  <ShieldCheck size={30} color={BRAND} strokeWidth={2.4} />
-                </View>
-                <Text style={styles.title}>Yêu cầu đặt cọc {formatVnd(data?.depositAmount || 50000)}</Text>
-                <Text style={styles.subText}>
-                  Tài khoản hoặc thiết bị này đã ghi nhận 2 lần bom đơn được Quản trị viên phê duyệt khiếu nại. Vui lòng đặt cọc trước{' '}
-                  <Text style={{ fontWeight: '800', color: BRAND }}>{formatVnd(data?.depositAmount || 50000)}</Text> phí di chuyển để hệ thống điều phối Gara.
-                </Text>
-
-                <View
-                  style={{
-                    width: '100%',
-                    backgroundColor: '#fffbeb',
-                    borderWidth: 1,
-                    borderColor: '#fde68a',
-                    borderRadius: 14,
-                    padding: 14,
-                    marginTop: 14,
-                    gap: 8,
-                  }}
-                >
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#92400e' }}>
-                    Quy định bảo vệ tiền cọc trên sàn SRAS:
-                  </Text>
-                  <Text style={{ fontSize: 12.5, color: '#78350f', lineHeight: 18 }}>
-                    • <Text style={{ fontWeight: '800' }}>Hoàn thành đơn:</Text> Trừ trực tiếp {formatVnd(data?.depositAmount || 50000)} vào hoá đơn của bạn và hoàn trả đủ về Gara.
-                  </Text>
-                  <Text style={{ fontSize: 12.5, color: '#78350f', lineHeight: 18 }}>
-                    • <Text style={{ fontWeight: '800' }}>Huỷ trước khi Gara xác nhận:</Text> Tiền cọc được bảo lưu vào tài khoản để tự động dùng cho lần cứu hộ tiếp theo.
-                  </Text>
-                  <Text style={{ fontSize: 12.5, color: '#78350f', lineHeight: 18 }}>
-                    • <Text style={{ fontWeight: '800' }}>Bom đơn tiếp:</Text> Tiền cọc thuộc về sàn.
-                  </Text>
-                  <Text style={{ fontSize: 12.5, color: '#15803d', fontWeight: '700', lineHeight: 18 }}>
-                    • Hoàn thành 2 đơn đặt cọc (lần 3 & lần 4) thành công thì từ lần thứ 5 sẽ được gỡ bỏ yêu cầu đặt cọc.
-                  </Text>
-                </View>
-
-                <TouchableOpacity
-                  style={[styles.primaryBtn, { marginTop: 16 }, creatingDepositLink && { opacity: 0.7 }]}
+            data.depositRequired && data.depositStatus === 'PENDING' ? (
+              <View style={styles.section}>
+                <StatusHero
+                  tone="warning"
+                  icon={ShieldCheck}
+                  title={`Cần đặt cọc ${formatVnd(depositAmount)}`}
+                  body="Tài khoản của bạn đã có 2 lần bị báo không có mặt được xác nhận. Đặt cọc để hệ thống bắt đầu tìm gara."
+                />
+                <Button
+                  label={`Đặt cọc ${formatVnd(depositAmount)} qua QR`}
+                  icon={CreditCard}
                   onPress={handleOpenDepositPayOS}
-                  disabled={creatingDepositLink}
-                  activeOpacity={0.9}
-                >
-                  {creatingDepositLink ? (
-                    <ActivityIndicator size="small" color="#ffffff" />
-                  ) : (
-                    <>
-                      <CreditCard size={18} color="#ffffff" strokeWidth={2.4} />
-                      <Text style={styles.primaryText}>
-                        Thanh toán cọc {formatVnd(data?.depositAmount || 50000)} (VietQR PayOS)
-                      </Text>
-                    </>
-                  )}
-                </TouchableOpacity>
-
-                <TouchableOpacity style={styles.dangerBtn} onPress={onCancel} activeOpacity={0.85} disabled={cancelling}>
-                  {cancelling ? (
-                    <ActivityIndicator size="small" color={DANGER} />
-                  ) : (
-                    <X size={16} color={DANGER} strokeWidth={2.4} />
-                  )}
-                  <Text style={styles.dangerText}>Huỷ yêu cầu</Text>
-                </TouchableOpacity>
+                  busy={creatingDepositLink}
+                  busyLabel="Đang tạo mã QR..."
+                />
+                <Notice tone="neutral" title="Tiền cọc được xử lý thế nào?">
+                  <View style={styles.ruleList}>
+                    <Txt variant="meta">• Hoàn thành đơn: trừ thẳng vào hóa đơn.</Txt>
+                    <Txt variant="meta">• Hủy trước khi gara xác nhận: giữ lại cho lần sau.</Txt>
+                    <Txt variant="meta">• Lại bị báo không có mặt: không hoàn lại.</Txt>
+                    <Txt variant="meta" style={styles.positiveInk}>
+                      • Hoàn thành 2 đơn có cọc thì không cần đặt cọc nữa.
+                    </Txt>
+                  </View>
+                </Notice>
+                {cancelButton}
               </View>
             ) : (
-              <View style={styles.centerBlock}>
-                <View style={styles.radarWrap}>
-                  <Animated.View style={[styles.radarRing, { transform: [{ scale: ringScale }], opacity: ringOpacity }]} />
-                  <View style={styles.radarCore}>
-                    <Navigation size={22} color="#ffffff" strokeWidth={2.4} />
+              <View style={styles.section}>
+                <View style={styles.radarRow}>
+                  <View style={styles.radarWrap}>
+                    {!reduceMotion && (
+                      <Animated.View style={[styles.radarRing, { transform: [{ scale: ringScale }], opacity: ringOpacity }]} />
+                    )}
+                    <View style={styles.radarCore}>
+                      <Navigation size={22} color={C.onFill} strokeWidth={2.4} />
+                    </View>
+                  </View>
+                  <View style={styles.flex1}>
+                    <StatusHero
+                      tone="accent"
+                      title={
+                        status === 'PENDING_GARAGE' && data.garage?.name
+                          ? `Đang chờ ${data.garage.name} xác nhận`
+                          : 'Đang tìm gara gần bạn'
+                      }
+                    />
+                    {waitedSec != null ? (
+                      <Txt variant="meta" tone="muted" num>
+                        Đã chờ {mmss(waitedSec)}
+                      </Txt>
+                    ) : null}
                   </View>
                 </View>
-                <Text style={styles.title}>
-                  {status === 'PENDING_GARAGE' && data?.garage?.name
-                    ? `Đang chờ ${data.garage.name} xác nhận`
-                    : 'Đang tìm gara gần nhất'}
-                </Text>
-                <Text style={styles.subText}>
-                  {status === 'PENDING_GARAGE' && data?.garage?.name
-                    ? 'Yêu cầu cứu hộ đã được gửi tới gara. Gara có tối đa 90 giây để phản hồi tiếp nhận.'
-                    : 'Đã gửi lời mời tới các gara trực gần bạn. Đang chờ gara nhận yêu cầu.'}
-                </Text>
+                <Txt variant="body" tone="muted">
+                  {status === 'PENDING_GARAGE' && data.garage?.name
+                    ? 'Gara có tối đa 90 giây để nhận yêu cầu. Nếu gara không nhận, bạn có thể chọn gara khác ngay.'
+                    : 'Đã gửi yêu cầu tới các gara đang trực gần bạn.'}
+                </Txt>
 
                 {hasPaidDeposit && (
-                  <View
-                    style={{
-                      width: '100%',
-                      marginTop: 12,
-                      padding: 12,
-                      borderRadius: 12,
-                      backgroundColor: '#f0fdf4',
-                      borderWidth: 1,
-                      borderColor: '#86efac',
-                    }}
-                  >
-                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#15803d', textAlign: 'center' }}>
-                      ✓ Đã ghi nhận cọc {formatVnd(data?.depositAmount || 50000)} (Sàn đang giữ)
-                    </Text>
-                    <Text style={{ fontSize: 12, color: '#166534', textAlign: 'center', marginTop: 3, lineHeight: 16 }}>
-                      Tiền cọc sẽ được trừ trực tiếp vào hoá đơn khi hoàn tất hoặc bảo lưu vào tài khoản nếu bạn huỷ trước khi Gara xác nhận.
-                    </Text>
-                  </View>
+                  <Notice tone="positive" icon={ShieldCheck} title={`Đã nhận ${formatVnd(depositAmount)} tiền cọc`}>
+                    Trừ vào hóa đơn khi xong, hoặc giữ lại cho lần sau nếu bạn hủy trước khi gara xác nhận.
+                  </Notice>
                 )}
 
                 <SafetyTips />
-
-                <TouchableOpacity style={styles.dangerBtn} onPress={onCancel} activeOpacity={0.85} disabled={cancelling}>
-                  {cancelling ? (
-                    <ActivityIndicator size="small" color={DANGER} />
-                  ) : (
-                    <X size={16} color={DANGER} strokeWidth={2.4} />
-                  )}
-                  <Text style={styles.dangerText}>Huỷ yêu cầu</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.ghostBtn,
-                    {
-                      alignSelf: 'stretch',
-                      height: 48,
-                      marginTop: 10,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 6,
-                    },
-                  ]}
-                  onPress={goBack}
-                  activeOpacity={0.85}
-                >
-                  <ArrowLeft size={16} color={INK} strokeWidth={2.4} />
-                  <Text style={[styles.ghostText, { fontSize: 14, fontWeight: '800' }]}>Quay lại</Text>
-                </TouchableOpacity>
+                {cancelButton}
+                {backButton}
               </View>
             )
           ) : isCompleted ? (
-            <View>
-              {data?.status === 'PAID' || data?.status === 'RATED' ? (
-                /* 1. ĐÃ THANH TOÁN XONG (PAID / RATED) */
-                <View>
-                  <View style={styles.centerBlock}>
-                    <View style={[styles.stateIcon, { backgroundColor: GREEN }]}>
-                      <CheckCircle2 size={30} color="#ffffff" strokeWidth={2.4} />
-                    </View>
-                    <Text style={styles.title}>Chuyến cứu hộ đã hoàn tất!</Text>
-                    <Text style={styles.subText}>
-                      Bạn đã thanh toán thành công {formatVnd(data?.totalAmount ?? data?.rescueFee ?? 0)}. Cảm ơn bạn đã tin tưởng dịch vụ cứu hộ xe SRAS!
-                    </Text>
-                  </View>
+            status === 'PAID' || status === 'RATED' ? (
+              /* ĐÃ THANH TOÁN XONG (PAID / RATED) */
+              <View style={styles.section}>
+                <StatusHero
+                  tone="positive"
+                  icon={CheckCircle2}
+                  title="Đã hoàn tất cứu hộ"
+                  figure={{ value: formatVnd(totalDue), caption: 'đã thanh toán' }}
+                  body="Cảm ơn bạn đã dùng dịch vụ cứu hộ SRAS."
+                />
 
-                  {feeBlock}
+                {!data.rated && status !== 'RATED' ? (
+                  <Button label="Đánh giá dịch vụ" icon={Star} onPress={() => setShowRatingModal(true)} />
+                ) : (
+                  <Notice tone="positive" icon={Star} title="Bạn đã gửi đánh giá cho dịch vụ này" />
+                )}
 
-                  {/* Nút Đánh giá (khi chưa gửi đánh giá) */}
-                  {!data?.rated && data?.status !== 'RATED' && (
-                    <TouchableOpacity
-                      style={[styles.primaryBtn, { backgroundColor: '#f59e0b', marginTop: 10, flexDirection: 'row', gap: 8 }]}
-                      onPress={() => setShowRatingModal(true)}
-                      activeOpacity={0.9}
-                    >
-                      <Star size={18} color="#ffffff" fill="#ffffff" />
-                      <Text style={styles.primaryText}>Đánh giá dịch vụ cứu hộ</Text>
-                    </TouchableOpacity>
-                  )}
+                {feeBlock}
+                {complaintActions(true)}
+              </View>
+            ) : (
+              /* CHỜ THANH TOÁN — khách trả trực tiếp cho thợ (tiền mặt hoặc quét QR của thợ),
+                 thợ xác nhận trên máy họ; màn này hiện hoá đơn và tự cập nhật */
+              <View style={styles.section}>
+                <StatusHero
+                  tone="warning"
+                  icon={Clock}
+                  title={
+                    isDeclined
+                      ? 'Đã từ chối báo giá · Chờ thanh toán'
+                      : isTow
+                      ? 'Xe đã sửa xong · Mời bạn đến nhận xe'
+                      : 'Đã sửa xong · Chờ thanh toán'
+                  }
+                  figure={{ value: formatVnd(totalDue), caption: 'cần trả' }}
+                  body={
+                    isTow && !isDeclined
+                      ? `Đến ${data.garage?.name || 'gara'}${data.garage?.address ? ` (${data.garage.address})` : ''} nhận xe và trả cho nhân viên gara, bằng tiền mặt hoặc quét mã QR.`
+                      : 'Trả trực tiếp cho thợ, bằng tiền mặt hoặc quét mã QR thợ đưa.'
+                  }
+                />
+                <Button label="Xem hóa đơn" icon={Receipt} onPress={goPayment} />
 
-                  {/* Huy hiệu Đã gửi đánh giá */}
-                  {(data?.rated || data?.status === 'RATED') && (
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 6,
-                        marginTop: 10,
-                        paddingVertical: 10,
-                        paddingHorizontal: 12,
-                        backgroundColor: '#ecfdf5',
-                        borderRadius: 12,
-                        borderWidth: 1,
-                        borderColor: '#a7f3d0',
-                      }}
-                    >
-                      <Star size={16} color="#16a34a" fill="#16a34a" />
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#16a34a' }}>
-                        Bạn đã gửi đánh giá cho dịch vụ này
-                      </Text>
-                    </View>
-                  )}
-
-                  {/* Hàng nút Khiếu nại & Quay lại */}
-                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
-                    {existingComplaint ? (
-                      <TouchableOpacity
-                        style={[
-                          styles.ghostBtn,
-                          {
-                            flex: 1,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: 6,
-                            borderColor: existingComplaint.status === 'RESOLVED' ? '#bbf7d0' : '#fde68a',
-                            backgroundColor: existingComplaint.status === 'RESOLVED' ? '#f0fdf4' : '#fffbeb',
-                          },
-                        ]}
-                        onPress={() => setShowComplaintTrackingModal(true)}
-                        activeOpacity={0.85}
-                      >
-                        <Clock
-                          size={15}
-                          color={existingComplaint.status === 'RESOLVED' ? '#16a34a' : '#d97706'}
-                        />
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            fontWeight: '700',
-                            color: existingComplaint.status === 'RESOLVED' ? '#16a34a' : '#d97706',
-                          }}
-                        >
-                          Theo dõi khiếu nại
-                        </Text>
-                      </TouchableOpacity>
-                    ) : (
-                      <TouchableOpacity
-                        style={[
-                          styles.ghostBtn,
-                          {
-                            flex: 1,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: 6,
-                            borderColor: '#fecaca',
-                            backgroundColor: '#fef2f2',
-                          },
-                        ]}
-                        onPress={() => setShowComplaintModal(true)}
-                        activeOpacity={0.85}
-                      >
-                        <AlertTriangle size={15} color="#dc2626" />
-                        <Text style={{ fontSize: 13, fontWeight: '700', color: '#dc2626' }}>Khiếu nại</Text>
-                      </TouchableOpacity>
-                    )}
-                    <TouchableOpacity
-                      style={[
-                        styles.ghostBtn,
-                        { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-                      ]}
-                      onPress={goBack}
-                      activeOpacity={0.85}
-                    >
-                      <ArrowLeft size={15} color={INK} strokeWidth={2.2} />
-                      <Text style={styles.ghostText}>Quay lại</Text>
-                    </TouchableOpacity>
-                  </View>
+                <View style={styles.waitingRow} accessibilityLiveRegion="polite">
+                  <ActivityIndicator size="small" color={C.warning} />
+                  <Txt variant="label" tone="warning" style={styles.flex1}>
+                    Tự cập nhật khi thợ xác nhận đã nhận tiền
+                  </Txt>
                 </View>
-              ) : (
-                /* 2. CHỜ THANH TOÁN — khách trả trực tiếp cho nhân viên (tiền mặt hoặc quét QR của nhân viên),
-                   nhân viên xác nhận trên máy họ; màn này chỉ hiện hoá đơn và tự cập nhật */
-                <View>
-                  <View style={styles.centerBlock}>
-                    <View style={[styles.stateIcon, { backgroundColor: '#ffedd5' }]}>
-                      <Clock size={30} color={BRAND} strokeWidth={2.4} />
-                    </View>
-                    <Text style={styles.title}>
-                      {isDeclined
-                        ? 'Đã từ chối báo giá · Chờ thanh toán'
-                        : isTow
-                          ? 'Sửa xong tại garage · Mời bạn đến nhận xe'
-                          : 'Sửa chữa hoàn tất · Chờ thanh toán'}
-                    </Text>
-                    <Text style={styles.subText}>
-                      {isDeclined
-                        ? `Bạn đã từ chối phương án sửa chữa/kéo xe về garage. Vui lòng thanh toán phí di chuyển đến & kiểm tra xe tại hiện trường cho nhân viên: ${formatVnd(data?.totalAmount ?? data?.rescueFee ?? 0)} (tiền mặt hoặc quét mã QR nhân viên đưa).`
-                        : isTow
-                          ? `Phương tiện của bạn đã được sửa chữa hoàn tất tại garage. Mời bạn đến ${data?.garage?.name || 'garage'} ${data?.garage?.address ? `(${data.garage.address})` : ''} để nhận xe và thanh toán cho nhân viên garage (tiền mặt hoặc quét mã QR).`
-                          : `Vui lòng thanh toán ${formatVnd(data?.totalAmount ?? data?.rescueFee ?? 0)} trực tiếp cho nhân viên cứu hộ bằng tiền mặt hoặc quét mã QR nhân viên đưa.`}
-                    </Text>
-                  </View>
 
-                  {/* Nút chỉ đường đến Garage nhận xe — CHỈ hiện khi xe được kéo về garage */}
+                {/* ds-ignore-start: luồng kéo xe giữ nguyên */}
+                {/* Nút chỉ đường đến Garage nhận xe — CHỈ hiện khi xe được kéo về garage */}
                   {isTow && data?.garage && (
                     <TouchableOpacity
                       style={[styles.garageDirectionsBtn, { marginBottom: 14 }]}
@@ -1767,157 +1686,27 @@ export default function RescueTrackingScreen() {
                       <Text style={styles.garageDirectionsText}>Chỉ đường đến Garage nhận xe</Text>
                     </TouchableOpacity>
                   )}
+                {/* ds-ignore-end */}
 
-                  {feeBlock}
-
-                  <View style={{ marginTop: 10, gap: 10 }}>
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 8,
-                        paddingVertical: 12,
-                        paddingHorizontal: 16,
-                        backgroundColor: '#fffbeb',
-                        borderRadius: 12,
-                        borderWidth: 1,
-                        borderColor: '#fde68a',
-                      }}
-                    >
-                      <ActivityIndicator size="small" color="#b45309" />
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#b45309', flexShrink: 1 }}>
-                        Đang chờ nhân viên xác nhận đã nhận tiền (tự động cập nhật)...
-                      </Text>
-                    </View>
-
-                    <TouchableOpacity style={styles.primaryBtn} onPress={goPayment} activeOpacity={0.9}>
-                      <Receipt size={18} color="#ffffff" strokeWidth={2.4} />
-                      <Text style={styles.primaryText}>Xem hoá đơn chi tiết</Text>
-                    </TouchableOpacity>
-
-                    <View style={{ flexDirection: 'row', gap: 10 }}>
-                      {existingComplaint ? (
-                        <TouchableOpacity
-                          style={[
-                            styles.ghostBtn,
-                            {
-                              flex: 1,
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: 6,
-                              borderColor: existingComplaint.status === 'RESOLVED' ? '#bbf7d0' : '#fde68a',
-                              backgroundColor: existingComplaint.status === 'RESOLVED' ? '#f0fdf4' : '#fffbeb',
-                            },
-                          ]}
-                          onPress={() => setShowComplaintTrackingModal(true)}
-                          activeOpacity={0.85}
-                        >
-                          <Clock
-                            size={15}
-                            color={existingComplaint.status === 'RESOLVED' ? '#16a34a' : '#d97706'}
-                          />
-                          <Text
-                            style={{
-                              fontSize: 13,
-                              fontWeight: '700',
-                              color: existingComplaint.status === 'RESOLVED' ? '#16a34a' : '#d97706',
-                            }}
-                          >
-                            Theo dõi khiếu nại
-                          </Text>
-                        </TouchableOpacity>
-                      ) : (
-                        <TouchableOpacity
-                          style={[
-                            styles.ghostBtn,
-                            {
-                              flex: 1,
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: 6,
-                              borderColor: '#fecaca',
-                              backgroundColor: '#fef2f2',
-                            },
-                          ]}
-                          onPress={() => setShowComplaintModal(true)}
-                          activeOpacity={0.85}
-                        >
-                          <AlertTriangle size={15} color="#dc2626" />
-                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#dc2626' }}>Khiếu nại</Text>
-                        </TouchableOpacity>
-                      )}
-                      <TouchableOpacity
-                        style={[
-                          styles.ghostBtn,
-                          { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-                        ]}
-                        onPress={goBack}
-                        activeOpacity={0.85}
-                      >
-                        <ArrowLeft size={15} color={INK} strokeWidth={2.2} />
-                        <Text style={styles.ghostText}>Quay lại</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                </View>
-              )}
-            </View>
+                {feeBlock}
+                {complaintActions(false)}
+              </View>
+            )
           ) : (
-            // ACCEPTED / ASSIGNED / EN_ROUTE / ARRIVED
-            <View>
-              {/* Banner trạng thái theo màu ngữ nghĩa */}
-              {status === 'DIAGNOSED' ? (
-                <View>
-                  <View style={[styles.statusBanner, { backgroundColor: '#fff7ed', borderColor: '#ffedd5', borderWidth: 1 }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.statusText, { color: '#c2410c', fontWeight: '800' }]}>
-                        Thợ đã gửi báo giá sửa chữa
-                      </Text>
-                      <Text style={{ fontSize: 12, color: '#9a3412', marginTop: 2 }}>
-                        Vui lòng xem và duyệt báo giá để thợ tiến hành sửa xe
-                      </Text>
-                    </View>
-                  </View>
-                  <TouchableOpacity
-                    style={[styles.primaryBtn, { marginTop: 10, height: 46 }]}
-                    onPress={() => router.push({
-                      pathname: '/customer/rescue-quote',
-                      params: { id: String(requestId) },
-                    })}
-                    activeOpacity={0.88}
-                  >
-                    <Text style={[styles.primaryText, { fontSize: 14 }]}>📋 Xem & Duyệt báo giá sự cố</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : status === 'ARRIVED' ? (
-                <View style={[styles.statusBanner, { backgroundColor: '#fff7ed', borderColor: '#fed7aa', borderWidth: 1 }]}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.statusText, { color: '#c2410c', fontWeight: '800' }]}>
-                      📍 Đội cứu hộ đã đến nơi
-                    </Text>
-                    <Text style={{ fontSize: 12, color: '#9a3412', marginTop: 2 }}>
-                      Nhân viên cứu hộ đang kiểm tra tình trạng phương tiện và lập bảng báo giá. Vui lòng đợi trong giây lát...
-                    </Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}>
-                      <ActivityIndicator size="small" color="#c2410c" />
-                      <Text style={{ fontSize: 12, color: '#c2410c', fontWeight: '700' }}>
-                        Đang chờ nhân viên cập nhật bảng giá...
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-              ) : status === 'TOW_TO_GARAGE' ? (
-                <View>
+            // ACCEPTED / ASSIGNED / EN_ROUTE / ARRIVED / DIAGNOSED / REPAIRING_ONSITE (+ các bước kéo xe)
+            <View style={styles.section}>
+              {isTowStage ? (
+                <>
+                  {/* ds-ignore-start: luồng kéo xe giữ nguyên */}
+                  {status === 'TOW_TO_GARAGE' ? (
+                    <View>
                   <View style={[styles.statusBanner, { backgroundColor: '#fff7ed', borderColor: '#fed7aa', borderWidth: 1 }]}>
                     <View style={{ flex: 1 }}>
                       <Text style={[styles.statusText, { color: '#c2410c', fontWeight: '800' }]}>
-                        🛠️ Xe đã về tới garage · Đang sửa chữa
+                        Xe đã về tới garage · Đang sửa chữa
                       </Text>
                       <Text style={{ fontSize: 12, color: '#9a3412', marginTop: 2 }}>
-                        Phương tiện đã được đưa về an toàn tới {data?.garage?.name || 'garage'} và đang được sửa chữa. Sau khi hoàn tất, bạn sẽ nhận được thông báo đến nhận xe.
+                        Xe đang được sửa tại {data?.garage?.name || 'garage'}. Bạn sẽ nhận thông báo khi xe sửa xong để đến nhận.
                       </Text>
                     </View>
                   </View>
@@ -1927,24 +1716,22 @@ export default function RescueTrackingScreen() {
                     <View style={styles.estimatedCard}>
                       <View style={styles.estimatedHeader}>
                         <Clock size={16} color="#0284c7" />
-                        <Text style={styles.estimatedTitle}>DỰ KIẾN HOÀN THÀNH & BÀN GIAO XE</Text>
+                        <Text style={styles.estimatedTitle}>Dự kiến bàn giao xe</Text>
                       </View>
                       <Text style={styles.estimatedTimeVal}>
-                        {new Date(data.estimatedCompletionAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
-                        {' - '}
-                        {new Date(data.estimatedCompletionAt).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' })}
+                        {formatDateTime(data.estimatedCompletionAt)}
                       </Text>
                       <Text style={styles.estimatedSub}>
-                        Gara đang sửa chữa và hẹn bàn giao lúc thời gian trên. Khi tới giờ, bạn có thể tới gara nhận xe.
+                        Gara hẹn giao xe vào thời điểm trên. Giờ có thể đổi nếu phát sinh hạng mục cần bạn duyệt.
                       </Text>
                     </View>
                   )}
                 </View>
-              ) : (status === 'TOWING' || (status === 'REPAIRING_ONSITE' && isTow)) ? (
-                <View style={[styles.statusBanner, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe', borderWidth: 1 }]}>
+                  ) : (
+                    <View style={[styles.statusBanner, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe', borderWidth: 1 }]}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.statusText, { color: '#1d4ed8', fontWeight: '800' }]}>
-                      🚚 Đang kéo xe về garage
+                      Đang kéo xe về garage
                     </Text>
                     <Text style={{ fontSize: 12, color: '#1e40af', marginTop: 2 }}>
                       Phương tiện đang được chuyển về {data?.garage?.name || 'garage'} để chuẩn bị sửa chữa.
@@ -1968,127 +1755,79 @@ export default function RescueTrackingScreen() {
                     </TouchableOpacity>
                   </View>
                 </View>
-              ) : status === 'REPAIRING_ONSITE' ? (
-                <View style={[styles.statusBanner, { backgroundColor: '#eff6ff', borderColor: '#dbeafe', borderWidth: 1 }]}>
-                  <Text style={[styles.statusText, { color: '#1e40af' }]}>🔧 Đang tiến hành sửa chữa tại chỗ</Text>
-                </View>
-              ) : status === 'EN_ROUTE' ? (
-                <View style={[styles.statusBanner, styles.enrouteBanner]}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.enrouteLabel}>Nhân viên cứu hộ đang tới</Text>
-                    {routeInfo && <Text style={styles.enrouteSub}>Còn khoảng {routeInfo.distanceKm.toFixed(1)} km</Text>}
-                  </View>
-                  <View style={{ alignItems: 'flex-end', gap: 6 }}>
-                    {etaSec != null && (
-                      <View style={styles.etaPill}>
-                        <Text style={styles.etaPillVal}>{mmss(etaSec)}</Text>
-                        <Text style={styles.etaPillUnit}>phút</Text>
-                      </View>
-                    )}
-                    <TouchableOpacity
-                      style={styles.liveNavBannerBtn}
-                      onPress={openLiveTracking}
-                      activeOpacity={0.85}
-                    >
-                      <Navigation size={13} color="#ffffff" strokeWidth={2.4} />
-                      <Text style={styles.liveNavBannerBtnText}>Xem điều hướng</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ) : (
-                <View style={[styles.statusBanner, { backgroundColor: AMBER_BG }]}>
-                  <Text style={[styles.statusText, { color: AMBER_INK }]}>
-                    {status === 'ACCEPTED' ? 'Gara đã nhận yêu cầu' : 'Nhân viên chuẩn bị xuất phát'}
-                  </Text>
-                  {data?.dispatchDistanceKm != null && (
-                    <Text style={[styles.statusText, { color: AMBER_INK }]}>{Number(data.dispatchDistanceKm).toFixed(1)} km</Text>
                   )}
-                </View>
+                  {/* ds-ignore-end */}
+                </>
+              ) : (
+                activeHero
               )}
 
-              {/* 1. Nhân viên cứu hộ (người trực tiếp thực hiện nhiệm vụ) */}
-              {data?.staff ? (
-                <View style={styles.peerBlock}>
-                  <View style={styles.hr} />
-                  <View style={styles.peerHead}>
-                    <Avatar name={data.staff.name} size={52} />
-                    <View style={{ flex: 1 }}>
-                      <View style={styles.peerNameRow}>
-                        <Text style={styles.peerName}>{data.staff.name}</Text>
-                        {data.rescueVehicle?.licensePlate && (
-                          <Text style={styles.plate}>{data.rescueVehicle.licensePlate}</Text>
-                        )}
-                      </View>
-                      <View style={styles.metaLine}>
-                        <RatingInline rating={data.staff.rating} count={data.staff.ratingCount} />
-                        <Text style={styles.dot}>·</Text>
-                        <Text style={styles.peerMeta}>Nhân viên cứu hộ</Text>
-                      </View>
-                      {data?.garage?.name ? (
-                        <View style={styles.addressRow}>
-                          <Building2 size={12} color={SUB} style={{ marginTop: 2, marginRight: 4 }} />
-                          <Text style={styles.peerAddressText}>
-                            Trực thuộc {data.garage.name}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-                  </View>
-                  <ActionRow
-                    phone={data.staff.phone}
-                    onMessage={() => openMessages('STAFF', data.staff!.name, data.staff!.phone, 'Nhân viên cứu hộ')}
-                    onFreeCall={() => startFreeCall('STAFF', data.staff!.name)}
-                    freeCallDisabled={freeCallDisabled}
-                    onCall={() => callPhone(data.staff!.phone)}
-                  />
-                </View>
-              ) : data?.garage ? (
-                <View style={styles.peerBlock}>
-                  <View style={styles.hr} />
-                  <View style={styles.assigningRow}>
-                    <ActivityIndicator size="small" color={BRAND} />
-                    <Text style={styles.assigningText}>Gara đang phân công nhân viên cứu hộ...</Text>
-                  </View>
+              {status === 'DIAGNOSED' ? (
+                <Button
+                  label="Xem & duyệt báo giá"
+                  icon={FileText}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/customer/rescue-quote',
+                      params: { id: String(requestId) },
+                    })
+                  }
+                />
+              ) : status === 'EN_ROUTE' ? (
+                <Button
+                  label="Xem đường thợ đang đi"
+                  icon={Navigation}
+                  variant="secondary"
+                  size="md"
+                  onPress={openLiveTracking}
+                />
+              ) : null}
+
+              {/* Thợ cứu hộ trực tiếp xử lý */}
+              {data.staff ? (
+                <PeerCard
+                  role="Thợ cứu hộ"
+                  name={data.staff.name}
+                  rating={data.staff.ratingCount ? data.staff.rating : null}
+                  plate={data.rescueVehicle?.licensePlate}
+                  lines={[data.garage?.name ? `Thuộc gara ${data.garage.name}` : null]}
+                  actions={
+                    <ContactActions
+                      phone={data.staff.phone}
+                      onMessage={() => openMessages('STAFF', data.staff!.name, data.staff!.phone, 'Thợ cứu hộ')}
+                      onFreeCall={() => startFreeCall('STAFF', data.staff!.name)}
+                      freeCallDisabled={freeCallDisabled}
+                      onCall={() => callPhone(data.staff!.phone)}
+                    />
+                  }
+                />
+              ) : data.garage ? (
+                <View style={styles.assigningRow}>
+                  <ActivityIndicator size="small" color={C.accent} />
+                  <Txt variant="body" tone="muted" style={styles.flex1}>
+                    Gara đang phân công thợ cho bạn...
+                  </Txt>
                 </View>
               ) : null}
 
-              {/* 2. Thông tin Gara cứu hộ phụ trách */}
-              {data?.garage && (
-                <View style={styles.peerBlock}>
-                  <View style={styles.hr} />
-                  <View style={styles.peerHead}>
-                    <Avatar name={data.garage.name} dark size={52} />
-                    <View style={{ flex: 1 }}>
-                      <View style={styles.peerNameRow}>
-                        <Text style={styles.peerName}>{data.garage.name}</Text>
-                        <View style={styles.verifyBadge}>
-                          <ShieldCheck size={11} color={GREEN} strokeWidth={2.6} />
-                          <Text style={styles.verifyText}>Đã xác minh</Text>
-                        </View>
-                      </View>
-                      <View style={styles.metaLine}>
-                        <RatingInline rating={data.garage.avgRating} count={data.garage.ratingCount} />
-                        <Text style={styles.dot}>·</Text>
-                        <Text style={styles.peerMeta}>Gara đối tác cứu hộ</Text>
-                      </View>
-                      {data.garage.address ? (
-                        <View style={styles.addressRow}>
-                          <MapPin size={12} color={SUB} style={{ marginTop: 2, marginRight: 4 }} />
-                          <Text style={styles.peerAddressText}>
-                            {data.garage.address}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-                  </View>
-                  <ActionRow
-                    phone={data.garage.phone}
-                    onMessage={() => openMessages('GARAGE', data.garage!.name, data.garage!.phone, 'Gara')}
-                    onFreeCall={() => startFreeCall('GARAGE', data.garage!.name)}
-                    freeCallDisabled={freeCallDisabled}
-                    onCall={() => callPhone(data.garage!.phone)}
-                  />
-
+              {/* Gara phụ trách */}
+              {data.garage && (
+                <PeerCard
+                  role="Gara phụ trách"
+                  name={data.garage.name}
+                  rating={data.garage.ratingCount ? data.garage.avgRating : null}
+                  lines={[data.garage.address]}
+                  actions={
+                    <ContactActions
+                      phone={data.garage.phone}
+                      onMessage={() => openMessages('GARAGE', data.garage!.name, data.garage!.phone, 'Gara')}
+                      onFreeCall={() => startFreeCall('GARAGE', data.garage!.name)}
+                      freeCallDisabled={freeCallDisabled}
+                      onCall={() => callPhone(data.garage!.phone)}
+                    />
+                  }
+                >
+                  {/* ds-ignore-start: luồng kéo xe giữ nguyên */}
                   {/* Nút chỉ đường đến Garage nhận xe (In-App) — CHỈ hiện khi xe đã được duyệt kéo/đang ở garage */}
                   {((isTow && status !== 'DIAGNOSED') || (status as string) === 'TOW_TO_GARAGE') && data?.garage && (
                     <TouchableOpacity
@@ -2100,15 +1839,17 @@ export default function RescueTrackingScreen() {
                       <Text style={styles.garageDirectionsText}>Chỉ đường đến Garage nhận xe</Text>
                     </TouchableOpacity>
                   )}
-                </View>
+                  {/* ds-ignore-end */}
+                </PeerCard>
               )}
 
+              {/* ds-ignore-start: luồng kéo xe giữ nguyên */}
               {/* PHỤ TÙNG PHÁT SINH CẦN DUYỆT TẠI GARAGE (TỔNG CÁC DỊCH VỤ ≥ 500.000đ) */}
               {pendingItems.length > 0 && (
                 <View style={styles.pendingPackageBox}>
                   <View style={styles.pendingItemHeader}>
                     <AlertTriangle size={18} color="#b45309" />
-                    <Text style={styles.pendingItemHeadText}>XÁC NHẬN CHI PHÍ PHÁT SINH TẠI GARAGE</Text>
+                    <Text style={styles.pendingItemHeadText}>Gara đề xuất thêm hạng mục, cần bạn duyệt</Text>
                   </View>
                   <Text style={styles.pendingItemSub}>
                     Gara kiểm tra thực tế và phát hiện cần làm các hạng mục sau (Tổng chi phí ≥ 500.000đ):
@@ -2155,7 +1896,7 @@ export default function RescueTrackingScreen() {
               {/* CÁC PHỤ TÙNG PHÁT SINH TẠI GARAGE ĐÃ XỬ LÝ */}
               {resolvedGarageItems.length > 0 && (
                 <View style={styles.resolvedItemsContainer}>
-                  <Text style={styles.resolvedItemsHeader}>HẠNG MỤC PHÁT SINH TẠI XƯỞNG</Text>
+                  <Text style={styles.resolvedItemsHeader}>Hạng mục phát sinh tại xưởng</Text>
                   {resolvedGarageItems.map((item) => (
                     <View key={item.id} style={styles.resolvedItemCard}>
                       <View style={{ flex: 1, marginRight: 8 }}>
@@ -2202,36 +1943,12 @@ export default function RescueTrackingScreen() {
                   ))}
                 </View>
               )}
-
-              <View style={styles.hr} />
+              {/* ds-ignore-end */}
 
               {feeBlock}
-              <SafetyTips />
-
-              {canCancel && (
-                <TouchableOpacity style={styles.ghostLink} onPress={onCancel} activeOpacity={0.7} disabled={cancelling}>
-                  <Text style={styles.cancelLinkText}>{cancelling ? 'Đang huỷ...' : 'Huỷ yêu cầu'}</Text>
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                style={[
-                  styles.ghostBtn,
-                  {
-                    alignSelf: 'stretch',
-                    height: 48,
-                    marginTop: canCancel ? 8 : 14,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                  },
-                ]}
-                onPress={goBack}
-                activeOpacity={0.85}
-              >
-                <ArrowLeft size={16} color={INK} strokeWidth={2.4} />
-                <Text style={[styles.ghostText, { fontSize: 14, fontWeight: '800' }]}>Quay lại</Text>
-              </TouchableOpacity>
+              {(status === 'ACCEPTED' || status === 'ASSIGNED' || status === 'EN_ROUTE') && <SafetyTips />}
+              {cancelButton}
+              {backButton}
             </View>
           )}
         </Animated.ScrollView>
@@ -2294,116 +2011,69 @@ export default function RescueTrackingScreen() {
         />
       )}
 
-      {/* Counter Bom Modal */}
+      {/* Giải trình khi bị báo không có mặt */}
       <Modal
         visible={counterModalVisible}
         transparent
         animationType="fade"
         onRequestClose={() => setCounterModalVisible(false)}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
-        >
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Giải trình không bom đơn</Text>
-              <TouchableOpacity onPress={() => setCounterModalVisible(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                <X size={20} color={SUB} />
-              </TouchableOpacity>
+              <Txt variant="title" style={styles.flex1}>
+                Gửi giải trình
+              </Txt>
+              <Pressable
+                onPress={() => setCounterModalVisible(false)}
+                style={styles.iconBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Đóng"
+              >
+                <X size={22} color={C.muted} />
+              </Pressable>
             </View>
-            <Text style={styles.modalSub}>
-              Kỹ thuật viên đã báo cáo bạn không có mặt. Nếu đây là nhầm lẫn, hãy giải trình chi tiết kèm lý do để Ban quản trị đối soát 2 chiều và bảo vệ quyền lợi của bạn.
-            </Text>
+            <Txt variant="body" tone="muted">
+              Thợ báo bạn không có mặt tại điểm hẹn. Nếu không đúng, hãy kể lại sự việc để ban quản trị xem xét.
+            </Txt>
             <TextInput
               style={styles.modalInput}
-              placeholder="Nhập nội dung giải trình (VD: Tôi vẫn đang đứng chờ trước số nhà 12, thợ gọi máy bận lúc 10h15...)"
-              placeholderTextColor="#9ca3af"
+              placeholder="Ví dụ: Tôi đứng chờ trước số nhà 12, gọi thợ lúc 10:15 nhưng máy bận"
+              placeholderTextColor={C.faint}
               multiline
               numberOfLines={4}
               value={counterExplanation}
               onChangeText={setCounterExplanation}
+              editable={!submittingCounter}
+              accessibilityLabel="Nội dung giải trình"
             />
 
-            {/* Đính kèm ảnh minh chứng đối chứng */}
-            <View style={{ marginTop: 12 }}>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: INK, marginBottom: 6 }}>
-                Ảnh minh chứng (nếu có):
-              </Text>
-              {counterPhotoUri ? (
-                <View
-                  style={{
-                    position: 'relative',
-                    width: '100%',
-                    height: 140,
-                    borderRadius: 12,
-                    overflow: 'hidden',
-                    borderWidth: 1,
-                    borderColor: '#e5e7eb',
-                  }}
+            <Txt variant="label">Ảnh chứng minh (không bắt buộc)</Txt>
+            {counterPhotoUri ? (
+              <View style={styles.counterPhotoWrap}>
+                <Image source={{ uri: counterPhotoUri }} style={styles.counterPhoto} resizeMode="cover" />
+                <Pressable
+                  style={styles.counterPhotoRemove}
+                  onPress={() => setCounterPhotoUri(null)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Xóa ảnh"
                 >
-                  <Image
-                    source={{ uri: counterPhotoUri }}
-                    style={{ width: '100%', height: '100%' }}
-                    resizeMode="cover"
-                  />
-                  <TouchableOpacity
-                    style={{
-                      position: 'absolute',
-                      top: 8,
-                      right: 8,
-                      backgroundColor: 'rgba(0,0,0,0.65)',
-                      padding: 6,
-                      borderRadius: 20,
-                    }}
-                    onPress={() => setCounterPhotoUri(null)}
-                  >
-                    <X size={16} color="#ffffff" />
-                  </TouchableOpacity>
-                </View>
-              ) : (
-                <TouchableOpacity
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                    paddingVertical: 12,
-                    borderRadius: 12,
-                    borderWidth: 1.5,
-                    borderStyle: 'dashed',
-                    borderColor: '#cbd5e1',
-                    backgroundColor: '#f8fafc',
-                  }}
-                  onPress={handleChooseCounterSource}
-                  activeOpacity={0.7}
-                >
-                  <Camera size={18} color="#64748b" />
-                  <Text style={{ fontSize: 13, fontWeight: '600', color: '#475569' }}>
-                    Chụp ảnh / Chọn ảnh minh chứng
-                  </Text>
-                </TouchableOpacity>
-              )}
-            </View>
+                  <X size={16} color={C.onFill} />
+                </Pressable>
+              </View>
+            ) : (
+              <Button label="Chụp hoặc chọn ảnh" icon={Camera} variant="secondary" onPress={handleChooseCounterSource} />
+            )}
 
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: '#f3f4f6' }]}
+            <View style={styles.rowGap}>
+              <Button
+                label="Đóng"
+                variant="secondary"
+                fullWidth={false}
                 onPress={() => setCounterModalVisible(false)}
-              >
-                <Text style={[styles.modalBtnText, { color: INK }]}>Đóng</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: BRAND, flex: 1 }]}
-                onPress={handleSubmitCounter}
                 disabled={submittingCounter}
-              >
-                {submittingCounter ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
-                ) : (
-                  <Text style={[styles.modalBtnText, { color: '#ffffff' }]}>Gửi giải trình</Text>
-                )}
-              </TouchableOpacity>
+              />
+              <Button label="Gửi giải trình" onPress={handleSubmitCounter} busy={submittingCounter} style={styles.flex1} />
             </View>
           </View>
         </KeyboardAvoidingView>
@@ -2421,17 +2091,19 @@ export default function RescueTrackingScreen() {
             <View style={styles.payOSHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <View style={styles.payOSIconPill}>
-                  <CreditCard size={18} color="#ffffff" />
+                  <CreditCard size={18} color={C.onFill} />
                 </View>
                 <View>
-                  <Text style={styles.payOSHeaderTitle}>Thanh toán trực tuyến PayOS</Text>
-                  <Text style={styles.payOSHeaderSub}>Đặt cọc chi phí di chuyển VietQR 24/7</Text>
+                  <Text style={styles.payOSHeaderTitle}>Đặt cọc qua chuyển khoản</Text>
+                  <Text style={styles.payOSHeaderSub}>Quét mã QR bằng app ngân hàng</Text>
                 </View>
               </View>
               <TouchableOpacity
                 style={styles.payOSCloseBtn}
                 onPress={() => setDepositPayOSModalVisible(false)}
                 activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="Đóng"
               >
                 <X size={20} color={BRAND} />
               </TouchableOpacity>
@@ -2447,7 +2119,7 @@ export default function RescueTrackingScreen() {
 
               {depositPayOSData && (
                 <View style={styles.payOSQRCard}>
-                  <Text style={styles.payOSQRInstruction}>Mở app ngân hàng bất kỳ để quét mã QR:</Text>
+                  <Text style={styles.payOSQRInstruction}>Mở app ngân hàng bất kỳ để quét mã</Text>
                   <View style={styles.payOSQRImageWrap}>
                     <Image
                       source={{
@@ -2462,7 +2134,7 @@ export default function RescueTrackingScreen() {
                   </View>
                   <View style={styles.payOSQRStatusRow}>
                     <ActivityIndicator size="small" color={BRAND} />
-                    <Text style={styles.payOSQRStatusText}>Đang chờ bạn quét mã thanh toán...</Text>
+                    <Text style={styles.payOSQRStatusText}>Đang chờ bạn chuyển khoản...</Text>
                   </View>
                 </View>
               )}
@@ -2471,13 +2143,13 @@ export default function RescueTrackingScreen() {
                 <View style={styles.payOSInfoCard}>
                   {depositPayOSData.accountName ? (
                     <View style={styles.payOSInfoRow}>
-                      <Text style={styles.payOSInfoLabel}>Người nhận:</Text>
+                      <Text style={styles.payOSInfoLabel}>Người nhận</Text>
                       <Text style={styles.payOSInfoValBold}>{depositPayOSData.accountName}</Text>
                     </View>
                   ) : null}
                   {depositPayOSData.accountNumber ? (
                     <View style={styles.payOSInfoRow}>
-                      <Text style={styles.payOSInfoLabel}>Số tài khoản:</Text>
+                      <Text style={styles.payOSInfoLabel}>Số tài khoản</Text>
                       <TouchableOpacity
                         style={styles.payOSCopyRow}
                         onPress={() => copyToClipboard(depositPayOSData.accountNumber, 'acc')}
@@ -2492,8 +2164,8 @@ export default function RescueTrackingScreen() {
                     </View>
                   ) : null}
                   <View style={styles.payOSInfoRow}>
-                    <Text style={styles.payOSInfoLabel}>Số tiền:</Text>
-                    <Text style={[styles.payOSInfoValBold, { color: BRAND, fontSize: 16 }]}>
+                    <Text style={styles.payOSInfoLabel}>Số tiền</Text>
+                    <Text style={[styles.payOSInfoValBold, { color: BRAND, fontSize: 17 }]}>
                       {formatVnd(depositPayOSData.amount || data?.depositAmount || 50000)}
                     </Text>
                   </View>
@@ -2503,7 +2175,7 @@ export default function RescueTrackingScreen() {
               {depositPayOSData && (
                 <View style={styles.payOSDescCard}>
                   <View style={styles.payOSDescHeader}>
-                    <Text style={styles.payOSDescLabel}>Nội dung chuyển khoản (bắt buộc):</Text>
+                    <Text style={styles.payOSDescLabel}>Nội dung chuyển khoản (bắt buộc)</Text>
                     <TouchableOpacity
                       style={styles.payOSDescCopyBtn}
                       onPress={() =>
@@ -2523,7 +2195,7 @@ export default function RescueTrackingScreen() {
                     </Text>
                   </View>
                   <Text style={styles.payOSDescNote}>
-                    * Vui lòng giữ đúng nội dung chuyển khoản để hệ thống tự động xác nhận cọc và điều phối Gara.
+                    Giữ đúng nội dung chuyển khoản để hệ thống tự xác nhận tiền cọc.
                   </Text>
                 </View>
               )}
@@ -2531,12 +2203,12 @@ export default function RescueTrackingScreen() {
               <View style={styles.payOSActionGroup}>
                 <View style={styles.payOSAutoStatusBox}>
                   <View style={styles.payOSAutoStatusPulse}>
-                    <ActivityIndicator size="small" color="#16a34a" />
+                    <ActivityIndicator size="small" color={C.positive} />
                   </View>
                   <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={styles.payOSAutoStatusTitle}>Đang tự động ghi nhận chuyển khoản...</Text>
+                    <Text style={styles.payOSAutoStatusTitle}>Đang chờ ngân hàng xác nhận...</Text>
                     <Text style={styles.payOSAutoStatusSub}>
-                      Sau khi chuyển khoản thành công, hệ thống sẽ tự động kích hoạt tìm kiếm Gara ngay lập tức.
+                      Chuyển khoản xong, hệ thống tự xác nhận và bắt đầu tìm gara cho bạn.
                     </Text>
                   </View>
                 </View>
@@ -2546,6 +2218,7 @@ export default function RescueTrackingScreen() {
         </View>
       </Modal>
 
+      {/* ds-ignore-start: modal luồng kéo xe giữ nguyên */}
       {/* ── MODAL XEM ẢNH MINH CHỨNG PHỤ TÙNG TẠI XƯỞNG ── */}
       <Modal
         visible={!!previewEvidencePhotoUrl}
@@ -2827,14 +2500,14 @@ export default function RescueTrackingScreen() {
                 activeOpacity={0.9}
               >
                 <LocateFixed size={18} color="#FFFFFF" strokeWidth={2.5} />
-                <Text style={styles.garageNavRecenterText}>Định vị lại · Bám theo xe</Text>
+                <Text style={styles.garageNavRecenterText}>Bám theo xe của thợ</Text>
               </TouchableOpacity>
             )}
 
             {!garageNav.route && (
               <View style={styles.garageNavLoadingOverlay}>
                 <ActivityIndicator size="large" color={BRAND} />
-                <Text style={styles.garageNavLoadingText}>Đang tính toán lộ trình tối ưu...</Text>
+                <Text style={styles.garageNavLoadingText}>Đang tính lộ trình...</Text>
               </View>
             )}
 
@@ -2888,6 +2561,8 @@ export default function RescueTrackingScreen() {
         </View>
       </Modal>
 
+      {/* ds-ignore-end */}
+
       {/* ── MODAL ĐIỀU HƯỚNG CỨU HỘ TRỰC TIẾP (KHI NHÂN VIÊN ĐANG CHẠY / KÉO XE) ── */}
       <Modal
         visible={liveNavModalVisible}
@@ -2909,16 +2584,18 @@ export default function RescueTrackingScreen() {
           <View style={styles.garageNavHeader}>
             <TouchableOpacity
               style={styles.garageNavBackBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Đóng dẫn đường"
               onPress={() => setLiveNavModalVisible(false)}
               hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
               activeOpacity={0.7}
             >
-              <ArrowLeft size={22} color="#0F172A" strokeWidth={2.4} />
+              <ArrowLeft size={22} color={C.ink} strokeWidth={2.4} />
             </TouchableOpacity>
 
             <View style={{ flex: 1, marginHorizontal: 8 }}>
               <Text style={styles.garageNavHeaderTitle} numberOfLines={1}>
-                {status === 'TOWING' ? 'Theo dõi kéo xe về garage' : 'Theo dõi cứu hộ trực tiếp'}
+                {status === 'TOWING' ? 'Theo dõi kéo xe về gara' : 'Thợ đang đến'}
               </Text>
               <Text style={styles.garageNavHeaderAddr} numberOfLines={1}>
                 {data?.staff?.name
@@ -2933,7 +2610,7 @@ export default function RescueTrackingScreen() {
                 onPress={() => callPhone(data.staff!.phone)}
                 activeOpacity={0.8}
               >
-                <Phone size={15} color="#ffffff" strokeWidth={2.4} />
+                <Phone size={15} color={C.onFill} strokeWidth={2.4} />
                 <Text style={styles.liveNavCallText}>Gọi thợ</Text>
               </TouchableOpacity>
             )}
@@ -2942,14 +2619,14 @@ export default function RescueTrackingScreen() {
           {/* Quick Metrics Bar: Distance & ETA */}
           <View style={styles.garageNavMetricsBar}>
             <View style={styles.garageNavMetricItem}>
-              <Navigation size={16} color="#0284C7" style={{ marginRight: 6 }} />
+              <Navigation size={16} color={C.info} style={{ marginRight: 6 }} />
               <Text style={styles.garageNavMetricVal}>
                 {liveNavTracker.routeInfo ? `${liveNavTracker.routeInfo.distanceKm.toFixed(1)} km` : (routeInfo ? `${routeInfo.distanceKm.toFixed(1)} km` : '-- km')}
               </Text>
             </View>
             <View style={styles.garageNavMetricDivider} />
             <View style={styles.garageNavMetricItem}>
-              <Clock size={16} color="#16A34A" style={{ marginRight: 6 }} />
+              <Clock size={16} color={C.positive} style={{ marginRight: 6 }} />
               <Text style={styles.garageNavMetricVal}>
                 {etaSec != null ? `${Math.max(1, Math.ceil(etaSec / 60))} phút` : (liveNavTracker.routeInfo ? `~${liveNavTracker.routeInfo.durationMin} phút` : (routeInfo ? `~${routeInfo.durationMin} phút` : '-- phút'))}
               </Text>
@@ -3004,16 +2681,16 @@ export default function RescueTrackingScreen() {
               >
                 <Compass
                   size={16}
-                  color={liveNavCameraMode === 'follow' ? '#0284C7' : '#64748B'}
+                  color={liveNavCameraMode === 'follow' ? C.info : C.muted}
                   strokeWidth={2.4}
                 />
                 <Text
                   style={[
                     styles.garageNavModeBtnText,
-                    liveNavCameraMode === 'follow' && { color: '#0284C7', fontWeight: '700' },
+                    liveNavCameraMode === 'follow' && { color: C.info, fontWeight: '700' },
                   ]}
                 >
-                  {liveNavCameraMode === 'follow' ? '3D Xoay xe' : '2D Toàn cảnh'}
+                  {liveNavCameraMode === 'follow' ? 'Bám theo xe' : 'Toàn cảnh'}
                 </Text>
               </TouchableOpacity>
 
@@ -3021,6 +2698,8 @@ export default function RescueTrackingScreen() {
                 style={styles.garageNavNorthBtn}
                 onPress={handleResetNorthLive}
                 activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Xoay bản đồ về hướng bắc"
               >
                 <Text style={styles.garageNavNorthBtnText}>N</Text>
               </TouchableOpacity>
@@ -3036,7 +2715,7 @@ export default function RescueTrackingScreen() {
                 }}
                 activeOpacity={0.9}
               >
-                <LocateFixed size={18} color="#FFFFFF" strokeWidth={2.5} />
+                <LocateFixed size={18} color={C.onFill} strokeWidth={2.5} />
                 <Text style={styles.garageNavRecenterText}>Định vị lại · Bám theo xe</Text>
               </TouchableOpacity>
             )}
@@ -3051,7 +2730,7 @@ export default function RescueTrackingScreen() {
             {liveNavActiveTab === 'STEPS' && (
               <View style={styles.garageNavStepsDrawer}>
                 <Text style={styles.garageNavStepsTitle}>
-                  Lộ trình di chuyển của xe cứu hộ ({(liveNavTracker.route?.steps || route?.steps || []).length} bước):
+                  Lộ trình của thợ ({(liveNavTracker.route?.steps || route?.steps || []).length} bước)
                 </Text>
                 <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
                   {((liveNavTracker.route?.steps || route?.steps || [])).map((step: any, idx: number) => (
@@ -3070,7 +2749,7 @@ export default function RescueTrackingScreen() {
                     </View>
                   ))}
                   {(!(liveNavTracker.route?.steps || route?.steps) || (liveNavTracker.route?.steps || route?.steps || []).length === 0) && (
-                    <Text style={{ fontSize: 13, color: '#64748B', textAlign: 'center', marginVertical: 20 }}>
+                    <Text style={{ fontSize: 13, color: C.muted, textAlign: 'center', marginVertical: 20 }}>
                       Đang lấy dữ liệu các bước chỉ đường...
                     </Text>
                   )}
@@ -3083,7 +2762,7 @@ export default function RescueTrackingScreen() {
           <View style={styles.garageNavFooter}>
             <View style={{ flex: 1 }}>
               <Text style={styles.garageNavFooterHint}>
-                {status === 'TOWING' ? 'Theo dõi xe đang được kéo về xưởng thời gian thực' : 'Theo dõi nhân viên di chuyển tới vị trí của bạn'}
+                {status === 'TOWING' ? 'Theo dõi xe đang được kéo về gara' : 'Theo dõi thợ đang đến chỗ bạn'}
               </Text>
             </View>
           </View>
@@ -3097,295 +2776,197 @@ function SafetyTips() {
   return (
     <View style={styles.tipsCard}>
       <View style={styles.tipsHead}>
-        <Lightbulb size={15} color={AMBER_INK} strokeWidth={2.2} />
-        <Text style={styles.tipsTitle}>Mẹo an toàn khi chờ</Text>
+        <Lightbulb size={18} color={C.warning} strokeWidth={2.2} />
+        <Txt variant="label">Trong lúc chờ, hãy giữ an toàn</Txt>
       </View>
       {SAFETY_TIPS.map((t, i) => (
         <View key={i} style={styles.tipRow}>
           <View style={styles.tipDot} />
-          <Text style={styles.tipText}>{t}</Text>
+          <Txt variant="meta" style={styles.flex1}>
+            {t}
+          </Txt>
         </View>
       ))}
     </View>
   );
 }
 
-const CARD_SHADOW = {
-  shadowColor: '#1c1917',
-  shadowOffset: { width: 0, height: 4 },
-  shadowOpacity: 0.12,
-  shadowRadius: 10,
-  elevation: 4,
-};
+const CARD_SHADOW = E.e1;
 
 const styles = StyleSheet.create({
+  flex1: { flex: 1 },
+  section: { gap: S.md },
+  rowGap: { flexDirection: 'row', gap: S.sm + 2 },
+  card: {
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: R.card,
+    padding: LAYOUT.cardPad,
+    gap: S.md,
+  },
+  waitingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: S.sm,
+    backgroundColor: C.warningBg,
+    borderRadius: R.field,
+    paddingHorizontal: S.md,
+    minHeight: 48,
+  },
+  ruleList: { gap: S.xs, marginTop: S.xs },
+  positiveInk: { color: C.positiveInk },
+  radarRow: { flexDirection: 'row', alignItems: 'center', gap: S.lg },
+  iconBtn: { width: HIT.min, height: HIT.min, alignItems: 'center', justifyContent: 'center' },
+  counterPhotoWrap: { width: '100%', height: 140, borderRadius: R.field, overflow: 'hidden', backgroundColor: C.sunken },
+  counterPhoto: { width: '100%', height: '100%' },
+  counterPhotoRemove: {
+    position: 'absolute',
+    top: S.xs,
+    right: S.xs,
+    width: HIT.min,
+    height: HIT.min,
+    borderRadius: R.pill,
+    backgroundColor: C.scrim,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   root: { flex: 1, backgroundColor: BG },
 
-  mapRegion: { flex: 1, backgroundColor: '#e5e7eb' },
-  map: { flex: 1, backgroundColor: '#e5e7eb' },
+  mapRegion: { flex: 1, backgroundColor: C.border },
+  map: { flex: 1, backgroundColor: C.border },
   mapPlaceholder: { alignItems: 'center', justifyContent: 'center', gap: 10 },
   mapPlaceholderText: { fontSize: 13, fontWeight: '600', color: SUB },
 
-  floatHeader: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 8 },
-  roundBtn: { width: 44, height: 44, borderRadius: 12, backgroundColor: CARD, alignItems: 'center', justifyContent: 'center', ...CARD_SHADOW },
-  locationShareBtn: { height: 44, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: CARD, ...CARD_SHADOW },
+  floatHeader: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: S.sm,
+    paddingHorizontal: LAYOUT.gutter,
+    paddingTop: S.sm,
+  },
+  roundBtn: { width: HIT.min, height: HIT.min, borderRadius: R.pill, backgroundColor: CARD, alignItems: 'center', justifyContent: 'center', ...CARD_SHADOW },
+  locationShareBtn: { height: HIT.min, borderRadius: R.pill, paddingHorizontal: S.lg, flexDirection: 'row', alignItems: 'center', gap: S.xs + 2, backgroundColor: CARD, ...CARD_SHADOW },
   locationShareBtnOn: { backgroundColor: GREEN },
-  locationShareText: { fontSize: 13, fontWeight: '800', color: INK },
-  locationShareTextOn: { color: '#ffffff' },
+  locationShareText: { fontSize: 13, fontWeight: '700', color: INK },
+  locationShareTextOn: { color: C.onFill },
 
   /* Sheet */
   sheet: {
     position: 'absolute', left: 0, right: 0, bottom: 0,
-    backgroundColor: BG, borderTopLeftRadius: 20, borderTopRightRadius: 20,
-    shadowColor: '#1c1917', shadowOffset: { width: 0, height: -6 }, shadowOpacity: 0.12, shadowRadius: 16, elevation: 16,
+    backgroundColor: BG, borderTopLeftRadius: R.sheet, borderTopRightRadius: R.sheet,
+    ...E.e2,
   },
-  handleZone: { alignItems: 'center', paddingTop: 10, paddingBottom: 6 },
-  handle: { width: 40, height: 4, borderRadius: 12, backgroundColor: '#d6d3d1' },
+  handleZone: { alignItems: 'center', justifyContent: 'center', height: HIT.min },
+  handle: { width: 40, height: 5, borderRadius: R.pill, backgroundColor: C.borderStrong },
   // Sheet cao SHEET_MAX nhưng bị dịch xuống DRAG_RANGE khi thu gọn → chừa đủ padding
   // để nội dung luôn cuộn tới đáy dù ở nấc thu gọn.
   scroll: { flex: 1 },
-  sheetBody: { paddingHorizontal: 16, paddingBottom: DRAG_RANGE + 40 },
+  sheetBody: { paddingHorizontal: LAYOUT.gutter, gap: S.lg },
 
   /* Stepper */
-  stepper: { flexDirection: 'row', marginBottom: 18, marginTop: 4 },
+  stepper: { flexDirection: 'row', marginTop: S.xs },
   stepItem: { flex: 1, alignItems: 'center' },
   stepLine: { flexDirection: 'row', alignItems: 'center', width: '100%', justifyContent: 'center', height: 16 },
   stepBar: { flex: 1, height: 3, backgroundColor: LINE, borderRadius: 12 },
   stepBarOn: { backgroundColor: BRAND },
   stepBarHidden: { backgroundColor: 'transparent' },
-  runTrack: { position: 'absolute', top: 6.5, height: 3, borderRadius: 12, backgroundColor: '#fed7aa' },
+  runTrack: { position: 'absolute', top: 6.5, height: 3, borderRadius: 12, backgroundColor: C.accentBorder },
   comet: {
     position: 'absolute', left: 0, top: (3 - COMET) / 2, width: COMET, height: COMET, borderRadius: COMET / 2,
-    backgroundColor: BRAND, shadowColor: BRAND, shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.7, shadowRadius: 4, elevation: 4,
+    backgroundColor: BRAND,
   },
   stepDot: { width: 11, height: 11, borderRadius: 12, backgroundColor: LINE },
   stepDotOn: { backgroundColor: BRAND },
-  stepDotCurrent: { width: 15, height: 15, borderRadius: 12, borderWidth: 3, borderColor: '#fed7aa', backgroundColor: BRAND },
-  stepLabel: { fontSize: 11, color: SUB, marginTop: 6, fontWeight: '600' },
-  stepLabelOn: { color: BRAND, fontWeight: '800' },
+  stepDotCurrent: { width: 15, height: 15, borderRadius: 12, borderWidth: 3, borderColor: C.accentBorder, backgroundColor: BRAND },
+  stepLabel: { fontSize: 13, color: SUB, marginTop: 6, fontWeight: '600' },
+  stepLabelOn: { color: C.accentInk, fontWeight: '700' },
 
-  centerBlock: { alignItems: 'center', paddingTop: 6 },
-  stateIcon: { width: 60, height: 60, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  title: { fontSize: 20, fontWeight: '800', color: INK, marginTop: 12, textAlign: 'center' },
-  subText: { fontSize: 14, fontWeight: '600', color: SUB, textAlign: 'center', marginTop: 6, lineHeight: 20, paddingHorizontal: 8 },
 
   radarWrap: { width: 72, height: 72, alignItems: 'center', justifyContent: 'center' },
   radarRing: { position: 'absolute', width: 44, height: 44, borderRadius: 22, backgroundColor: BRAND },
-  radarCore: { width: 44, height: 44, borderRadius: 22, backgroundColor: BRAND, alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: '#fff4ed' },
+  radarCore: { width: 44, height: 44, borderRadius: 22, backgroundColor: BRAND, alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: C.accentBorder },
 
   /* Buttons */
-  primaryBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, alignSelf: 'stretch',
-    backgroundColor: BRAND, borderRadius: 12, height: 52, marginTop: 20,
-  },
-  primaryText: { fontSize: 16, fontWeight: '800', color: '#ffffff' },
-  dangerBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, alignSelf: 'stretch',
-    borderWidth: 1.5, borderColor: '#fecaca', backgroundColor: DANGER_BG, borderRadius: 12, height: 48, marginTop: 20,
-  },
-  dangerText: { fontSize: 14, fontWeight: '800', color: DANGER },
-  ghostLink: { alignItems: 'center', marginTop: 14, paddingVertical: 8 },
-  ghostLinkText: { fontSize: 14, fontWeight: '700', color: SUB },
-  cancelLinkText: { fontSize: 14, fontWeight: '700', color: DANGER },
 
   /* Status banners */
   statusBanner: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, marginTop: 4,
   },
-  statusText: { fontSize: 14, fontWeight: '800' },
-  enrouteBanner: { backgroundColor: '#eff6ff', flexDirection: 'row', alignItems: 'center' },
-  enrouteLabel: { fontSize: 15, fontWeight: '800', color: '#1d4ed8' },
-  enrouteSub: { fontSize: 13, fontWeight: '600', color: '#3b82f6', marginTop: 2 },
-  etaPill: { backgroundColor: '#1d4ed8', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 6, alignItems: 'center' },
-  etaPillVal: { fontSize: 18, fontWeight: '800', color: '#ffffff' },
-  etaPillUnit: { fontSize: 10, fontWeight: '600', color: '#bfdbfe' },
+  statusText: { fontSize: 15, fontWeight: '700' },
+  etaPill: { backgroundColor: C.info, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 6, alignItems: 'center' },
+  etaPillVal: { fontSize: 17, fontWeight: '700', color: C.onFill, fontVariant: ['tabular-nums'] },
+  etaPillUnit: { fontSize: 13, fontWeight: '600', color: C.infoBorder },
 
   /* Peer — bố cục phẳng, phân tách bằng đường kẻ (không dùng card) */
-  peerBlock: {},
-  hr: { height: StyleSheet.hairlineWidth, backgroundColor: LINE, marginVertical: 16 },
-  peerHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  avatar: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  avatarDark: { backgroundColor: INK },
-  avatarBrand: { backgroundColor: '#0f766e' },
-  avatarText: { color: '#ffffff', fontSize: 18, fontWeight: '800' },
-  peerNameRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  peerName: { fontSize: 15, fontWeight: '800', color: INK },
-  peerMeta: { fontSize: 12, fontWeight: '600', color: SUB },
-  peerSubDetail: { fontSize: 12, fontWeight: '500', color: SUB, marginTop: 4, lineHeight: 17 },
-  addressRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 4 },
-  peerAddressText: { flex: 1, fontSize: 12, fontWeight: '500', color: SUB, lineHeight: 17 },
-  dot: { fontSize: 12, color: '#d6d3d1' },
-  metaLine: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 5 },
-  ratingChip: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  ratingVal: { fontSize: 13, fontWeight: '800', color: AMBER_INK },
-  ratingCnt: { fontSize: 12, fontWeight: '600', color: SUB },
-  noRating: { fontSize: 12, fontWeight: '600', color: '#a8a29e' },
-  verifyBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: '#dcfce7', paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 8 },
-  verifyText: { fontSize: 10.5, fontWeight: '800', color: '#15803d' },
-  plate: { fontSize: 12, fontWeight: '800', color: INK, backgroundColor: FIELD, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8 },
 
-  assigningRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 2 },
-  assigningText: { fontSize: 13, fontWeight: '600', color: SUB },
+  assigningRow: { flexDirection: 'row', alignItems: 'center', gap: S.sm + 2, minHeight: 48 },
 
   /* Hàng hành động: Nhắn tin | Gọi miễn phí | Gọi */
-  actionRow: { flexDirection: 'row', alignItems: 'center', marginTop: 14 },
-  action: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 4 },
-  actionText: { fontSize: 13.5, fontWeight: '800' },
-  actionSep: { width: StyleSheet.hairlineWidth, height: 18, backgroundColor: '#d6d3d1' },
-  actionDisabled: { opacity: 0.4 },
 
   /* Fee */
-  feeCard: { backgroundColor: CARD, borderWidth: 1, borderColor: LINE, borderRadius: 12, padding: 14, marginTop: 12 },
-  feeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
-  feeLabel: { fontSize: 14, fontWeight: '600', color: SUB },
-  feeVal: { fontSize: 14, fontWeight: '800', color: INK },
-  feeNote: { fontSize: 12, fontWeight: '600', color: SUB, marginTop: 2, lineHeight: 16 },
 
   /* Safety tips */
-  tipsCard: { backgroundColor: AMBER_BG, borderRadius: 12, padding: 14, marginTop: 16 },
-  tipsHead: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8 },
-  tipsTitle: { fontSize: 13, fontWeight: '800', color: AMBER_INK },
-  tipRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 4 },
+  tipsCard: { backgroundColor: AMBER_BG, borderRadius: R.field, padding: S.md, gap: S.xs },
+  tipsHead: { flexDirection: 'row', alignItems: 'center', gap: S.sm, marginBottom: S.xs },
+  tipRow: { flexDirection: 'row', alignItems: 'flex-start', gap: S.sm },
   tipDot: { width: 5, height: 5, borderRadius: 12, backgroundColor: AMBER_INK, marginTop: 7 },
-  tipText: { flex: 1, fontSize: 13, fontWeight: '600', color: '#92400e', lineHeight: 18 },
 
-  ghostBtn: {
-    height: 48,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: LINE,
-  },
-  ghostText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: INK,
-  },
 
   /* Counter bom & Modal */
-  counterSubmittedBox: {
-    backgroundColor: '#fef3c7',
-    borderWidth: 1,
-    borderColor: '#fde68a',
-    borderRadius: 12,
-    padding: 14,
-    alignItems: 'center',
-  },
-  counterSubmittedTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#92400e',
-    marginBottom: 4,
-  },
-  counterSubmittedText: {
-    fontSize: 13,
-    color: '#78350f',
-    fontStyle: 'italic',
-    textAlign: 'center',
-    marginBottom: 6,
-  },
-  counterSubmittedSub: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#b45309',
-  },
-  counterBtn: {
-    backgroundColor: '#dc2626',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    height: 48,
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    shadowColor: '#dc2626',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  counterBtnText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '800',
-  },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: C.scrim,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
   modalCard: {
     width: '100%',
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    padding: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 10,
-    elevation: 8,
+    backgroundColor: C.surface,
+    borderRadius: R.sheet,
+    padding: S.xl,
+    gap: S.md,
+    ...E.e3,
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 10,
-  },
-  modalTitle: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: INK,
-  },
-  modalSub: {
-    fontSize: 13,
-    color: SUB,
-    lineHeight: 18,
-    marginBottom: 12,
   },
   modalInput: {
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: LINE,
-    borderRadius: 10,
-    padding: 12,
-    fontSize: 14,
+    borderRadius: R.field,
+    padding: S.md,
+    fontSize: 16,
     color: INK,
     minHeight: 90,
     textAlignVertical: 'top',
-    backgroundColor: '#f9fafb',
-  },
-  modalBtn: {
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modalBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
+    backgroundColor: C.ground,
   },
 
   /* PayOS Deposit VietQR Modal Styles */
   payOSOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.7)',
+    backgroundColor: C.scrim,
     justifyContent: 'flex-end',
   },
   payOSModalContainer: {
-    backgroundColor: '#ffffff',
+    backgroundColor: C.surface,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     borderWidth: 1.5,
-    borderColor: '#fed7aa',
+    borderColor: C.accentBorder,
     maxHeight: '90%',
     paddingBottom: 24,
     ...Platform.select({
-      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: -6 }, shadowOpacity: 0.15, shadowRadius: 16 },
+      ios: { shadowColor: C.shadow, shadowOffset: { width: 0, height: -6 }, shadowOpacity: 0.15, shadowRadius: 16 },
       android: { elevation: 16 },
     }),
   },
@@ -3396,7 +2977,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 16,
     borderBottomWidth: 1,
-    borderBottomColor: '#fed7aa',
+    borderBottomColor: C.accentBorder,
   },
   payOSIconPill: {
     width: 36,
@@ -3407,12 +2988,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   payOSHeaderTitle: {
-    fontSize: 16.5,
-    fontWeight: '800',
+    fontSize: 17,
+    fontWeight: '700',
     color: INK,
   },
   payOSHeaderSub: {
-    fontSize: 12,
+    fontSize: 13,
     color: SUB,
     marginTop: 1,
   },
@@ -3420,9 +3001,9 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#fff7ed',
+    backgroundColor: C.accentSoft,
     borderWidth: 1,
-    borderColor: '#fed7aa',
+    borderColor: C.accentBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3431,28 +3012,27 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   payOSAmountBox: {
-    backgroundColor: '#fff7ed',
+    backgroundColor: C.accentSoft,
     borderRadius: 16,
     padding: 16,
     alignItems: 'center',
     borderWidth: 1.5,
-    borderColor: '#fed7aa',
+    borderColor: C.accentBorder,
   },
   payOSAmountLabel: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
-    color: '#9a3412',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    color: C.accentInk,
   },
   payOSAmountValue: {
-    fontSize: 26,
-    fontWeight: '900',
+    fontSize: 22,
+    fontWeight: '700',
     color: BRAND,
     marginTop: 4,
+    fontVariant: ['tabular-nums'],
   },
   payOSQRCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: C.surface,
     borderRadius: 20,
     padding: 16,
     alignItems: 'center',
@@ -3470,12 +3050,12 @@ const styles = StyleSheet.create({
     width: 220,
     height: 220,
     borderRadius: 16,
-    backgroundColor: '#f8fafc',
+    backgroundColor: C.ground,
     padding: 8,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: C.border,
   },
   payOSQRImage: {
     width: '100%',
@@ -3486,23 +3066,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginTop: 14,
-    backgroundColor: '#fff7ed',
+    backgroundColor: C.accentSoft,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 20,
   },
   payOSQRStatusText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: BRAND,
   },
   payOSInfoCard: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: C.ground,
     borderRadius: 16,
     padding: 14,
     gap: 10,
     borderWidth: 1,
-    borderColor: '#f1f5f9',
+    borderColor: C.border,
   },
   payOSInfoRow: {
     flexDirection: 'row',
@@ -3515,38 +3095,38 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   payOSInfoValBold: {
-    fontSize: 13.5,
-    fontWeight: '800',
+    fontSize: 13,
+    fontWeight: '700',
     color: INK,
   },
   payOSInfoValMono: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
     color: INK,
-    letterSpacing: 0.5,
+    
   },
   payOSCopyRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#ffffff',
+    backgroundColor: C.surface,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: C.border,
   },
   copyTip: {
-    fontSize: 11,
+    fontSize: 13,
     fontWeight: '700',
     color: BRAND,
   },
   payOSDescCard: {
-    backgroundColor: '#fffbeb',
+    backgroundColor: C.warningBg,
     borderRadius: 14,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#fef08a',
+    borderColor: C.warningBorder,
     gap: 8,
   },
   payOSDescHeader: {
@@ -3555,39 +3135,39 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   payOSDescLabel: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
-    color: '#854d0e',
+    color: C.warningInk,
     flex: 1,
   },
   payOSDescCopyBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#ffffff',
+    backgroundColor: C.surface,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#fef08a',
+    borderColor: C.warningBorder,
   },
   payOSDescBox: {
-    backgroundColor: '#ffffff',
+    backgroundColor: C.surface,
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#fde047',
+    borderColor: C.warningBorder,
   },
   payOSDescText: {
-    fontSize: 14,
-    fontWeight: '900',
+    fontSize: 15,
+    fontWeight: '700',
     color: INK,
-    letterSpacing: 0.3,
+    
   },
   payOSDescNote: {
-    fontSize: 11.5,
-    color: '#a16207',
+    fontSize: 13,
+    color: C.warningInk,
     lineHeight: 16,
   },
   payOSActionGroup: {
@@ -3595,9 +3175,9 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   payOSAutoStatusBox: {
-    backgroundColor: '#f0fdf4',
+    backgroundColor: C.positiveBg,
     borderWidth: 1.5,
-    borderColor: '#bbf7d0',
+    borderColor: C.positiveBorder,
     borderRadius: 16,
     padding: 14,
     flexDirection: 'row',
@@ -3607,22 +3187,23 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: '#dcfce7',
+    backgroundColor: C.positiveBg,
     justifyContent: 'center',
     alignItems: 'center',
   },
   payOSAutoStatusTitle: {
-    fontSize: 13.5,
-    fontWeight: '800',
-    color: '#15803d',
+    fontSize: 13,
+    fontWeight: '700',
+    color: C.positive,
   },
   payOSAutoStatusSub: {
-    fontSize: 11.5,
-    color: '#166534',
+    fontSize: 13,
+    color: C.positiveInk,
     marginTop: 2,
     lineHeight: 16,
   },
   // ── ESTIMATED TIME CARD ──
+  // ds-ignore-start: style luồng kéo xe giữ nguyên
   estimatedCard: {
     backgroundColor: '#F0F9FF',
     borderWidth: 1.5,
@@ -3638,16 +3219,16 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   estimatedTitle: {
-    fontSize: 12,
-    fontWeight: '900',
+    fontSize: 13,
+    fontWeight: '800',
     color: '#0369A1',
-    letterSpacing: 0.3,
   },
   estimatedTimeVal: {
     fontSize: 18,
     fontWeight: '900',
     color: '#0284C7',
     marginBottom: 4,
+    fontVariant: ['tabular-nums'],
   },
   estimatedSub: {
     fontSize: 12,
@@ -3664,11 +3245,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 16,
     marginTop: 10,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
   },
   garageDirectionsText: {
     fontSize: 13.5,
@@ -3718,6 +3294,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: '#b45309',
+    fontVariant: ['tabular-nums'],
   },
   pendingPackageTotalRow: {
     flexDirection: 'row',
@@ -3737,6 +3314,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '900',
     color: '#ea580c',
+    fontVariant: ['tabular-nums'],
   },
   pendingItemHeader: {
     flexDirection: 'row',
@@ -3745,10 +3323,9 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   pendingItemHeadText: {
-    fontSize: 12,
-    fontWeight: '900',
+    fontSize: 14,
+    fontWeight: '800',
     color: '#b45309',
-    letterSpacing: 0.3,
   },
   pendingItemSub: {
     fontSize: 12,
@@ -3762,7 +3339,7 @@ const styles = StyleSheet.create({
   },
   pendingItemRejectBtn: {
     flex: 1,
-    height: 40,
+    height: 48,
     borderRadius: 10,
     backgroundColor: '#ffffff',
     borderWidth: 1,
@@ -3777,7 +3354,7 @@ const styles = StyleSheet.create({
   },
   pendingItemApproveBtn: {
     flex: 1.6,
-    height: 40,
+    height: 48,
     borderRadius: 10,
     backgroundColor: '#16a34a',
     justifyContent: 'center',
@@ -3799,10 +3376,9 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   resolvedItemsHeader: {
-    fontSize: 11.5,
+    fontSize: 13,
     fontWeight: '800',
-    color: '#64748B',
-    letterSpacing: 0.5,
+    color: '#475569',
     marginBottom: 8,
   },
   resolvedItemCard: {
@@ -3826,6 +3402,7 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '800',
     color: '#EA580C',
+    fontVariant: ['tabular-nums'],
   },
   resolvedItemNote: {
     fontSize: 11,
@@ -3974,6 +3551,7 @@ const styles = StyleSheet.create({
   confirmModalSummaryPrice: {
     fontSize: 15,
     fontWeight: '900',
+    fontVariant: ['tabular-nums'],
   },
   confirmModalActionsRow: {
     flexDirection: 'row',
@@ -4005,21 +3583,22 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#FFFFFF',
   },
+  // ds-ignore-end
   // ── IN-APP GARAGE NAVIGATION MODAL STYLES ──
   garageNavContainer: {
     flex: 1,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: C.ground,
   },
   garageNavHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
     paddingVertical: 12,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: C.surface,
     borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
+    borderBottomColor: C.border,
     elevation: 3,
-    shadowColor: '#000',
+    shadowColor: C.shadow,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
@@ -4028,25 +3607,25 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: '#F1F5F9',
+    backgroundColor: C.sunken,
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: C.border,
   },
   garageNavHeaderTitle: {
     fontSize: 15,
-    fontWeight: '800',
-    color: '#0F172A',
+    fontWeight: '700',
+    color: C.ink,
   },
   garageNavHeaderAddr: {
-    fontSize: 12,
-    color: '#64748B',
+    fontSize: 13,
+    color: C.muted,
     marginTop: 1,
   },
   garageNavPillGroup: {
     flexDirection: 'row',
-    backgroundColor: '#F1F5F9',
+    backgroundColor: C.sunken,
     borderRadius: 10,
     padding: 3,
     gap: 3,
@@ -4057,62 +3636,63 @@ const styles = StyleSheet.create({
     borderRadius: 7,
   },
   garageNavPillActive: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: C.surface,
     elevation: 1,
-    shadowColor: '#000',
+    shadowColor: C.shadow,
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.1,
     shadowRadius: 2,
   },
   garageNavPillText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
-    color: '#64748B',
+    color: C.muted,
   },
   garageNavPillTextActive: {
-    color: '#EA580C',
+    color: C.accent,
   },
   garageNavMetricsBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: C.surface,
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
+    borderBottomColor: C.border,
   },
   garageNavMetricItem: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   garageNavMetricVal: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#0F172A',
+    fontSize: 15,
+    fontWeight: '700',
+    color: C.ink,
+    fontVariant: ['tabular-nums'],
   },
   garageNavMetricDivider: {
     width: 1,
     height: 18,
-    backgroundColor: '#CBD5E1',
+    backgroundColor: C.borderStrong,
     marginHorizontal: 12,
   },
   garageNavToggleTabBtn: {
     marginLeft: 'auto',
-    backgroundColor: '#EFF6FF',
+    backgroundColor: C.infoBg,
     borderWidth: 1,
-    borderColor: '#BFDBFE',
+    borderColor: C.infoBorder,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 8,
   },
   garageNavToggleTabText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
-    color: '#2563EB',
+    color: C.info,
   },
   garageNavLoadingOverlay: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(255,255,255,0.75)',
+    backgroundColor: C.scrim,
     justifyContent: 'center',
     alignItems: 'center',
     zIndex: 20,
@@ -4121,7 +3701,7 @@ const styles = StyleSheet.create({
   garageNavLoadingText: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#334155',
+    color: C.muted,
   },
   garageNavStepsDrawer: {
     position: 'absolute',
@@ -4129,21 +3709,21 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     height: 320,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: C.surface,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     padding: 16,
     elevation: 10,
-    shadowColor: '#000',
+    shadowColor: C.shadow,
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.15,
     shadowRadius: 8,
     zIndex: 15,
   },
   garageNavStepsTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#0F172A',
+    fontSize: 15,
+    fontWeight: '700',
+    color: C.ink,
     marginBottom: 12,
   },
   garageNavStepRow: {
@@ -4151,32 +3731,32 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
+    borderBottomColor: C.border,
   },
   garageNavStepNumCircle: {
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: '#F1F5F9',
+    backgroundColor: C.sunken,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 10,
     marginTop: 2,
   },
   garageNavStepNumText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#475569',
+    fontSize: 13,
+    fontWeight: '700',
+    color: C.muted,
   },
   garageNavStepInstruction: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '700',
-    color: '#1E293B',
+    color: C.ink,
     lineHeight: 18,
   },
   garageNavStepDistance: {
-    fontSize: 12,
-    color: '#64748B',
+    fontSize: 13,
+    color: C.muted,
     marginTop: 2,
   },
   garageNavFooter: {
@@ -4185,13 +3765,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingVertical: 10,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: C.surface,
     borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
+    borderTopColor: C.border,
   },
   garageNavFooterHint: {
-    fontSize: 12,
-    color: '#64748B',
+    fontSize: 13,
+    color: C.muted,
   },
   garageNavExtBtn: {
     flexDirection: 'row',
@@ -4199,12 +3779,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
-    backgroundColor: '#F1F5F9',
+    backgroundColor: C.sunken,
   },
   garageNavExtBtnText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
-    color: '#475569',
+    color: C.muted,
   },
   garageNavFloatingControls: {
     position: 'absolute',
@@ -4219,40 +3799,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    backgroundColor: C.scrim,
     paddingVertical: 7,
     paddingHorizontal: 12,
     borderRadius: 20,
-    shadowColor: '#000',
+    shadowColor: C.shadow,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.15,
     shadowRadius: 4,
     elevation: 3,
   },
   garageNavModeBtnText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
-    color: '#334155',
+    color: C.muted,
   },
   garageNavNorthBtn: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    backgroundColor: C.scrim,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000',
+    shadowColor: C.shadow,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.15,
     shadowRadius: 4,
     elevation: 3,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: C.border,
   },
   garageNavNorthBtnText: {
     fontSize: 13,
-    fontWeight: '800',
-    color: '#EF4444',
+    fontWeight: '700',
+    color: C.negative,
   },
   garageNavRecenterBtn: {
     position: 'absolute',
@@ -4261,11 +3841,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#0284C7',
+    backgroundColor: C.info,
     paddingVertical: 10,
     paddingHorizontal: 18,
     borderRadius: 24,
-    shadowColor: '#0284C7',
+    shadowColor: C.shadow,
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.35,
     shadowRadius: 5,
@@ -4273,7 +3853,7 @@ const styles = StyleSheet.create({
     zIndex: 11,
   },
   garageNavRecenterText: {
-    color: '#FFFFFF',
+    color: C.onFill,
     fontSize: 13,
     fontWeight: '700',
   },
@@ -4281,33 +3861,33 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#0284C7',
+    backgroundColor: C.info,
     paddingVertical: 5,
     paddingHorizontal: 10,
     borderRadius: 14,
-    shadowColor: '#0284C7',
+    shadowColor: C.shadow,
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.2,
     shadowRadius: 2,
     elevation: 2,
   },
   liveNavBannerBtnText: {
-    color: '#ffffff',
-    fontSize: 12,
+    color: C.onFill,
+    fontSize: 13,
     fontWeight: '700',
   },
   liveNavCallBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#16A34A',
+    backgroundColor: C.positive,
     paddingVertical: 6,
     paddingHorizontal: 12,
     borderRadius: 16,
   },
   liveNavCallText: {
-    color: '#ffffff',
-    fontSize: 12,
+    color: C.onFill,
+    fontSize: 13,
     fontWeight: '700',
   },
   mainMapFloatingControls: {

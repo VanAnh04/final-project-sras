@@ -123,8 +123,9 @@ function CustomTabBar({ state, descriptors, navigation, emitter, navigateToTab }
             }
           };
 
-          const iconColor = isFocused ? '#ffffff' : '#64748b';
-          const iconSize = 19;
+          // Giống thanh tab của nhân viên: tab đang chọn sáng icon + chữ màu cam, không có nền.
+          const iconColor = isFocused ? '#ea580c' : '#64748b';
+          const iconSize = 22;
 
           return (
             <TouchableOpacity
@@ -138,7 +139,7 @@ function CustomTabBar({ state, descriptors, navigation, emitter, navigateToTab }
               activeOpacity={0.8}
               style={styles.tabItemWrapper}
             >
-              <View style={[styles.iconPill, isFocused && styles.activeIconPill]}>
+              <View style={styles.iconWrapper}>
                 {config.icon({ color: iconColor, size: iconSize })}
                 {config.badge ? (
                   <View style={styles.badge}>
@@ -231,33 +232,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 3,
   },
-  iconPill: {
-    width: 48,
-    height: 28,
-    borderRadius: 14,
+  iconWrapper: {
+    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
   },
-  activeIconPill: {
-    backgroundColor: '#ea580c',
-    ...Platform.select({
-      ios: {
-        shadowColor: '#ea580c',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.3,
-        shadowRadius: 3,
-      },
-      android: {
-        elevation: 3,
-      },
-    }),
-  },
   tabLabel: {
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: '600',
     color: '#64748b',
-    marginTop: 3,
+    marginTop: 4,
     textAlign: 'center',
   },
   activeTabLabel: {
@@ -266,8 +251,8 @@ const styles = StyleSheet.create({
   },
   badge: {
     position: 'absolute',
-    top: -5,
-    right: 2,
+    top: -4,
+    right: -10,
     minWidth: 16,
     height: 16,
     borderRadius: 8,

@@ -21,11 +21,11 @@ export const CALLABLE_STATUSES: readonly string[] = [
 export const canFreeCall = (status?: string | null): boolean =>
   !!status && CALLABLE_STATUSES.includes(status);
 
-/** Nhãn hiển thị cho vai của đối phương trong cuộc gọi. */
+/** Nhãn hiển thị cho vai của đối phương (cuộc gọi, hộp thư, màn chat) — thuật ngữ theo design-system §8. */
 export const PEER_LABEL: Record<ChatPeer, string> = {
   CUSTOMER: 'Khách hàng',
   GARAGE: 'Chủ gara',
-  STAFF: 'Nhân viên cứu hộ',
+  STAFF: 'Thợ cứu hộ',
 };
 
 /** Giây → "mm:ss" (phút có thể lớn hơn 59 với cuộc gọi dài). */

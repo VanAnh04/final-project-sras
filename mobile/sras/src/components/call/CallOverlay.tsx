@@ -1,18 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Image, Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { useEffect, useState } from 'react';
+import { Image, Modal, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronDown, Mic, MicOff, Phone, PhoneOff } from 'lucide-react-native';
 import { resolveFileUrl } from '../../api/axiosClient';
 import { useAuth } from '../../contexts/AuthContext';
 import { callManager, useCallState, type CallUiState } from '../../realtime/callManager';
 import { PEER_LABEL, formatDuration } from '../../utils/call';
+import { C, CALL, E, HIT, MAX_FONT_SCALE, R, S, T } from '@/theme/tokens';
+import { avatarTint, initialOf } from '../chat/chatUi';
 import CallEngine from './CallEngine';
-
-const BRAND = '#ea580c';
-const BRAND_DARK = '#c2410c';
-const GREEN = '#16a34a';
-const RED = '#dc2626';
 
 /** Số giây đã nói chuyện, cập nhật mỗi giây từ lúc `connectedAt` có giá trị. */
 function useElapsedSeconds(connectedAt: number | null): number {
@@ -46,29 +42,49 @@ function statusLine(s: CallUiState, elapsed: number): string {
   }
 }
 
+type RoundTone = 'neutral' | 'on' | 'accept' | 'decline';
+
+const ROUND_FILL: Record<RoundTone, { bg: string; pressed: string; icon: string }> = {
+  neutral: { bg: CALL.raised, pressed: CALL.raisedPressed, icon: CALL.text },
+  // Nút đang bật (mic đã tắt): đảo màu để nhìn là biết ngay.
+  on: { bg: CALL.text, pressed: C.skeleton, icon: CALL.ground },
+  accept: { bg: CALL.accept, pressed: CALL.acceptPressed, icon: CALL.text },
+  decline: { bg: CALL.decline, pressed: CALL.declinePressed, icon: CALL.text },
+};
+
 function RoundButton({
   label,
   onPress,
-  background,
-  children,
+  tone = 'neutral',
+  size = 64,
+  selected,
+  icon: Icon,
 }: {
   label: string;
   onPress: () => void;
-  background: string;
-  children: ReactNode;
+  tone?: RoundTone;
+  size?: number;
+  selected?: boolean;
+  icon: typeof Phone;
 }) {
+  const fill = ROUND_FILL[tone];
   return (
     <View style={styles.btnWrap}>
-      <TouchableOpacity
-        style={[styles.btn, { backgroundColor: background }]}
+      <Pressable
         onPress={onPress}
-        activeOpacity={0.8}
         accessibilityRole="button"
         accessibilityLabel={label}
+        accessibilityState={selected != null ? { selected } : undefined}
+        style={({ pressed }) => [
+          styles.btn,
+          { width: size, height: size, borderRadius: size / 2, backgroundColor: pressed ? fill.pressed : fill.bg },
+        ]}
       >
-        {children}
-      </TouchableOpacity>
-      <Text style={styles.btnLabel}>{label}</Text>
+        <Icon size={Math.round(size * 0.42)} color={fill.icon} strokeWidth={2.2} />
+      </Pressable>
+      <Text style={styles.btnLabel} maxFontSizeMultiplier={MAX_FONT_SCALE} numberOfLines={1}>
+        {label}
+      </Text>
     </View>
   );
 }
@@ -96,8 +112,10 @@ export default function CallOverlay() {
 
   const avatar = resolveFileUrl(state.peerAvatarUrl);
   const showAvatarImage = !!avatar && failedAvatar !== avatar;
-  const initial = (state.peerName.trim()[0] || '?').toUpperCase();
+  const tint = avatarTint(state.peerName);
   const inCall = state.phase === 'outgoing' || state.phase === 'connecting' || state.phase === 'active';
+  const talking = state.phase === 'active' && !state.reconnecting;
+  const status = statusLine(state, elapsed);
 
   return (
     <>
@@ -108,7 +126,7 @@ export default function CallOverlay() {
         visible={visible}
         animationType="fade"
         // iOS: kiểu mặc định `fullScreen` gỡ màn hình bên dưới khỏi cửa sổ → WebView ẩn (engine WebRTC) bị WebKit coi là
-        // "không hiển thị" và không chạy tiếp. `overFullScreen` giữ màn dưới trong cửa sổ (màn gọi vẫn phủ kín bằng nền gradient).
+        // "không hiển thị" và không chạy tiếp. `overFullScreen` giữ màn dưới trong cửa sổ (màn gọi vẫn phủ kín bằng nền tối).
         presentationStyle="overFullScreen"
         statusBarTranslucent
         onRequestClose={() => {
@@ -116,41 +134,48 @@ export default function CallOverlay() {
           if (state.phase !== 'incoming') callManager.setMinimized(true);
         }}
       >
-        <LinearGradient
-          colors={[BRAND, BRAND_DARK]}
-          style={[styles.screen, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 32 }]}
-        >
+        <StatusBar barStyle="light-content" />
+        <View style={[styles.screen, { paddingTop: insets.top + S.lg, paddingBottom: insets.bottom + S.xxl }]}>
+          {/* Ngữ cảnh: gọi qua app (không lộ số), thuộc đơn nào */}
           <View style={styles.header}>
-            <Text style={styles.brand}>Cuộc gọi thoại miễn phí · SRAS</Text>
-            {!!state.rescueCode && <Text style={styles.code}>Đơn {state.rescueCode}</Text>}
+            <Text style={styles.headerText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Cuộc gọi miễn phí qua SRAS
+            </Text>
+            {!!state.rescueCode && (
+              <Text style={styles.headerCode} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                Đơn #{state.rescueCode}
+              </Text>
+            )}
           </View>
 
+          {/* Câu hỏi của màn: đang nói với ai, cuộc gọi đang ở bước nào */}
           <View style={styles.center}>
             {showAvatarImage ? (
               <Image source={{ uri: avatar }} style={styles.avatar} onError={() => setFailedAvatar(avatar ?? null)} />
             ) : (
-              <View style={[styles.avatar, styles.avatarFallback]}>
-                <Text style={styles.avatarInitial}>{initial}</Text>
+              <View style={[styles.avatar, styles.avatarFallback, { backgroundColor: tint.bg }]}>
+                <Text style={[styles.avatarInitial, { color: tint.ink }]} allowFontScaling={false}>
+                  {initialOf(state.peerName)}
+                </Text>
               </View>
             )}
-            <Text style={styles.name} numberOfLines={2}>
+            <Text style={styles.name} numberOfLines={2} accessibilityRole="header">
               {state.peerName}
             </Text>
             {!!state.peerRole && <Text style={styles.role}>{PEER_LABEL[state.peerRole]}</Text>}
-            <Text style={[styles.status, state.phase === 'active' && !state.reconnecting && styles.timer]}>
-              {statusLine(state, elapsed)}
+            <Text
+              style={[styles.status, talking && styles.timer, state.reconnecting && styles.statusWarn]}
+              accessibilityLiveRegion="polite"
+            >
+              {status}
             </Text>
           </View>
 
           <View style={styles.actions}>
             {state.phase === 'incoming' && (
               <>
-                <RoundButton label="Từ chối" background={RED} onPress={() => callManager.reject()}>
-                  <PhoneOff size={30} color="#ffffff" strokeWidth={2.4} />
-                </RoundButton>
-                <RoundButton label="Nghe" background={GREEN} onPress={() => callManager.accept()}>
-                  <Phone size={30} color="#ffffff" strokeWidth={2.4} />
-                </RoundButton>
+                <RoundButton label="Từ chối" tone="decline" size={76} icon={PhoneOff} onPress={() => callManager.reject()} />
+                <RoundButton label="Nghe" tone="accept" size={76} icon={Phone} onPress={() => callManager.accept()} />
               </>
             )}
 
@@ -158,42 +183,36 @@ export default function CallOverlay() {
               <>
                 <RoundButton
                   label={state.muted ? 'Bật mic' : 'Tắt mic'}
-                  background={state.muted ? '#ffffff' : 'rgba(255,255,255,0.22)'}
+                  tone={state.muted ? 'on' : 'neutral'}
+                  selected={state.muted}
+                  icon={state.muted ? MicOff : Mic}
                   onPress={() => callManager.toggleMute()}
-                >
-                  {state.muted ? (
-                    <MicOff size={28} color={BRAND_DARK} strokeWidth={2.4} />
-                  ) : (
-                    <Mic size={28} color="#ffffff" strokeWidth={2.4} />
-                  )}
-                </RoundButton>
-                <RoundButton
-                  label="Thu nhỏ"
-                  background="rgba(255,255,255,0.22)"
-                  onPress={() => callManager.setMinimized(true)}
-                >
-                  <ChevronDown size={30} color="#ffffff" strokeWidth={2.4} />
-                </RoundButton>
-                <RoundButton label="Kết thúc" background={RED} onPress={() => callManager.hangup()}>
-                  <PhoneOff size={30} color="#ffffff" strokeWidth={2.4} />
-                </RoundButton>
+                />
+                <RoundButton label="Kết thúc" tone="decline" size={76} icon={PhoneOff} onPress={() => callManager.hangup()} />
+                <RoundButton label="Thu nhỏ" icon={ChevronDown} onPress={() => callManager.setMinimized(true)} />
               </>
             )}
           </View>
-        </LinearGradient>
+        </View>
       </Modal>
 
       {/* Thanh thu nhỏ: chạm để quay lại màn gọi. */}
       {showBar && (
         <Pressable
           onPress={() => callManager.setMinimized(false)}
-          style={[styles.bar, { top: insets.top + 6 }]}
+          style={({ pressed }) => [styles.bar, { top: insets.top + S.sm }, pressed && styles.barPressed]}
           accessibilityRole="button"
-          accessibilityLabel="Quay lại cuộc gọi"
+          accessibilityLabel={`Quay lại cuộc gọi với ${state.peerName}, ${status}`}
         >
-          <View style={styles.barDot} />
-          <Text style={styles.barText} numberOfLines={1}>
-            {state.peerName} · {statusLine(state, elapsed)}
+          <View style={[styles.barDot, state.reconnecting && styles.barDotWarn]} />
+          <Text style={styles.barName} numberOfLines={1} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+            {state.peerName}
+          </Text>
+          <Text style={styles.barStatus} numberOfLines={1} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+            {status}
+          </Text>
+          <Text style={styles.barAction} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+            Mở
           </Text>
         </Pressable>
       )}
@@ -202,54 +221,49 @@ export default function CallOverlay() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, paddingHorizontal: 24, justifyContent: 'space-between' },
+  // Nền tối phẳng: không gradient; tách lớp bằng độ sáng (raised) chứ không bằng viền/bóng.
+  screen: { flex: 1, backgroundColor: CALL.ground, paddingHorizontal: S.xl, justifyContent: 'space-between' },
 
-  header: { alignItems: 'center', gap: 4 },
-  brand: { color: '#ffffff', fontSize: 13.5, fontWeight: '700', letterSpacing: 0.2 },
-  code: { color: '#ffedd5', fontSize: 12.5, fontWeight: '600' },
+  header: { alignItems: 'center', gap: 2 },
+  headerText: { ...T.meta, color: CALL.muted },
+  headerCode: { ...T.label, color: CALL.text, fontVariant: ['tabular-nums'] },
 
-  center: { alignItems: 'center', paddingHorizontal: 8 },
-  // Viền trắng để avatar nổi trên nền cam.
-  avatar: { width: 112, height: 112, borderRadius: 56, borderWidth: 3, borderColor: 'rgba(255,255,255,0.85)' },
-  avatarFallback: { backgroundColor: 'rgba(255,255,255,0.22)', alignItems: 'center', justifyContent: 'center' },
-  avatarInitial: { color: '#ffffff', fontSize: 44, fontWeight: '800' },
-  name: { marginTop: 20, color: '#ffffff', fontSize: 26, fontWeight: '800', textAlign: 'center' },
-  role: { marginTop: 6, color: '#ffedd5', fontSize: 15, fontWeight: '600' },
-  status: { marginTop: 18, color: '#ffedd5', fontSize: 18, fontWeight: '600', textAlign: 'center' },
-  timer: { color: '#ffffff', fontSize: 22, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  center: { alignItems: 'center', paddingHorizontal: S.sm },
+  avatar: { width: 120, height: 120, borderRadius: 60, backgroundColor: CALL.raised },
+  avatarFallback: { alignItems: 'center', justifyContent: 'center' },
+  avatarInitial: { fontSize: 48, lineHeight: 56, fontWeight: '700' },
+  name: { ...T.title, fontSize: 26, lineHeight: 32, marginTop: S.xl, color: CALL.text, textAlign: 'center' },
+  role: { ...T.body, marginTop: S.xs, color: CALL.muted },
+  status: { ...T.heading, marginTop: S.lg, color: CALL.muted, textAlign: 'center' },
+  // Đồng hồ khi đang nói: số tabular để không nhảy từng giây.
+  timer: { fontSize: 22, lineHeight: 28, fontWeight: '600', color: CALL.text, fontVariant: ['tabular-nums'] },
+  statusWarn: { color: CALL.warn },
 
-  actions: { flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'flex-start', minHeight: 104 },
-  btnWrap: { alignItems: 'center', gap: 8, minWidth: 84 },
-  // Viền trắng mờ giúp nút đỏ / xanh không chìm vào nền cam.
-  btn: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.5)',
-  },
-  btnLabel: { color: '#fff7ed', fontSize: 13, fontWeight: '600' },
+  actions: { flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'flex-end', minHeight: 110 },
+  btnWrap: { alignItems: 'center', gap: S.sm, minWidth: 88 },
+  btn: { alignItems: 'center', justifyContent: 'center' },
+  btnLabel: { ...T.label, color: CALL.text },
 
+  // Thanh thu nhỏ nổi trên mọi màn → được phép đổ bóng.
   bar: {
     position: 'absolute',
-    left: 12,
-    right: 12,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: GREEN,
+    left: S.md,
+    right: S.md,
+    minHeight: HIT.contact,
+    borderRadius: R.pill,
+    backgroundColor: CALL.ground,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
+    gap: S.sm,
+    paddingHorizontal: S.lg,
     zIndex: 9999,
+    ...E.e1,
     elevation: 20,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
   },
-  barDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#ffffff' },
-  barText: { flex: 1, color: '#ffffff', fontSize: 14.5, fontWeight: '700' },
+  barPressed: { backgroundColor: CALL.raised },
+  barDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: CALL.live },
+  barDotWarn: { backgroundColor: CALL.warn },
+  barName: { ...T.label, color: CALL.text, flexShrink: 1 },
+  barStatus: { ...T.meta, color: CALL.muted, fontVariant: ['tabular-nums'], flex: 1 },
+  barAction: { ...T.label, color: CALL.text },
 });

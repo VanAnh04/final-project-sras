@@ -1,40 +1,38 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  StatusBar,
-  ScrollView,
-  FlatList,
-  TouchableOpacity,
-  ActivityIndicator,
-  RefreshControl,
-  TextInput,
-  Image,
-} from 'react-native';
+import { View, StyleSheet, StatusBar, ScrollView, FlatList, Pressable, RefreshControl, TextInput } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { LinearGradient } from 'expo-linear-gradient';
 import {
   Activity,
-  ChevronRight,
-  MapPin,
-  Clock,
-  MessageSquare,
-  AlertCircle,
-  RefreshCw,
-  PhoneCall,
-  Search,
-  X,
   ArrowLeft,
   ArrowRight,
+  ChevronRight,
+  MapPin,
+  MessageSquare,
+  PhoneCall,
+  Search,
   ShieldAlert,
-  Radio,
+  Star,
+  X,
 } from 'lucide-react-native';
 import { rescueApi, RescueRequestDto, RescueStatus } from '../../api/rescueApi';
 import { resolveFileUrl } from '../../api/axiosClient';
 import { callManager } from '../../realtime/callManager';
 import { canFreeCall } from '../../utils/call';
+import { formatVnd } from '../../utils/rescueFee';
+import { rescueStatusShort } from '../../utils/rescueStatus';
+import { C, HIT, INPUT_TEXT, MAX_FONT_SCALE, R, S } from '@/theme/tokens';
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  OptionChip,
+  Skeleton,
+  StaleBanner,
+  StatusPill,
+  Txt,
+} from '@/components/rescue';
+import { Avatar } from '../../components/chat/chatUi';
 
 const VEHICLE_LABEL: Record<string, string> = { CAR: 'Ô tô', MOTORBIKE: 'Xe máy' };
 
@@ -44,34 +42,7 @@ const ONGOING: RescueStatus[] = [
   'DIAGNOSED', 'REPAIRING_ONSITE', 'TOWING', 'TOW_TO_GARAGE', 'AWAITING_PAYMENT', 'COMPLETED',
 ];
 
-const STATUS_META: Record<string, { label: string; color: string; bg: string }> = {
-  SEARCHING: { label: 'Đang tìm gara', color: '#ea580c', bg: '#fff7ed' },
-  PENDING_GARAGE: { label: 'Chờ gara nhận', color: '#ea580c', bg: '#fff7ed' },
-  NO_GARAGE_FOUND: { label: 'Không tìm được gara', color: '#dc2626', bg: '#fef2f2' },
-  ACCEPTED: { label: 'Gara đã nhận', color: '#2563eb', bg: '#eff6ff' },
-  ASSIGNED: { label: 'Đã phân công thợ', color: '#2563eb', bg: '#eff6ff' },
-  EN_ROUTE: { label: 'Thợ đang tới', color: '#0284c7', bg: '#f0f9ff' },
-  ARRIVED: { label: 'Thợ đã đến nơi', color: '#0284c7', bg: '#f0f9ff' },
-  DIAGNOSED: { label: 'Chờ duyệt báo giá', color: '#ea580c', bg: '#fff7ed' },
-  REPAIRING_ONSITE: { label: 'Đang sửa chữa', color: '#0284c7', bg: '#f0f9ff' },
-  TOWING: { label: 'Đang kéo xe', color: '#0284c7', bg: '#f0f9ff' },
-  TOW_TO_GARAGE: { label: 'Đang kéo về gara', color: '#0284c7', bg: '#f0f9ff' },
-  AWAITING_PAYMENT: { label: 'Chờ thanh toán', color: '#ea580c', bg: '#fff7ed' },
-  COMPLETED: { label: 'Chờ thanh toán', color: '#ea580c', bg: '#fff7ed' },
-  PAID: { label: 'Đã hoàn tất', color: '#059669', bg: '#ecfdf5' },
-  RATED: { label: 'Đã hoàn tất', color: '#059669', bg: '#ecfdf5' },
-  CANCELLED: { label: 'Đã huỷ', color: '#64748b', bg: '#f1f5f9' },
-  DECLINED: { label: 'Bị từ chối', color: '#dc2626', bg: '#fef2f2' },
-};
-
-function statusMeta(s: RescueStatus) {
-  return STATUS_META[s] ?? { label: s, color: '#64748b', bg: '#f1f5f9' };
-}
-
-function formatVnd(num?: number) {
-  if (!num) return '0 đ';
-  return num.toLocaleString('vi-VN') + ' đ';
-}
+const PROGRESS_STEPS = ['Nhận đơn', 'Đang tới', 'Sửa chữa', 'Thanh toán'];
 
 function formatDateTime(iso?: string) {
   if (!iso) return '';
@@ -85,30 +56,31 @@ function formatDateTime(iso?: string) {
   return `${hh}:${mm} · ${dd}/${MM}/${yyyy}`;
 }
 
+/** Câu nói việc đang xảy ra với đơn đang chạy (thuật ngữ theo design-system §8). */
 function getHeroStatusDesc(status: RescueStatus) {
   switch (status) {
     case 'SEARCHING':
     case 'PENDING_GARAGE':
-      return 'Hệ thống đang kết nối gara cứu hộ gần bạn nhất...';
+      return 'Đang kết nối gara cứu hộ gần bạn nhất.';
     case 'ACCEPTED':
     case 'ASSIGNED':
-      return 'Gara đã tiếp nhận đơn, kỹ thuật viên đang chuẩn bị xuất phát';
+      return 'Gara đã nhận đơn, thợ cứu hộ đang chuẩn bị xuất phát.';
     case 'EN_ROUTE':
-      return 'Kỹ thuật viên đang di chuyển tới hiện trường của bạn';
+      return 'Thợ cứu hộ đang tới chỗ bạn. Giữ điện thoại bên mình.';
     case 'ARRIVED':
-      return 'Kỹ thuật viên đã có mặt tại hiện trường';
+      return 'Thợ cứu hộ đã có mặt tại chỗ bạn.';
     case 'DIAGNOSED':
-      return 'Đã kiểm tra xe xong, vui lòng xem và duyệt phiếu báo giá';
+      return 'Thợ đã kiểm tra xe. Xem và duyệt báo giá để bắt đầu sửa.';
     case 'REPAIRING_ONSITE':
-      return 'Đang tiến hành sửa chữa sự cố tại chỗ';
+      return 'Thợ đang sửa xe tại chỗ.';
     case 'TOWING':
     case 'TOW_TO_GARAGE':
-      return 'Đang hỗ trợ cẩu kéo xe về xưởng dịch vụ';
+      return 'Xe của bạn đang được kéo về gara.';
     case 'AWAITING_PAYMENT':
     case 'COMPLETED':
-      return 'Đã hoàn tất sửa chữa, vui lòng xác nhận thanh toán';
+      return 'Đã sửa xong. Thanh toán trực tiếp cho thợ cứu hộ.';
     default:
-      return 'Yêu cầu cứu hộ đang được xử lý';
+      return 'Yêu cầu cứu hộ đang được xử lý.';
   }
 }
 
@@ -138,6 +110,19 @@ function getProgressStep(status: RescueStatus): number {
   }
 }
 
+/** Tên gara của đơn; chưa có gara thì nói đúng tình trạng thay vì một tên chung chung. */
+function garageTitle(req: RescueRequestDto) {
+  if (req.garage?.name) return req.garage.name;
+  if (req.status === 'SEARCHING' || req.status === 'PENDING_GARAGE') return 'Đang tìm gara';
+  return 'Chưa có gara nhận';
+}
+
+/** Số tiền của đơn (tổng sau báo giá, chưa có thì phí cứu hộ). Không có dữ liệu → "—" (DS-STA-07). */
+function amountText(req: RescueRequestDto) {
+  const v = req.totalAmount && req.totalAmount > 0 ? req.totalAmount : req.rescueFee;
+  return v == null ? '—' : formatVnd(v);
+}
+
 type FilterStatusType = 'ALL' | 'ONGOING' | 'DONE' | 'CANCELLED';
 type FilterVehicleType = 'ALL' | 'MOTORBIKE' | 'CAR';
 
@@ -147,96 +132,73 @@ interface HistoryCardItemProps {
   onOpenChat: (req: RescueRequestDto) => void;
 }
 
-const HistoryCardItem = React.memo(({
-  req,
-  onOpenDetail,
-  onOpenChat,
-}: HistoryCardItemProps) => {
-  const meta = statusMeta(req.status);
-  const finalAmount = req.totalAmount && req.totalAmount > 0 ? req.totalAmount : req.rescueFee;
+/** Thẻ một đơn trong lịch sử: gara + trạng thái → sự cố → xe · giờ · mã → địa điểm → số tiền + nhắn tin. */
+const HistoryCardItem = React.memo(({ req, onOpenDetail, onOpenChat }: HistoryCardItemProps) => {
+  const status = rescueStatusShort(req.status);
+  const address = req.pickupAddress || req.locationNote;
+  const meta = [VEHICLE_LABEL[req.vehicleType] || req.vehicleType, formatDateTime(req.createdAt), `#${req.code}`]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
-    <TouchableOpacity
-      style={styles.historyCard}
+    <Pressable
+      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
       onPress={() => onOpenDetail(req)}
-      activeOpacity={0.82}
+      accessibilityRole="button"
+      accessibilityLabel={`Đơn ${req.code}, ${garageTitle(req)}, ${status?.label ?? req.status}. Xem chi tiết`}
     >
-      {/* Header Card: Loại xe + Mã đơn + Trạng thái */}
-      <View style={styles.cardHeader}>
-        <View style={styles.cardVehiclePill}>
-          <Text style={styles.cardVehicleIcon}>
-            {req.vehicleType === 'CAR' ? '🚗' : '🏍️'}
-          </Text>
-          <Text style={styles.cardVehicleText}>
-            {VEHICLE_LABEL[req.vehicleType] || req.vehicleType}
-          </Text>
-        </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text style={styles.cardCodeText}>#{req.code}</Text>
-          <View style={[styles.badge, { backgroundColor: meta.bg }]}>
-            <Text style={[styles.badgeText, { color: meta.color }]}>{meta.label}</Text>
-          </View>
-        </View>
+      <View style={styles.cardTop}>
+        <Txt variant="heading" numberOfLines={1} style={styles.flex1}>
+          {garageTitle(req)}
+        </Txt>
+        {status ? <StatusPill tone={status.tone} label={status.label} /> : null}
       </View>
 
-      {/* Tên Gara & Thời gian */}
-      <View style={styles.cardGarageRow}>
-        <Text style={styles.cardGarageName} numberOfLines={1}>
-          {req.garage?.name || 'Gara cứu hộ đối tác'}
-        </Text>
-        <View style={styles.cardTimeRow}>
-          <Clock size={11} color="#94a3b8" />
-          <Text style={styles.cardTimeText}>{formatDateTime(req.createdAt)}</Text>
-        </View>
-      </View>
-
-      {/* Triệu chứng / Mô tả sự cố */}
-      <View style={styles.cardSymptomBox}>
-        <Text style={styles.cardSymptomLabel}>Sự cố:</Text>
-        <Text style={styles.cardSymptomText} numberOfLines={2}>
-          {req.symptom || 'Cứu hộ khẩn cấp'}
-        </Text>
-      </View>
-
-      {/* Địa chỉ đón / hiện trường */}
-      {!!(req.pickupAddress || req.locationNote) && (
-        <View style={styles.cardLocationRow}>
-          <MapPin size={13} color="#94a3b8" strokeWidth={2.2} style={{ marginTop: 1 }} />
-          <Text style={styles.cardLocationText} numberOfLines={1}>
-            {req.pickupAddress || req.locationNote}
-          </Text>
+      <Txt variant="body" numberOfLines={2}>
+        {req.symptom || 'Cứu hộ khẩn cấp'}
+      </Txt>
+      <Txt variant="meta" tone="faint" num numberOfLines={1}>
+        {meta}
+      </Txt>
+      {!!address && (
+        <View style={styles.addressRow}>
+          <MapPin size={16} color={C.iconFaint} strokeWidth={2} />
+          <Txt variant="meta" tone="muted" numberOfLines={1} style={styles.flex1}>
+            {address}
+          </Txt>
         </View>
       )}
 
-      {/* Phân cách nhẹ */}
-      <View style={styles.cardDivider} />
-
-      {/* Footer Card: Tổng tiền + Nút Nhắn tin + Xem chi tiết */}
-      <View style={styles.cardFooter}>
-        <View>
-          <Text style={styles.cardAmountLabel}>Tổng thanh toán</Text>
-          <Text style={styles.cardAmountValue}>{formatVnd(finalAmount)}</Text>
+      <View style={styles.cardFoot}>
+        <View style={styles.flex1}>
+          <Txt variant="meta" tone="muted">
+            Tổng tiền
+          </Txt>
+          <Txt variant="heading" num>
+            {amountText(req)}
+          </Txt>
         </View>
-
-        <View style={styles.cardActionsRight}>
-          <TouchableOpacity
-            style={styles.chatActionBtn}
+        {/* Chưa có gara thì chưa có ai để nhắn → ẩn nút */}
+        {!!req.garage && (
+          <Pressable
             onPress={() => onOpenChat(req)}
-            activeOpacity={0.8}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={`Nhắn tin về đơn ${req.code}`}
+            style={({ pressed }) => [styles.chatBtn, pressed && styles.cardPressed]}
           >
-            <MessageSquare size={13} color="#ea580c" strokeWidth={2.2} />
-            <Text style={styles.chatActionBtnText}>Nhắn tin</Text>
-          </TouchableOpacity>
-
-          <View style={styles.detailActionBtn}>
-            <Text style={styles.detailActionBtnText}>Xem chi tiết</Text>
-            <ChevronRight size={15} color="#ea580c" strokeWidth={2.5} />
-          </View>
-        </View>
+            <MessageSquare size={18} color={C.ink} strokeWidth={2} />
+            <Txt variant="label" maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              Nhắn tin
+            </Txt>
+          </Pressable>
+        )}
+        <ChevronRight size={22} color={C.iconFaint} strokeWidth={2} />
       </View>
-    </TouchableOpacity>
+    </Pressable>
   );
 });
+HistoryCardItem.displayName = 'HistoryCardItem';
 
 export default function ActivityScreen() {
   const router = useRouter();
@@ -397,367 +359,308 @@ export default function ActivityScreen() {
     [openDetail, openChat]
   );
 
-  const listHeader = useMemo(() => (
+  const filtersActive = statusFilter !== 'ALL' || vehicleFilter !== 'ALL' || !!searchQuery;
+  const resetFilters = () => {
+    setStatusFilter('ALL');
+    setVehicleFilter('ALL');
+    setSearchQuery('');
+  };
+
+  const listTitle =
+    statusFilter === 'ONGOING'
+      ? 'Đang diễn ra'
+      : statusFilter === 'DONE'
+        ? 'Đã hoàn tất'
+        : statusFilter === 'CANCELLED'
+          ? 'Đã hủy'
+          : heroOrder
+            ? 'Các đơn khác'
+            : 'Tất cả đơn';
+
+  const heroStep = heroOrder ? getProgressStep(heroOrder.status) : 0;
+  const heroStatus = heroOrder ? rescueStatusShort(heroOrder.status) : null;
+  const heroPartnerName = heroOrder ? heroOrder.staff?.name || heroOrder.garage?.name : undefined;
+
+  const listHeader = (
     <>
-      {/* ══════════════════════════════════════════════════════════════════
-          1. HERO CARD: ĐƠN CỨU HỘ ĐANG DIỄN RA (NỔI BẬT NHẤT TRÊN CÙNG)
-         ══════════════════════════════════════════════════════════════════ */}
-      {heroOrder && (
-        <View style={styles.heroCardContainer}>
-          <LinearGradient
-            colors={['#ea580c', '#c2410c']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.heroGradient}
-          >
-            {/* Header Hero */}
-            <View style={styles.heroTopRow}>
-              <View style={styles.heroLivePill}>
-                <Radio size={12} color="#ffffff" style={{ marginRight: 5 }} />
-                <Text style={styles.heroLiveText}>ĐANG CỨU HỘ • TRỰC TIẾP</Text>
-              </View>
-              <Text style={styles.heroCodeText}>#{heroOrder.code}</Text>
+      {error && items.length > 0 ? <StaleBanner lastUpdatedAt={null} onRetry={handleRefresh} style={styles.stale} /> : null}
+
+      {/* 1. Đơn đang chạy — câu hỏi đầu tiên của màn: "đơn của tôi đang tới đâu?" */}
+      {heroOrder ? (
+        <View style={styles.section}>
+          <Txt variant="heading" accessibilityRole="header">
+            Đang diễn ra
+          </Txt>
+          <View style={[styles.card, styles.heroCard]}>
+            <View style={styles.cardTop}>
+              {heroStatus ? <StatusPill tone={heroStatus.tone} label={heroStatus.label} /> : null}
+              <Txt variant="meta" tone="faint" num numberOfLines={1} style={styles.heroCode}>
+                #{heroOrder.code}
+              </Txt>
             </View>
 
-            {/* Phương tiện & Sự cố (1 dòng gọn gàng, không xuống dòng) */}
-            <View style={styles.heroVehicleBox}>
-              <Text style={styles.heroVehicleTitle} numberOfLines={1}>
-                {heroOrder.vehicleType === 'CAR' ? '🚗 Cứu hộ Ô tô' : '🏍️ Cứu hộ Xe máy'}
-                {heroOrder.symptom ? ` - ${heroOrder.symptom}` : ''}
-              </Text>
-            </View>
+            <Txt variant="heading" numberOfLines={2}>
+              {VEHICLE_LABEL[heroOrder.vehicleType] || heroOrder.vehicleType}
+              {heroOrder.symptom ? ` · ${heroOrder.symptom}` : ''}
+            </Txt>
+            <Txt variant="body" tone="muted" accessibilityLiveRegion="polite">
+              {getHeroStatusDesc(heroOrder.status)}
+            </Txt>
 
-            {/* Thông báo tiến trình trực tiếp */}
-            <View style={styles.heroStatusBox}>
-              <View style={styles.heroStatusDot} />
-              <Text style={styles.heroStatusDesc} numberOfLines={2}>
-                {getHeroStatusDesc(heroOrder.status)}
-              </Text>
-            </View>
-
-            {/* Thợ & Gara phụ trách (nếu có) */}
-            {(heroOrder.staff || heroOrder.garage) && (
-              <View style={styles.heroPartnerRow}>
-                <View style={styles.heroAvatar}>
-                  {resolveFileUrl(heroOrder.staff?.avatarUrl || heroOrder.garage?.avatarUrl) ? (
-                    <Image
-                      source={{ uri: resolveFileUrl(heroOrder.staff?.avatarUrl || heroOrder.garage?.avatarUrl) }}
-                      style={styles.heroAvatarImg}
-                      resizeMode="cover"
-                    />
-                  ) : (
-                    <Text style={styles.heroAvatarText}>
-                      {(heroOrder.staff?.name || heroOrder.garage?.name || 'G')[0].toUpperCase()}
-                    </Text>
-                  )}
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.heroStaffName} numberOfLines={1}>
-                    {heroOrder.staff?.name || heroOrder.garage?.name || 'Gara cứu hộ'}
-                  </Text>
-                  <Text style={styles.heroGarageName} numberOfLines={1}>
-                    {heroOrder.staff?.name && heroOrder.garage?.name ? heroOrder.garage.name : 'Gara đối tác SRAS'}
-                    {heroOrder.garage?.avgRating ? ` · ⭐ ${heroOrder.garage.avgRating.toFixed(1)}` : ''}
-                  </Text>
-                </View>
-                <View style={styles.heroActionButtons}>
-                  {canFreeCall(heroOrder.status) && (
-                    <TouchableOpacity
-                      style={styles.heroSmallBtn}
-                      onPress={() => handleFreeCall(heroOrder)}
-                      activeOpacity={0.8}
-                    >
-                      <PhoneCall size={16} color="#16a34a" strokeWidth={2.4} />
-                    </TouchableOpacity>
-                  )}
-                  <TouchableOpacity
-                    style={styles.heroSmallBtn}
-                    onPress={() => openChat(heroOrder)}
-                    activeOpacity={0.8}
-                  >
-                    <MessageSquare size={15} color="#ea580c" />
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
-
-            {/* Mini Stepper 4 bước */}
-            <View style={styles.heroStepper}>
-              {['Nhận đơn', 'Đang tới', 'Sửa chữa', 'Thanh toán'].map((stepLabel, idx) => {
-                const stepNum = idx + 1;
-                const activeStep = getProgressStep(heroOrder.status);
-                const isDone = activeStep >= stepNum;
-                const isCurrent = activeStep === stepNum;
+            {/* Tiến trình 4 bước: thanh liền nhau, bước hiện tại chữ đậm */}
+            <View
+              style={styles.progress}
+              accessibilityLabel={`Bước ${heroStep} trên ${PROGRESS_STEPS.length}: ${PROGRESS_STEPS[heroStep - 1]}`}
+            >
+              {PROGRESS_STEPS.map((label, idx) => {
+                const done = heroStep >= idx + 1;
+                const current = heroStep === idx + 1;
                 return (
-                  <View key={stepLabel} style={styles.stepperItem}>
-                    <View style={[styles.stepperDot, isDone && styles.stepperDotDone, isCurrent && styles.stepperDotCurrent]} />
-                    <Text style={[styles.stepperText, isDone && styles.stepperTextDone]} numberOfLines={1}>
-                      {stepLabel}
-                    </Text>
+                  <View key={label} style={styles.progressItem}>
+                    <View style={[styles.progressBar, done && styles.progressBarDone]} />
+                    <Txt
+                      variant="meta"
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={MAX_FONT_SCALE}
+                      style={{ color: current ? C.ink : done ? C.muted : C.faint, fontWeight: current ? '600' : '400' }}
+                    >
+                      {label}
+                    </Txt>
                   </View>
                 );
               })}
             </View>
 
-            {/* CTA Nút bấm theo dõi Live to bản */}
-            <TouchableOpacity
-              style={styles.heroTrackingCta}
-              activeOpacity={0.88}
-              onPress={() => openDetail(heroOrder)}
-            >
-              <Text style={styles.heroTrackingCtaText}>Theo dõi trực tiếp trên bản đồ</Text>
-              <ArrowRight size={17} color="#ea580c" strokeWidth={2.6} />
-            </TouchableOpacity>
-          </LinearGradient>
-        </View>
-      )}
+            {!!heroPartnerName && (
+              <View style={styles.partnerRow}>
+                <Avatar
+                  name={heroPartnerName}
+                  uri={resolveFileUrl(heroOrder.staff?.avatarUrl || heroOrder.garage?.avatarUrl)}
+                  seed={heroOrder.staff?.id ?? heroOrder.garage?.id ?? heroPartnerName}
+                  size={44}
+                />
+                <View style={styles.flex1}>
+                  <Txt variant="meta" tone="muted">
+                    {heroOrder.staff ? 'Thợ cứu hộ' : 'Gara tiếp nhận'}
+                  </Txt>
+                  <Txt variant="body" numberOfLines={1} style={styles.semibold}>
+                    {heroPartnerName}
+                  </Txt>
+                  {(heroOrder.staff && heroOrder.garage?.name) || heroOrder.garage?.avgRating ? (
+                    <View style={styles.ratingRow}>
+                      {heroOrder.staff && heroOrder.garage?.name ? (
+                        <Txt variant="meta" tone="muted" numberOfLines={1} style={styles.flexShrink}>
+                          {heroOrder.garage.name}
+                        </Txt>
+                      ) : null}
+                      {heroOrder.garage?.avgRating ? (
+                        <>
+                          <Star size={14} color={C.star} fill={C.star} strokeWidth={2} />
+                          <Txt variant="meta" num>
+                            {heroOrder.garage.avgRating.toFixed(1)}
+                          </Txt>
+                        </>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            )}
 
-      {/* Banner nhỏ gợi ý đặt cứu hộ khi KHÔNG CÓ đơn đang hoạt động */}
-      {!heroOrder && (
-        <TouchableOpacity
-          style={styles.quickEmergencyBanner}
-          activeOpacity={0.88}
+            {(heroOrder.staff || heroOrder.garage) && (
+              <View style={styles.heroActions}>
+                <Button
+                  label="Nhắn tin"
+                  icon={MessageSquare}
+                  variant="secondary"
+                  size="md"
+                  fullWidth={false}
+                  style={styles.flex1}
+                  onPress={() => openChat(heroOrder)}
+                />
+                {canFreeCall(heroOrder.status) && (
+                  <Button
+                    label="Gọi miễn phí"
+                    icon={PhoneCall}
+                    variant="secondary"
+                    size="md"
+                    fullWidth={false}
+                    style={styles.flex1}
+                    onPress={() => handleFreeCall(heroOrder)}
+                  />
+                )}
+              </View>
+            )}
+
+            <Button label="Theo dõi trên bản đồ" iconRight={ArrowRight} onPress={() => openDetail(heroOrder)} />
+          </View>
+        </View>
+      ) : (
+        /* Không có đơn đang chạy: lối tắt gọi cứu hộ, nhỏ, không lấn danh sách */
+        <Pressable
+          style={({ pressed }) => [styles.card, styles.rescueEntry, pressed && styles.cardPressed]}
           onPress={() => router.push('/customer' as any)}
+          accessibilityRole="button"
+          accessibilityLabel="Gọi cứu hộ"
         >
-          <View style={styles.quickEmergencyLeft}>
-            <View style={styles.quickEmergencyIconWrap}>
-              <ShieldAlert size={18} color="#ea580c" strokeWidth={2.4} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.quickEmergencyTitle}>Xe bạn gặp sự cố trên đường?</Text>
-              <Text style={styles.quickEmergencySub}>Đội ngũ cứu hộ SRAS túc trực 24/7 sẵn sàng hỗ trợ</Text>
-            </View>
+          <ShieldAlert size={22} color={C.accent} strokeWidth={2.2} />
+          <View style={styles.flex1}>
+            <Txt variant="label">Xe gặp sự cố trên đường?</Txt>
+            <Txt variant="meta" tone="muted">
+              Gửi yêu cầu, gara gần nhất sẽ nhận và cử thợ tới.
+            </Txt>
           </View>
-          <View style={styles.quickEmergencyAction}>
-            <Text style={styles.quickEmergencyActionText}>Gọi cứu hộ</Text>
-            <ChevronRight size={15} color="#ea580c" strokeWidth={2.6} />
-          </View>
-        </TouchableOpacity>
+          <Txt variant="label" tone="accent" maxFontSizeMultiplier={MAX_FONT_SCALE}>
+            Gọi cứu hộ
+          </Txt>
+          <ChevronRight size={18} color={C.accentInk} strokeWidth={2.2} />
+        </Pressable>
       )}
 
-      {/* ══════════════════════════════════════════════════════════════════
-          2. BỘ LỌC THÔNG MINH (HORIZONTAL FILTER CHIPS)
-         ══════════════════════════════════════════════════════════════════ */}
-      <View style={styles.filterSection}>
-        {/* Hàng 1: Trạng thái đơn */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-          <TouchableOpacity
-            style={[styles.filterChip, statusFilter === 'ALL' && styles.filterChipActive]}
-            onPress={() => setStatusFilter('ALL')}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.filterChipText, statusFilter === 'ALL' && styles.filterChipTextActive]}>
-              Tất cả ({items.length})
-            </Text>
-          </TouchableOpacity>
+      {/* 2. Bộ lọc: một hàng cuộn ngang — trạng thái, rồi loại xe (chạm lần nữa để bỏ) */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterRow}
+        style={styles.filterScroll}
+        keyboardShouldPersistTaps="handled"
+      >
+        <OptionChip label={`Tất cả · ${items.length}`} selected={statusFilter === 'ALL'} onPress={() => setStatusFilter('ALL')} />
+        <OptionChip
+          label={`Đang diễn ra · ${ongoingOrders.length}`}
+          selected={statusFilter === 'ONGOING'}
+          onPress={() => setStatusFilter('ONGOING')}
+        />
+        <OptionChip label={`Hoàn tất · ${doneCount}`} selected={statusFilter === 'DONE'} onPress={() => setStatusFilter('DONE')} />
+        <OptionChip
+          label={`Đã hủy · ${cancelledCount}`}
+          selected={statusFilter === 'CANCELLED'}
+          onPress={() => setStatusFilter('CANCELLED')}
+        />
+        <View style={styles.filterDivider} />
+        <OptionChip
+          label="Xe máy"
+          selected={vehicleFilter === 'MOTORBIKE'}
+          onPress={() => setVehicleFilter(vehicleFilter === 'MOTORBIKE' ? 'ALL' : 'MOTORBIKE')}
+        />
+        <OptionChip
+          label="Ô tô"
+          selected={vehicleFilter === 'CAR'}
+          onPress={() => setVehicleFilter(vehicleFilter === 'CAR' ? 'ALL' : 'CAR')}
+        />
+      </ScrollView>
 
-          <TouchableOpacity
-            style={[styles.filterChip, statusFilter === 'ONGOING' && styles.filterChipActiveOngoing]}
-            onPress={() => setStatusFilter('ONGOING')}
-            activeOpacity={0.8}
-          >
-            <View style={[styles.filterDot, { backgroundColor: '#ea580c' }]} />
-            <Text style={[styles.filterChipText, statusFilter === 'ONGOING' && styles.filterChipTextActive]}>
-              Đang diễn ra ({ongoingOrders.length})
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.filterChip, statusFilter === 'DONE' && styles.filterChipActiveDone]}
-            onPress={() => setStatusFilter('DONE')}
-            activeOpacity={0.8}
-          >
-            <View style={[styles.filterDot, { backgroundColor: '#10b981' }]} />
-            <Text style={[styles.filterChipText, statusFilter === 'DONE' && styles.filterChipTextActive]}>
-              Đã hoàn tất ({doneCount})
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.filterChip, statusFilter === 'CANCELLED' && styles.filterChipActiveCancelled]}
-            onPress={() => setStatusFilter('CANCELLED')}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.filterChipText, statusFilter === 'CANCELLED' && styles.filterChipTextActive]}>
-              Đã huỷ ({cancelledCount})
-            </Text>
-          </TouchableOpacity>
-        </ScrollView>
-
-        {/* Hàng 2: Lọc nhanh theo phương tiện */}
-        <View style={styles.vehicleFilterRow}>
-          <TouchableOpacity
-            style={[styles.vehicleChip, vehicleFilter === 'ALL' && styles.vehicleChipActive]}
-            onPress={() => setVehicleFilter('ALL')}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.vehicleChipText, vehicleFilter === 'ALL' && styles.vehicleChipTextActive]}>
-              Tất cả xe
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.vehicleChip, vehicleFilter === 'MOTORBIKE' && styles.vehicleChipActive]}
-            onPress={() => setVehicleFilter('MOTORBIKE')}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.vehicleChipText, vehicleFilter === 'MOTORBIKE' && styles.vehicleChipTextActive]}>
-              🏍️ Xe máy
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.vehicleChip, vehicleFilter === 'CAR' && styles.vehicleChipActive]}
-            onPress={() => setVehicleFilter('CAR')}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.vehicleChipText, vehicleFilter === 'CAR' && styles.vehicleChipTextActive]}>
-              🚗 Ô tô
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* Tiêu đề danh sách lịch sử */}
-      <View style={[styles.sectionHeaderRow, { marginBottom: 10 }]}>
-        <Text style={styles.sectionTitle}>
-          {statusFilter === 'ONGOING'
-            ? 'Đơn đang diễn ra'
-            : statusFilter === 'DONE'
-            ? 'Lịch sử đã hoàn tất'
-            : statusFilter === 'CANCELLED'
-            ? 'Lịch sử đơn đã huỷ'
-            : 'Lịch sử hoạt động'}
-        </Text>
-        <Text style={styles.sectionCountText}>{filteredList.length} đơn</Text>
+      {/* 3. Tiêu đề danh sách + số đơn đang thấy */}
+      <View style={styles.listHead}>
+        <Txt variant="heading" accessibilityRole="header">
+          {listTitle}
+        </Txt>
+        <Txt variant="meta" tone="muted" num>
+          {filteredList.length} đơn
+        </Txt>
       </View>
     </>
-  ), [
-    heroOrder,
-    statusFilter,
-    vehicleFilter,
-    items.length,
-    ongoingOrders.length,
-    doneCount,
-    cancelledCount,
-    filteredList.length,
-    openDetail,
-    openChat,
-    router,
-  ]);
+  );
 
-  const listEmpty = useMemo(() => (
-    <View style={styles.emptyFilterBox}>
-      <Text style={styles.emptyFilterTitle}>Không tìm thấy yêu cầu phù hợp</Text>
-      <Text style={styles.emptyFilterSub}>Thử thay đổi bộ lọc trạng thái hoặc từ khóa tìm kiếm</Text>
-      {(statusFilter !== 'ALL' || vehicleFilter !== 'ALL' || searchQuery) && (
-        <TouchableOpacity
-          style={styles.resetFilterBtn}
-          onPress={() => {
-            setStatusFilter('ALL');
-            setVehicleFilter('ALL');
-            setSearchQuery('');
-          }}
-        >
-          <Text style={styles.resetFilterBtnText}>Đặt lại bộ lọc</Text>
-        </TouchableOpacity>
-      )}
-    </View>
-  ), [statusFilter, vehicleFilter, searchQuery]);
+  const listEmpty = filtersActive ? (
+    <EmptyState icon={Search} title="Không có đơn phù hợp" body="Thử đổi bộ lọc hoặc từ khóa tìm kiếm.">
+      <Button label="Bỏ lọc" variant="secondary" size="md" onPress={resetFilters} />
+    </EmptyState>
+  ) : (
+    <EmptyState icon={Activity} title="Không có đơn nào khác" body="Đơn cứu hộ đã xong hoặc đã hủy sẽ hiện ở đây." />
+  );
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <StatusBar barStyle="dark-content" />
 
-      {/* Header chính */}
+      {/* Đầu màn: tên màn + tìm kiếm */}
       <View style={styles.header}>
-        <View style={styles.headerTop}>
-          <TouchableOpacity
-            style={styles.backBtn}
+        <View style={styles.headerRow}>
+          <Pressable
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.cardPressed]}
             onPress={handleBack}
-            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Quay lại"
           >
-            <ArrowLeft size={20} color="#0f172a" strokeWidth={2.3} />
-          </TouchableOpacity>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle} numberOfLines={1}>Lịch sử hoạt động</Text>
-            <Text style={styles.headerSub} numberOfLines={1}>Theo dõi và quản lý các chuyến cứu hộ của bạn</Text>
-          </View>
-          <TouchableOpacity
-            style={[styles.searchToggleBtn, isSearchOpen && styles.searchToggleBtnActive]}
-            activeOpacity={0.8}
+            <ArrowLeft size={24} color={C.ink} strokeWidth={2.2} />
+          </Pressable>
+          <Txt variant="title" accessibilityRole="header" style={styles.flex1}>
+            Hoạt động
+          </Txt>
+          <Pressable
+            style={({ pressed }) => [styles.iconBtn, (pressed || isSearchOpen) && styles.cardPressed]}
             onPress={() => {
               setIsSearchOpen((prev) => !prev);
               if (isSearchOpen) setSearchQuery('');
             }}
+            accessibilityRole="button"
+            accessibilityLabel={isSearchOpen ? 'Đóng tìm kiếm' : 'Tìm đơn'}
+            accessibilityState={{ expanded: isSearchOpen }}
           >
-            {isSearchOpen ? <X size={18} color="#0f172a" /> : <Search size={18} color="#475569" />}
-          </TouchableOpacity>
+            {isSearchOpen ? <X size={22} color={C.ink} strokeWidth={2.2} /> : <Search size={22} color={C.ink} strokeWidth={2.2} />}
+          </Pressable>
         </View>
 
-        {/* Thanh tìm kiếm mở rộng */}
         {isSearchOpen && (
-          <View style={styles.searchBarWrap}>
-            <Search size={16} color="#94a3b8" style={{ marginRight: 8 }} />
+          <View style={styles.searchField}>
+            <Search size={18} color={C.muted} strokeWidth={2.2} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Tìm theo mã đơn, tên gara, sự cố..."
-              placeholderTextColor="#94a3b8"
+              placeholder="Mã đơn, tên gara, sự cố, địa chỉ"
+              placeholderTextColor={C.faint}
               value={searchQuery}
               onChangeText={setSearchQuery}
               autoFocus
+              returnKeyType="search"
+              accessibilityLabel="Tìm đơn cứu hộ"
             />
             {!!searchQuery && (
-              <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <X size={16} color="#94a3b8" />
-              </TouchableOpacity>
+              <Pressable
+                onPress={() => setSearchQuery('')}
+                hitSlop={12}
+                accessibilityRole="button"
+                accessibilityLabel="Xóa tìm kiếm"
+                style={styles.clearBtn}
+              >
+                <X size={18} color={C.muted} strokeWidth={2.2} />
+              </Pressable>
             )}
           </View>
         )}
       </View>
 
-      {/* Nội dung danh sách */}
       {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color="#ea580c" />
-          <Text style={styles.loadingText}>Đang tải hoạt động cứu hộ...</Text>
+        <View style={styles.scroll} accessibilityLabel="Đang tải hoạt động">
+          {[0, 1].map((i) => (
+            <View key={i} style={[styles.card, styles.skeletonCard]}>
+              <Skeleton width="60%" height={20} />
+              <Skeleton width="90%" height={16} />
+              <Skeleton width="50%" height={14} />
+              <Skeleton width="35%" height={22} style={{ marginTop: S.sm }} />
+            </View>
+          ))}
         </View>
       ) : error && items.length === 0 ? (
-        <View style={styles.center}>
-          <View style={[styles.iconCircle, { backgroundColor: '#fef2f2', borderColor: '#fecaca' }]}>
-            <AlertCircle size={32} color="#dc2626" strokeWidth={2.2} />
-          </View>
-          <Text style={styles.emptyTitle}>Không thể tải dữ liệu</Text>
-          <Text style={styles.emptySub}>
-            Đã có lỗi xảy ra hoặc kết nối mạng không ổn định. Vui lòng thử lại.
-          </Text>
-          <TouchableOpacity
-            style={styles.retryBtn}
-            onPress={() => {
+        <View style={styles.centerFill}>
+          <ErrorState
+            title="Không tải được hoạt động"
+            onRetry={() => {
               setLoading(true);
               load();
             }}
-            activeOpacity={0.8}
-          >
-            <RefreshCw size={15} color="#ffffff" strokeWidth={2.5} />
-            <Text style={styles.retryBtnText}>Thử lại ngay</Text>
-          </TouchableOpacity>
+          />
         </View>
       ) : items.length === 0 ? (
-        /* Trạng thái trống khi tài khoản chưa từng có đơn nào */
-        <View style={styles.center}>
-          <View style={styles.iconCircle}>
-            <Activity size={32} color="#ea580c" strokeWidth={2.2} />
-          </View>
-          <Text style={styles.emptyTitle}>Chưa có hoạt động nào</Text>
-          <Text style={styles.emptySub}>
-            Khi bạn gặp sự cố và đặt cứu hộ, lộ trình di chuyển và lịch sử xử lý sẽ hiển thị chi tiết tại đây.
-          </Text>
-          <TouchableOpacity
-            style={styles.heroRescueBtn}
-            activeOpacity={0.85}
-            onPress={() => router.push('/customer' as any)}
+        /* Tài khoản chưa từng có đơn nào */
+        <View style={styles.centerFill}>
+          <EmptyState
+            icon={Activity}
+            title="Chưa có hoạt động nào"
+            body="Khi bạn gửi yêu cầu cứu hộ, tiến trình và lịch sử xử lý sẽ hiện ở đây."
           >
-            <Text style={styles.heroRescueBtnText}>🚨 Đặt yêu cầu cứu hộ ngay</Text>
-          </TouchableOpacity>
+            <Button label="Gọi cứu hộ" icon={ShieldAlert} onPress={() => router.push('/customer' as any)} />
+          </EmptyState>
         </View>
       ) : (
         <FlatList
@@ -766,6 +669,7 @@ export default function ActivityScreen() {
           renderItem={renderHistoryItem}
           ListHeaderComponent={listHeader}
           ListEmptyComponent={listEmpty}
+          ItemSeparatorComponent={ListGap}
           contentContainerStyle={styles.scroll}
           showsVerticalScrollIndicator={false}
           initialNumToRender={8}
@@ -773,406 +677,120 @@ export default function ActivityScreen() {
           windowSize={5}
           removeClippedSubviews={true}
           keyboardShouldPersistTaps="handled"
-          refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor="#ea580c" />
-          }
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={C.accent} />}
         />
       )}
     </SafeAreaView>
   );
 }
 
+function ListGap() {
+  return <View style={{ height: S.md }} />;
+}
+
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f8fafc' },
+  container: { flex: 1, backgroundColor: C.ground },
+  flex1: { flex: 1, minWidth: 0 },
+  flexShrink: { flexShrink: 1 },
+  semibold: { fontWeight: '600' },
+  centerFill: { flex: 1, justifyContent: 'center', paddingHorizontal: S.lg },
 
-  // Header
+  // ── Đầu màn ──
   header: {
-    backgroundColor: '#ffffff',
-    paddingHorizontal: 18,
-    paddingTop: 12,
-    paddingBottom: 12,
+    backgroundColor: C.surface,
+    paddingHorizontal: S.sm,
+    paddingBottom: S.sm,
     borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
+    borderBottomColor: C.border,
+    gap: S.sm,
   },
-  headerTop: {
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: S.xs, minHeight: 52 },
+  iconBtn: {
+    width: HIT.min,
+    height: HIT.min,
+    borderRadius: R.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchField: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: S.sm,
+    marginHorizontal: S.sm,
+    backgroundColor: C.sunken,
+    borderRadius: R.field,
+    paddingLeft: S.md,
+    paddingRight: S.xs,
+    minHeight: HIT.min,
+  },
+  searchInput: { ...INPUT_TEXT, flex: 1, paddingVertical: S.sm },
+  clearBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+
+  // ── Danh sách ──
+  scroll: { padding: S.lg, paddingBottom: S.xxl },
+  stale: { marginBottom: S.lg },
+  section: { gap: S.sm, marginBottom: S.xl },
+  filterScroll: { marginHorizontal: -S.lg },
+  filterRow: { paddingHorizontal: S.lg, gap: S.sm, alignItems: 'center' },
+  filterDivider: { width: 1, height: 24, backgroundColor: C.borderStrong, marginHorizontal: S.xs },
+  listHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
     justifyContent: 'space-between',
-    gap: 10,
+    marginTop: S.xl,
+    marginBottom: S.md,
   },
-  backBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: '#f1f5f9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTitle: { fontSize: 20, fontWeight: '900', color: '#0f172a', letterSpacing: -0.3 },
-  headerSub: { fontSize: 12.5, color: '#64748b', marginTop: 2, fontWeight: '500' },
-  searchToggleBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: '#f1f5f9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  searchToggleBtnActive: { backgroundColor: '#e2e8f0' },
-  searchBarWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f8fafc',
+
+  // ── Thẻ đơn ──
+  card: {
+    backgroundColor: C.surface,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    height: 42,
-    marginTop: 10,
+    borderColor: C.border,
+    borderRadius: R.card,
+    padding: S.lg,
+    gap: S.xs + 2,
   },
-  searchInput: { flex: 1, fontSize: 13, color: '#0f172a', paddingVertical: 0 },
-
-  scroll: { padding: 16, paddingBottom: 40 },
-
-  // Center / Loading / Empty
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 36 },
-  loadingText: { marginTop: 12, fontSize: 13.5, color: '#64748b', fontWeight: '500' },
-  iconCircle: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: '#fff7ed',
-    borderWidth: 1,
-    borderColor: '#ffedd5',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  emptyTitle: { fontSize: 18, fontWeight: '900', color: '#0f172a', textAlign: 'center' },
-  emptySub: { fontSize: 13.5, color: '#64748b', textAlign: 'center', lineHeight: 21, marginTop: 8 },
-  heroRescueBtn: {
-    marginTop: 20,
-    backgroundColor: '#ea580c',
-    paddingHorizontal: 22,
-    paddingVertical: 12,
-    borderRadius: 14,
-    shadowColor: '#ea580c',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  heroRescueBtnText: { color: '#ffffff', fontSize: 14, fontWeight: '800' },
-  retryBtn: {
+  cardPressed: { backgroundColor: C.sunken },
+  cardTop: { flexDirection: 'row', alignItems: 'center', gap: S.sm, marginBottom: 2 },
+  addressRow: { flexDirection: 'row', alignItems: 'center', gap: S.xs + 2 },
+  cardFoot: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#ea580c',
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 10,
-    marginTop: 16,
+    gap: S.sm,
+    marginTop: S.sm,
+    paddingTop: S.md,
+    borderTopWidth: 1,
+    borderTopColor: C.rule,
   },
-  retryBtnText: { color: '#ffffff', fontSize: 13.5, fontWeight: '700' },
-
-  // ══════════════════════════════════════════════════════════════════
-  // HERO LIVE CARD (ĐƠN ĐANG CỨU HỘ)
-  // ══════════════════════════════════════════════════════════════════
-  heroCardContainer: {
-    borderRadius: 20,
-    overflow: 'hidden',
-    marginBottom: 18,
-    shadowColor: '#ea580c',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.22,
-    shadowRadius: 12,
-    elevation: 6,
-  },
-  heroGradient: { padding: 16, borderRadius: 20 },
-  heroTopRow: {
+  chatBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
+    gap: S.xs + 2,
+    minHeight: 40,
+    paddingHorizontal: S.md + 2,
+    borderRadius: R.pill,
+    borderWidth: 1.5,
+    borderColor: C.borderStrong,
   },
-  heroLivePill: {
+  skeletonCard: { gap: S.sm, marginBottom: S.md },
+
+  // ── Đơn đang chạy ──
+  heroCard: { gap: S.sm, borderColor: C.accentBorder },
+  heroCode: { flex: 1, textAlign: 'right' },
+  progress: { flexDirection: 'row', gap: S.xs, marginTop: S.xs },
+  progressItem: { flex: 1, gap: S.xs + 2 },
+  progressBar: { height: 4, borderRadius: R.pill, backgroundColor: C.border },
+  progressBarDone: { backgroundColor: C.accent },
+  partnerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
-    paddingHorizontal: 9,
-    paddingVertical: 3.5,
-    borderRadius: 100,
+    gap: S.md,
+    marginTop: S.xs,
+    paddingTop: S.md,
+    borderTopWidth: 1,
+    borderTopColor: C.rule,
   },
-  heroLiveText: { color: '#ffffff', fontSize: 10.5, fontWeight: '900', letterSpacing: 0.6 },
-  heroCodeText: { color: 'rgba(255, 255, 255, 0.85)', fontSize: 12, fontWeight: '800' },
-
-  heroVehicleBox: { marginBottom: 10 },
-  heroVehicleTitle: { fontSize: 17, fontWeight: '900', color: '#ffffff', letterSpacing: -0.2 },
-
-  heroStatusBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.15)',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    marginBottom: 12,
-    gap: 8,
-  },
-  heroStatusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#4ade80' },
-  heroStatusDesc: { flex: 1, fontSize: 12.5, color: '#ffffff', fontWeight: '700' },
-
-  heroPartnerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-    borderRadius: 12,
-    padding: 10,
-    marginBottom: 14,
-    gap: 10,
-  },
-  heroAvatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#ffffff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  heroAvatarImg: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-  },
-  heroAvatarText: { fontSize: 15, fontWeight: '900', color: '#ea580c' },
-  heroStaffName: { fontSize: 13, fontWeight: '800', color: '#ffffff' },
-  heroGarageName: { fontSize: 11.5, color: 'rgba(255, 255, 255, 0.85)', marginTop: 1, fontWeight: '500' },
-  heroActionButtons: { flexDirection: 'row', gap: 6 },
-  heroSmallBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: '#ffffff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    elevation: 2,
-  },
-
-  heroStepper: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: 4,
-    marginBottom: 14,
-  },
-  stepperItem: { alignItems: 'center', gap: 4, flex: 1 },
-  stepperDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: 'rgba(255, 255, 255, 0.35)' },
-  stepperDotDone: { backgroundColor: '#ffffff' },
-  stepperDotCurrent: { borderWidth: 2, borderColor: '#ffffff', backgroundColor: '#ea580c' },
-  stepperText: { fontSize: 10, color: 'rgba(255, 255, 255, 0.7)', fontWeight: '600' },
-  stepperTextDone: { color: '#ffffff', fontWeight: '800' },
-
-  heroTrackingCta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#ffffff',
-    paddingVertical: 12,
-    borderRadius: 14,
-    gap: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.15,
-    shadowRadius: 5,
-    elevation: 3,
-  },
-  heroTrackingCtaText: { fontSize: 13.5, fontWeight: '900', color: '#ea580c' },
-
-  // Quick Emergency Banner (Khi không có đơn)
-  quickEmergencyBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#fff7ed',
-    borderWidth: 1,
-    borderColor: '#ffedd5',
-    borderRadius: 16,
-    padding: 12,
-    marginBottom: 14,
-    gap: 8,
-  },
-  quickEmergencyLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
-  quickEmergencyIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#ffedd5',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  quickEmergencyTitle: { fontSize: 13, fontWeight: '800', color: '#9a3412' },
-  quickEmergencySub: { fontSize: 11, color: '#c2410c', marginTop: 1, fontWeight: '500' },
-  quickEmergencyAction: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  quickEmergencyActionText: { fontSize: 12, fontWeight: '800', color: '#ea580c' },
-
-  // ══════════════════════════════════════════════════════════════════
-  // FILTER SECTION
-  // ══════════════════════════════════════════════════════════════════
-  filterSection: { marginBottom: 14, gap: 8 },
-  filterRow: { gap: 8, paddingVertical: 2 },
-  filterChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 6.5,
-    borderRadius: 100,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    gap: 5,
-  },
-  filterChipActive: { backgroundColor: '#0f172a', borderColor: '#0f172a' },
-  filterChipActiveOngoing: { backgroundColor: '#ea580c', borderColor: '#ea580c' },
-  filterChipActiveDone: { backgroundColor: '#059669', borderColor: '#059669' },
-  filterChipActiveCancelled: { backgroundColor: '#475569', borderColor: '#475569' },
-  filterChipText: { fontSize: 12, fontWeight: '700', color: '#475569' },
-  filterChipTextActive: { color: '#ffffff' },
-  filterDot: { width: 6, height: 6, borderRadius: 3 },
-
-  vehicleFilterRow: { flexDirection: 'row', gap: 8 },
-  vehicleChip: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  vehicleChipActive: { backgroundColor: '#fff7ed', borderColor: '#ea580c' },
-  vehicleChipText: { fontSize: 11.5, fontWeight: '700', color: '#64748b' },
-  vehicleChipTextActive: { color: '#ea580c', fontWeight: '800' },
-
-  // ══════════════════════════════════════════════════════════════════
-  // HISTORY SECTION & CARDS
-  // ══════════════════════════════════════════════════════════════════
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 4,
-  },
-  sectionTitle: {
-    fontSize: 12.5,
-    fontWeight: '900',
-    color: '#475569',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  sectionCountText: { fontSize: 11.5, color: '#94a3b8', fontWeight: '700' },
-
-  historyCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    padding: 14,
-    gap: 8,
-    marginBottom: 10,
-  },
-  cardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  cardVehiclePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    gap: 4,
-  },
-  cardVehicleIcon: { fontSize: 12 },
-  cardVehicleText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
-  cardCodeText: { fontSize: 11.5, fontWeight: '700', color: '#94a3b8' },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  badgeText: { fontSize: 11, fontWeight: '800' },
-
-  cardGarageRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  cardGarageName: { fontSize: 13.5, fontWeight: '800', color: '#0f172a', flex: 1 },
-  cardTimeRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  cardTimeText: { fontSize: 11.5, color: '#94a3b8', fontWeight: '600' },
-
-  cardSymptomBox: {
-    flexDirection: 'row',
-    gap: 6,
-    backgroundColor: '#f8fafc',
-    padding: 8,
-    borderRadius: 8,
-  },
-  cardSymptomLabel: { fontSize: 12, fontWeight: '700', color: '#64748b' },
-  cardSymptomText: { flex: 1, fontSize: 12, color: '#334155', fontWeight: '600' },
-
-  cardLocationRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 5 },
-  cardLocationText: { fontSize: 12, color: '#64748b', flex: 1, lineHeight: 16 },
-
-  cardDivider: { height: 1, backgroundColor: '#f1f5f9', marginVertical: 2 },
-
-  cardFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  cardAmountLabel: { fontSize: 10.5, color: '#94a3b8', fontWeight: '600', textTransform: 'uppercase' },
-  cardAmountValue: { fontSize: 14.5, fontWeight: '900', color: '#ea580c', marginTop: 1 },
-
-  cardActionsRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  chatActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#fff7ed',
-    borderWidth: 1,
-    borderColor: '#ffedd5',
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  chatActionBtnText: { fontSize: 11.5, fontWeight: '800', color: '#ea580c' },
-  detailActionBtn: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  detailActionBtnText: { fontSize: 12.5, fontWeight: '800', color: '#ea580c' },
-
-  emptyFilterBox: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    padding: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyFilterTitle: { fontSize: 14.5, fontWeight: '800', color: '#0f172a' },
-  emptyFilterSub: { fontSize: 12.5, color: '#64748b', marginTop: 4, textAlign: 'center' },
-  resetFilterBtn: {
-    marginTop: 12,
-    backgroundColor: '#f1f5f9',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 8,
-  },
-  resetFilterBtnText: { fontSize: 12, fontWeight: '700', color: '#ea580c' },
+  ratingRow: { flexDirection: 'row', alignItems: 'center', gap: S.xs },
+  heroActions: { flexDirection: 'row', gap: S.sm, marginTop: S.xs },
+  rescueEntry: { flexDirection: 'row', alignItems: 'center', gap: S.md, marginBottom: S.xl },
 });

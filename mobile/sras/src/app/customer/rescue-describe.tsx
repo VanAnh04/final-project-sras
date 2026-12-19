@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   View,
   Text,
-  TouchableOpacity,
+  Pressable,
   TextInput,
   StyleSheet,
   StatusBar,
@@ -13,6 +13,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Modal,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
@@ -26,8 +27,9 @@ import CustomAlert, { AlertType } from '../../components/ui/CustomAlert';
 import { PhoneVerificationModal } from '../../components/PhoneVerificationModal';
 import { getAiConsentStatus, setAiConsentStatus } from '../../utils/aiConsent';
 import {
-  ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Car,
   Bike,
   Fuel,
@@ -35,44 +37,36 @@ import {
   BatteryWarning,
   Wrench,
   AlertTriangle,
+  AlertCircle,
   MoreHorizontal,
   PhoneCall,
   Phone,
-  Check,
   Camera,
   X,
   Siren,
   Sparkles,
-  Bot,
   ShieldAlert,
-  Lightbulb,
   CheckCircle2,
-  ArrowRight,
   Mic,
   MicOff,
   Plus,
+  Store,
 } from 'lucide-react-native';
 import AddVehicleModal from '../../components/vehicle/AddVehicleModal';
+import { C, E, HIT, INPUT_TEXT, LAYOUT, NUM, R, S } from '@/theme/tokens';
+import {
+  Button,
+  DepositNotice,
+  Notice,
+  Radio,
+  SelectableCard,
+  StatusPill,
+  StepHeader,
+  StickyActionBar,
+  Txt,
+  rescueStepTotal,
+} from '@/components/rescue';
 
-// Design tokens — 1 accent thương hiệu (cam-đỏ), nền trung tính ấm, đỏ = nguy hiểm (ngữ nghĩa).
-const BRAND = '#ea580c';
-const INK = '#1c1917';
-const SUB = '#78716c';
-const LINE = '#e7e5e4';
-const CARD = '#ffffff';
-const BG = '#f7f7f5';
-const FIELD = '#f7f7f5';
-const DANGER = '#dc2626';
-const DANGER_BG = '#fef2f2';
-const DANGER_INK = '#991b1b';
-
-// Design tokens cho Trợ lý AI (Đồng bộ cam thương hiệu)
-const AI_COLOR = BRAND;
-const AI_BG = '#fffaf5';
-const AI_BORDER = '#fed7aa';
-
-const CURRENT_STEP = 2;
-const TOTAL_STEPS = 3;
 const MAX_RECORDING_SECONDS = 60;
 const NOTE_MAX = 200;
 const MAX_PHOTOS = 3;
@@ -89,7 +83,7 @@ const VEHICLES: { key: VehicleKey; label: string; Icon: any }[] = [
 const ISSUES: { key: IssueKey; label: string; Icon: any; danger?: boolean }[] = [
   { key: 'OUT_OF_FUEL', label: 'Hết xăng', Icon: Fuel },
   { key: 'FLAT_TIRE', label: 'Thủng lốp', Icon: Disc3 },
-  { key: 'DEAD_BATTERY', label: 'Hết ắc-quy', Icon: BatteryWarning },
+  { key: 'DEAD_BATTERY', label: 'Hết ắc quy', Icon: BatteryWarning },
   { key: 'ENGINE_FAILURE', label: 'Chết máy', Icon: Wrench },
   { key: 'ACCIDENT', label: 'Tai nạn', Icon: AlertTriangle, danger: true },
   { key: 'OTHER', label: 'Sự cố khác', Icon: MoreHorizontal },
@@ -442,7 +436,7 @@ export default function RescueDescribeScreen() {
 
           if (!AudioRecorderCls) {
             Alert.alert(
-              'Chức năng Voice',
+              'Nhập bằng giọng nói',
               'Không tìm thấy mô-đun ghi âm trên thiết bị này. Bạn có thể chọn nhanh các mẫu câu gợi ý hoặc nhập văn bản.'
             );
             return;
@@ -662,7 +656,7 @@ export default function RescueDescribeScreen() {
     Alert.alert('Thêm ảnh xe', 'Chọn nguồn ảnh', [
       { text: 'Chụp ảnh', onPress: takePhoto },
       { text: 'Chọn từ thư viện', onPress: pickPhoto },
-      { text: 'Huỷ', style: 'cancel' },
+      { text: 'Hủy', style: 'cancel' },
     ]);
   };
 
@@ -795,716 +789,603 @@ export default function RescueDescribeScreen() {
     });
   };
 
+  const stepTotal = rescueStepTotal(params.mode);
+  // Khối AI thu gọn mặc định; tự mở khi đã có nội dung (kết quả chuyển từ màn chẩn đoán AI, đang ghi âm...).
+  const [aiOpen, setAiOpen] = useState(false);
+  const aiExpanded =
+    aiOpen || !!aiResult || aiSymptom.trim().length > 0 || isRecordingVoice || isTranscribingVoice || aiLoading;
+  // SĐT đã có sẵn từ hồ sơ → thu gọn thành 1 dòng, bấm "Sửa" mới mở ô nhập.
+  const [phoneEditing, setPhoneEditing] = useState(false);
+  const phoneCollapsed = !phoneEditing && phoneOk && phone.trim() === (user?.phone ?? '').trim();
+
+  // Lý do nút gửi đang khoá — luôn nói rõ cần làm gì tiếp (DS-CMP-02).
+  const sendHint = !vehicle
+    ? 'Chọn loại xe để tiếp tục'
+    : !issue
+    ? 'Chọn sự cố để tiếp tục'
+    : !phoneOk
+    ? 'Nhập số điện thoại để thợ liên lạc với bạn'
+    : summary;
+
+  const sendLabel = isPickGarageMode
+    ? 'Tiếp theo: chọn gara'
+    : params.garageName
+    ? `Gửi yêu cầu cho ${params.garageName}`
+    : 'Gửi yêu cầu cứu hộ';
+
   return (
     <View style={styles.root}>
       <StatusBar barStyle="dark-content" />
 
-      {/* Header + Modern Progress Bar */}
       <SafeAreaView edges={['top']} style={styles.headerSafe}>
-        <View style={styles.header}>
-          <TouchableOpacity
-            style={styles.roundBtn}
-            onPress={handleBack}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            activeOpacity={0.8}
-          >
-            <ChevronLeft size={22} color={INK} strokeWidth={2.4} />
-          </TouchableOpacity>
-          <View style={styles.headerTitleWrap}>
-            <Text style={styles.headerTitle}>Mô tả sự cố</Text>
-            <Text style={styles.headerSubtitle}>Bước 2/3 • Chi tiết xe & triệu chứng</Text>
-          </View>
-          <View style={styles.stepPill}>
-            <Text style={styles.stepPillText}>2/3</Text>
-          </View>
-        </View>
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: '66.6%' }]} />
-        </View>
+        <StepHeader step={2} total={stepTotal} title="Xe gặp sự cố gì?" onBack={handleBack} backDisabled={sending} />
       </SafeAreaView>
 
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={styles.flex1} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView
           contentContainerStyle={styles.body}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
-          {/* Thông báo trạng thái đặt cọc 50.000đ theo Tài khoản / Mã máy (nếu có) */}
-          {depositCheck && (depositCheck.depositRequired || (depositCheck.customerDepositBalance ?? 0) >= 50000) && (
-            <View
-              style={{
-                backgroundColor:
-                  (depositCheck.customerDepositBalance ?? 0) >= 50000 ? '#f0fdf4' : '#fffbeb',
-                borderWidth: 1.5,
-                borderColor:
-                  (depositCheck.customerDepositBalance ?? 0) >= 50000 ? '#86efac' : '#fde68a',
-                borderRadius: 14,
-                padding: 13,
-                marginBottom: 14,
-                flexDirection: 'row',
-                alignItems: 'flex-start',
-                gap: 10,
-              }}
-            >
-              <ShieldAlert
-                size={20}
-                color={(depositCheck.customerDepositBalance ?? 0) >= 50000 ? '#16a34a' : '#d97706'}
-                strokeWidth={2.4}
-                style={{ marginTop: 1 }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text
-                  style={{
-                    fontSize: 13.5,
-                    fontWeight: '800',
-                    color: (depositCheck.customerDepositBalance ?? 0) >= 50000 ? '#15803d' : '#92400e',
-                  }}
-                >
-                  {(depositCheck.customerDepositBalance ?? 0) >= 50000
-                    ? `Đã có sẵn ${(depositCheck.customerDepositBalance || 50000).toLocaleString('vi-VN')}đ tiền cọc bảo lưu`
-                    : `Yêu cầu đặt cọc ${(depositCheck.depositAmount || 50000).toLocaleString('vi-VN')}đ phí di chuyển (${depositCheck.completedDepositCount || 0}/${depositCheck.targetCompletedCount || 2} đơn hoàn thành)`}
-                </Text>
-                <Text
-                  style={{
-                    fontSize: 12,
-                    color: (depositCheck.customerDepositBalance ?? 0) >= 50000 ? '#166534' : '#78350f',
-                    marginTop: 3,
-                    lineHeight: 17,
-                  }}
-                >
-                  {depositCheck.message}
-                </Text>
-              </View>
-            </View>
-          )}
+          <DepositNotice check={depositCheck} />
 
-          {/* Gara chỉ định tiếp nhận */}
-          {params.garageName && (
-            <View style={styles.chosenGarageCard}>
-              <View style={styles.chosenGarageIconBox}>
-                <Wrench size={20} color="#ffffff" strokeWidth={2.4} />
+          {params.garageName ? (
+            <Notice tone="neutral" icon={Store} title={`Gửi thẳng tới gara ${params.garageName}`}>
+              Gara nhận thông báo ngay khi bạn gửi yêu cầu.
+            </Notice>
+          ) : null}
+
+          {/* Loại xe */}
+          <View style={styles.section}>
+            <Txt variant="heading" accessibilityRole="header">
+              Loại xe
+            </Txt>
+            <View style={styles.vehicleRow}>
+              {VEHICLES.map(({ key, label, Icon }) => {
+                const active = vehicle === key;
+                return (
+                  <SelectableCard
+                    key={key}
+                    selected={active}
+                    onPress={() => pickVehicleType(key)}
+                    disabled={sending}
+                    style={styles.vehicleCard}
+                    accessibilityLabel={label}
+                  >
+                    <Icon size={28} color={active ? C.accent : C.muted} strokeWidth={2} />
+                    <Txt variant="heading" style={active ? styles.accentInk : null}>
+                      {label}
+                    </Txt>
+                    <Txt variant="meta" tone="muted">
+                      {key === 'MOTORBIKE' ? 'Xe số, tay ga, PKL' : '4–7 chỗ, bán tải'}
+                    </Txt>
+                  </SelectableCard>
+                );
+              })}
+            </View>
+          </View>
+
+          {/* Xe của bạn (xe đã lưu / nhập dòng xe) */}
+          {vehicle && (
+            <View style={styles.section}>
+              <View style={styles.sectionHeadRow}>
+                <Txt variant="heading" accessibilityRole="header">
+                  Xe của bạn
+                </Txt>
+                <Button
+                  label="Thêm xe"
+                  icon={Plus}
+                  variant="ghost"
+                  size="md"
+                  fullWidth={false}
+                  onPress={() => setShowAddVehicleModal(true)}
+                  disabled={sending}
+                />
               </View>
-              <View style={{ flex: 1 }}>
-                <View style={styles.chosenGarageBadgeRow}>
-                  <Text style={styles.chosenGarageBadge}>GARA TIẾP NHẬN ĐÃ CHỌN</Text>
-                  <View style={styles.chosenGarageOnlineDot} />
+
+              {vehLoading && (
+                <View style={styles.vehStateRow}>
+                  <ActivityIndicator size="small" color={C.accent} />
+                  <Txt variant="meta" tone="muted">
+                    Đang tải xe đã lưu...
+                  </Txt>
                 </View>
-                <Text style={styles.chosenGarageTitle} numberOfLines={1}>
-                  {params.garageName}
-                </Text>
-                <Text style={styles.chosenGarageSub}>
-                  Đơn cứu hộ sẽ được gửi thẳng đến gara này, không qua điều phối ngẫu nhiên.
-                </Text>
-              </View>
-            </View>
-          )}
+              )}
+              {!vehLoading && vehError && (
+                <Notice
+                  tone="negative"
+                  icon={AlertCircle}
+                  title="Không tải được xe đã lưu"
+                  action={{ label: 'Thử lại', onPress: loadVehicles }}
+                />
+              )}
+              {!vehLoading && !vehError && savedList.length === 0 && (
+                <Txt variant="meta" tone="muted">
+                  Chưa có {vehicle === 'CAR' ? 'ô tô' : 'xe máy'} đã lưu. Thêm xe để lần sau không phải nhập lại.
+                </Txt>
+              )}
 
-          {/* 1 — Loại phương tiện */}
-          <View style={styles.sectionHead}>
-            <Text style={styles.qTitle}>Loại phương tiện</Text>
-            <View style={styles.reqBadge}>
-              <Text style={styles.reqBadgeText}>Bắt buộc</Text>
-            </View>
-          </View>
-          <View style={styles.vehicleRow}>
-            {VEHICLES.map(({ key, label, Icon }) => {
-              const active = vehicle === key;
-              return (
-                <TouchableOpacity
-                  key={key}
-                  activeOpacity={0.85}
-                  onPress={() => pickVehicleType(key)}
-                  style={[styles.vehicleCard, active && styles.vehicleCardActive]}
-                >
-                  <View style={[styles.vehicleIcon, active && styles.vehicleIconActive]}>
-                    <Icon size={24} color={active ? '#ffffff' : BRAND} strokeWidth={2.2} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.vehicleLabel, active && styles.vehicleLabelActive]}>{label}</Text>
-                    <Text style={styles.vehicleSub}>{key === 'MOTORBIKE' ? 'Xe máy, tay ga, PKL' : '4-7 chỗ, bán tải'}</Text>
-                  </View>
-                  {active && (
-                    <View style={styles.vehicleCheckBadge}>
-                      <Check size={11} color="#ffffff" strokeWidth={3} />
+              {savedList.map((v) => {
+                const active = selectedVehicleId === v.id;
+                const name = [v.brand, v.model].filter(Boolean).join(' ') || 'Xe của tôi';
+                const meta =
+                  [v.color ? `Màu ${v.color}` : null, v.year ? `Đời ${v.year}` : null].filter(Boolean).join(' · ') ||
+                  'Xe đã lưu';
+                return (
+                  <SelectableCard
+                    key={v.id}
+                    selected={active}
+                    onPress={() => pickSavedVehicle(v.id)}
+                    disabled={sending}
+                    style={styles.savedItem}
+                    accessibilityLabel={`${name}${v.licensePlate ? `, biển số ${v.licensePlate}` : ''}`}
+                  >
+                    {v.licensePlate ? (
+                      <View style={styles.plate}>
+                        <Txt variant="label" num>
+                          {v.licensePlate}
+                        </Txt>
+                      </View>
+                    ) : null}
+                    <View style={styles.flex1}>
+                      <View style={styles.savedNameRow}>
+                        <Txt variant="body" numberOfLines={1} style={[styles.semibold, styles.flexShrink]}>
+                          {name}
+                        </Txt>
+                        {v.isDefault ? <StatusPill label="Mặc định" /> : null}
+                      </View>
+                      <Txt variant="meta" tone="muted" numberOfLines={1}>
+                        {meta}
+                      </Txt>
                     </View>
-                  )}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+                    <Radio selected={active} />
+                  </SelectableCard>
+                );
+              })}
 
-          {/* 2 — Phương tiện đã lưu / Thêm xe */}
-          <View style={styles.sectionHead}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={styles.qTitle}>Xe cứu hộ</Text>
-              {vehicle && (
-                <View style={{ backgroundColor: '#ffedd5', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
-                  <Text style={{ fontSize: 10, color: BRAND, fontWeight: '800' }}>
-                    {vehicle === 'MOTORBIKE' ? 'XE MÁY' : 'Ô TÔ'}
-                  </Text>
+              {selectedVehicleId === null && (
+                <View style={styles.fieldGroup}>
+                  <Txt variant="label" tone="muted">
+                    {savedList.length > 0 ? 'Hoặc nhập dòng xe khác' : 'Dòng xe (không bắt buộc)'}
+                  </Txt>
+                  <TextInput
+                    placeholder={vehicle === 'CAR' ? 'Ví dụ: Toyota Vios, Mazda 3' : 'Ví dụ: Honda Vision, Wave'}
+                    placeholderTextColor={C.faint}
+                    value={customModel}
+                    editable={!sending}
+                    onChangeText={(text) => {
+                      setCustomModel(text);
+                      if (aiResult) setAiResult(null);
+                    }}
+                    style={styles.input}
+                    accessibilityLabel="Dòng xe"
+                  />
                 </View>
               )}
             </View>
-            {vehicle && (
-              <TouchableOpacity
-                style={styles.addVehInlineBtn}
-                onPress={() => setShowAddVehicleModal(true)}
-                activeOpacity={0.8}
+          )}
+
+          {/* Sự cố */}
+          <View style={styles.section}>
+            <Txt variant="heading" accessibilityRole="header">
+              Sự cố
+            </Txt>
+            <View style={styles.issueGrid} accessibilityRole="radiogroup">
+              {ISSUES.map(({ key, label, Icon, danger }) => {
+                const active = issue === key;
+                const iconColor = active ? (danger ? C.negative : C.accent) : C.muted;
+                return (
+                  <SelectableCard
+                    key={key}
+                    selected={active}
+                    danger={danger}
+                    onPress={() => setIssue(key)}
+                    disabled={sending}
+                    style={styles.issueChip}
+                    accessibilityLabel={label}
+                  >
+                    <Icon size={22} color={iconColor} strokeWidth={2.2} />
+                    <Txt
+                      variant="body"
+                      numberOfLines={1}
+                      style={[
+                        styles.semibold,
+                        styles.flexShrink,
+                        active ? (danger ? styles.negativeInk : styles.accentInk) : null,
+                      ]}
+                    >
+                      {label}
+                    </Txt>
+                  </SelectableCard>
+                );
+              })}
+            </View>
+
+            {isAccident && (
+              <Notice
+                tone="negative"
+                icon={AlertTriangle}
+                title="Có người bị thương?"
+                action={{ label: 'Gọi cấp cứu 115', icon: PhoneCall, onPress: () => Linking.openURL('tel:115') }}
               >
-                <Plus size={13} color={BRAND} strokeWidth={2.8} />
-                <Text style={styles.addVehInlineBtnText}>Thêm xe mới</Text>
-              </TouchableOpacity>
+                Hãy gọi cấp cứu 115 ngay, trước khi chờ cứu hộ.
+              </Notice>
             )}
           </View>
 
-          {/* Trạng thái tải xe đã lưu (chỉ khi đã chọn loại xe) */}
-          {vehicle && vehLoading && (
-            <View style={styles.vehStateRow}>
-              <ActivityIndicator size="small" color={BRAND} />
-              <Text style={styles.vehStateText}>Đang tải xe đã lưu...</Text>
-            </View>
-          )}
-          {vehicle && !vehLoading && vehError && (
-            <TouchableOpacity style={styles.vehStateRow} onPress={loadVehicles} activeOpacity={0.8}>
-              <Text style={styles.vehStateText}>Không tải được xe đã lưu.</Text>
-              <Text style={styles.vehRetry}>Thử lại</Text>
-            </TouchableOpacity>
-          )}
-          {vehicle && !vehLoading && !vehError && savedList.length === 0 && (
-            <View style={styles.emptyVehCard}>
-              <View style={styles.emptyVehIconBox}>
-                {vehicle === 'CAR' ? <Car size={24} color="#ea580c" strokeWidth={2.2} /> : <Bike size={24} color="#ea580c" strokeWidth={2.2} />}
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.emptyVehCardTitle}>
-                  Chưa có {vehicle === 'CAR' ? 'ô tô' : 'xe máy'} đã lưu
-                </Text>
-                <Text style={styles.emptyVehCardSub}>
-                  Thêm xe vào hồ sơ để hệ thống tự động lưu biển số và dòng xe cho các lần cứu hộ.
-                </Text>
-              </View>
-              <TouchableOpacity
-                style={styles.emptyVehAddAction}
-                onPress={() => setShowAddVehicleModal(true)}
-                activeOpacity={0.85}
-              >
-                <Plus size={14} color="#ffffff" strokeWidth={2.6} />
-                <Text style={styles.emptyVehAddActionText}>Thêm xe</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {/* Xe đã lưu đúng loại đang chọn */}
-          {vehicle &&
-            savedList.map((v) => {
-              const active = selectedVehicleId === v.id;
-              const name = [v.brand, v.model].filter(Boolean).join(' ') || 'Xe của tôi';
-              const VIcon = v.vehicleType === 'CAR' ? Car : Bike;
-              return (
-                <TouchableOpacity
-                  key={v.id}
-                  activeOpacity={0.85}
-                  onPress={() => pickSavedVehicle(v.id)}
-                  style={[styles.savedItem, active && styles.savedItemActive]}
-                >
-                  <View style={[
-                    styles.plateBox,
-                    active && styles.plateBoxActive,
-                    !v.licensePlate && { minWidth: 38, paddingHorizontal: 6 },
-                  ]}>
-                    <VIcon size={12} color={active ? BRAND : SUB} strokeWidth={2.4} style={v.licensePlate ? { marginBottom: 2 } : undefined} />
-                    {v.licensePlate ? (
-                      <Text style={[styles.plateBoxText, active && styles.plateBoxTextActive]}>
-                        {v.licensePlate}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={[styles.savedName, active && { color: BRAND }]} numberOfLines={1}>
-                        {name}
-                      </Text>
-                      {v.isDefault && (
-                        <View style={styles.defaultPill}>
-                          <Text style={styles.defaultPillText}>Mặc định</Text>
-                        </View>
-                      )}
-                    </View>
-                    <Text style={styles.savedMeta} numberOfLines={1}>
-                      {[v.color ? `Màu ${v.color}` : null, v.year ? `Đời ${v.year}` : null].filter(Boolean).join(' · ') || 'Đã lưu trong gara cá nhân'}
-                    </Text>
-                  </View>
-                  <View style={[styles.radio, active && styles.radioActive]}>
-                    {active && <Check size={13} color="#ffffff" strokeWidth={3} />}
-                  </View>
-                </TouchableOpacity>
-              );
-            })}
-
-          {/* Nhập dòng xe tạm thời (khi không chọn xe đã lưu) */}
-          {selectedVehicleId === null && (
-            <View style={{ marginTop: 10 }}>
-              <Text style={{ fontSize: 12, color: SUB, marginBottom: 5, fontWeight: '500' }}>
-                {savedList.length > 0 ? 'Hoặc nhập dòng xe khác cho chuyến này:' : 'Hoặc nhập dòng xe tạm thời:'}
-              </Text>
-              <TextInput
-                placeholder={
-                  vehicle === 'CAR'
-                    ? 'Ví dụ: Toyota Vios, Mazda 3, Kia, Hyundai...'
-                    : 'Ví dụ: Honda Vision, Wave, Yamaha Exciter, SH...'
-                }
-                placeholderTextColor={SUB}
-                value={customModel}
-                onChangeText={(text) => {
-                  setCustomModel(text);
-                  if (aiResult) setAiResult(null);
-                }}
-                style={styles.input}
-              />
-            </View>
-          )}
-
-          {/* 🌟 AI CHẨN ĐOÁN SỰ CỐ THÔNG MINH 🌟 */}
-          <View style={styles.aiCard}>
-            <View style={styles.aiHeader}>
-              <View style={styles.aiBadgeRow}>
-                <View style={styles.aiBadge}>
-                  <Sparkles size={13} color="#ffffff" strokeWidth={2.4} />
-                  <Text style={styles.aiBadgeText}>AI ASSISTANT</Text>
-                </View>
-              </View>
-              <Text style={styles.aiTitle}>AI chẩn đoán sự cố</Text>
-              <Text style={styles.aiSub}>
-                Không rõ xe hỏng gì? Hãy nói qua giọng nói (Voice), nhập chữ hoặc chụp ảnh để AI chẩn đoán nguyên nhân và chọn dịch vụ phù hợp.
-              </Text>
-            </View>
-
-            <View style={styles.aiInputWrap}>
-              {/* Toolbar chức năng: Voice và Ảnh (Chia đều 2 nút 50% - 50% vừa vặn mọi màn hình) */}
-              <View style={styles.aiToolbar}>
-                {/* Nút Voice chuyển thành Text */}
-                <TouchableOpacity
-                  style={[styles.aiToolBtn, isRecordingVoice && styles.aiToolBtnActive]}
-                  onPress={toggleVoiceRecording}
-                  disabled={isTranscribingVoice}
-                  activeOpacity={0.8}
-                >
-                  {isTranscribingVoice ? (
-                    <>
-                      <ActivityIndicator size="small" color={AI_COLOR} />
-                      <Text style={styles.aiToolBtnText} numberOfLines={1}>
-                        Đang nhận diện...
-                      </Text>
-                    </>
-                  ) : isRecordingVoice ? (
-                    <>
-                      <View style={styles.aiPulseDot} />
-                      <MicOff size={14} color="#ffffff" strokeWidth={2.4} />
-                      <Text style={[styles.aiToolBtnText, styles.aiToolBtnTextActive]} numberOfLines={1}>
-                        Đang ghi ({recordingSeconds}s/{MAX_RECORDING_SECONDS}s)
-                      </Text>
-                    </>
-                  ) : (
-                    <>
-                      <Mic size={14} color={AI_COLOR} strokeWidth={2.2} />
-                      <Text style={styles.aiToolBtnText} numberOfLines={1}>
-                        Nói sự cố (Voice)
-                      </Text>
-                    </>
-                  )}
-                </TouchableOpacity>
-
-                {/* Nút Thêm ảnh sự cố */}
-                <TouchableOpacity
-                  style={[styles.aiToolBtn, photos.length > 0 && styles.aiToolBtnHasPhoto]}
-                  onPress={addPhoto}
-                  activeOpacity={0.8}
-                  disabled={photos.length >= MAX_PHOTOS}
-                >
-                  <Camera size={14} color={photos.length > 0 ? '#16a34a' : AI_COLOR} strokeWidth={2.2} />
-                  <Text style={[styles.aiToolBtnText, photos.length > 0 && { color: '#16a34a' }]} numberOfLines={1}>
-                    {photos.length > 0 ? `Đã thêm (${photos.length}/${MAX_PHOTOS})` : 'Chụp / Thêm ảnh'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Ô nhập Text mô tả triệu chứng */}
-              <View style={{ position: 'relative' }}>
-                <TextInput
-                  placeholder="Nhập mô tả triệu chứng hoặc bấm micro để nói (ví dụ: xe bấm đề tạch tạch rồi lịm dần, còi yếu, đang đi bị giật khựng...)"
-                  placeholderTextColor="#94a3b8"
-                  value={aiSymptom}
-                  onChangeText={(text) => {
-                    setAiSymptom(text);
-                    if (aiResult) setAiResult(null);
-                  }}
-                  style={[styles.aiInput, aiSymptom.trim().length > 0 && { paddingRight: 34 }]}
-                  multiline
+          {/* Số điện thoại liên hệ */}
+          <View style={styles.section}>
+            <Txt variant="heading" accessibilityRole="header">
+              Số điện thoại liên hệ
+            </Txt>
+            {phoneCollapsed ? (
+              <View style={styles.phoneRow}>
+                <Phone size={20} color={C.muted} strokeWidth={2.2} />
+                <Txt variant="heading" num style={styles.flex1}>
+                  {phone}
+                </Txt>
+                <Button
+                  label="Sửa"
+                  variant="ghost"
+                  size="md"
+                  fullWidth={false}
+                  onPress={() => setPhoneEditing(true)}
+                  disabled={sending}
+                  accessibilityLabel="Sửa số điện thoại liên hệ"
                 />
-                {aiSymptom.trim().length > 0 && (
-                  <TouchableOpacity
-                    onPress={() => {
-                      setAiSymptom('');
+              </View>
+            ) : (
+              <View style={[styles.phoneField, !phoneOk && phone.length > 0 && styles.fieldError]}>
+                <Phone size={20} color={C.muted} strokeWidth={2.2} />
+                <TextInput
+                  placeholder="Số điện thoại để thợ gọi cho bạn"
+                  placeholderTextColor={C.faint}
+                  value={phone}
+                  onChangeText={setPhone}
+                  editable={!sending}
+                  style={styles.phoneInput}
+                  keyboardType="phone-pad"
+                  accessibilityLabel="Số điện thoại liên hệ"
+                />
+              </View>
+            )}
+          </View>
+
+          {/* Ảnh hiện trường — gửi kèm yêu cầu, AI cũng dùng để chẩn đoán */}
+          <View style={styles.section}>
+            <View style={styles.sectionHeadRow}>
+              <Txt variant="heading" accessibilityRole="header">
+                Ảnh hiện trường
+              </Txt>
+              <Txt variant="meta" tone="muted" num>
+                {photos.length > 0 ? `${photos.length}/${MAX_PHOTOS} ảnh` : 'Không bắt buộc'}
+              </Txt>
+            </View>
+            <View style={styles.photosRow}>
+              {photos.map((uri) => {
+                const st = photoStatus[uri];
+                return (
+                  <View key={uri} style={[styles.thumbWrap, st === 'error' && styles.thumbError]}>
+                    <Image source={{ uri }} style={styles.thumb} />
+                    {st === 'uploading' && (
+                      <View style={styles.thumbOverlay}>
+                        <ActivityIndicator color={C.onFill} />
+                      </View>
+                    )}
+                    {st === 'error' && (
+                      <View style={styles.thumbErrorTag}>
+                        <Txt variant="label" style={styles.negativeInk}>
+                          Lỗi tải
+                        </Txt>
+                      </View>
+                    )}
+                    <Pressable
+                      style={styles.thumbRemove}
+                      onPress={() => removePhoto(uri)}
+                      disabled={sending}
+                      hitSlop={12}
+                      accessibilityRole="button"
+                      accessibilityLabel="Xóa ảnh"
+                    >
+                      <X size={14} color={C.onFill} strokeWidth={3} />
+                    </Pressable>
+                  </View>
+                );
+              })}
+              {photos.length < MAX_PHOTOS && (
+                <Pressable
+                  style={({ pressed }) => [styles.addPhoto, pressed && styles.pressed]}
+                  onPress={addPhoto}
+                  disabled={sending}
+                  accessibilityRole="button"
+                  accessibilityLabel="Chụp hoặc thêm ảnh xe"
+                >
+                  <Camera size={22} color={C.muted} strokeWidth={2.2} />
+                  <Txt variant="label" tone="muted">
+                    Thêm ảnh
+                  </Txt>
+                </Pressable>
+              )}
+            </View>
+          </View>
+
+          {/* Nhờ AI đoán lỗi — thu gọn mặc định */}
+          <View style={styles.aiCard}>
+            <Pressable
+              onPress={() => setAiOpen((o) => !o)}
+              style={styles.aiHead}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: aiExpanded }}
+              accessibilityLabel="Chưa rõ xe hỏng gì? Nhờ AI đoán"
+            >
+              <Sparkles size={22} color={C.accent} strokeWidth={2.2} />
+              <View style={styles.flex1}>
+                <Txt variant="heading">Chưa rõ xe hỏng gì?</Txt>
+                <Txt variant="meta" tone="muted">
+                  Nói hoặc gõ triệu chứng, AI đoán lỗi giúp bạn
+                </Txt>
+              </View>
+              {aiExpanded ? (
+                <ChevronUp size={22} color={C.muted} strokeWidth={2.2} />
+              ) : (
+                <ChevronDown size={22} color={C.muted} strokeWidth={2.2} />
+              )}
+            </Pressable>
+
+            {aiExpanded && (
+              <View style={styles.aiBody}>
+                <Button
+                  label={
+                    isTranscribingVoice
+                      ? 'Đang nhận diện giọng nói...'
+                      : isRecordingVoice
+                      ? `Dừng ghi âm (${recordingSeconds}/${MAX_RECORDING_SECONDS} giây)`
+                      : 'Nói triệu chứng'
+                  }
+                  icon={isRecordingVoice ? MicOff : Mic}
+                  variant={isRecordingVoice ? 'danger' : 'secondary'}
+                  busy={isTranscribingVoice}
+                  onPress={toggleVoiceRecording}
+                  disabled={sending}
+                />
+
+                <View>
+                  <TextInput
+                    placeholder="Ví dụ: bấm đề tạch tạch rồi tắt, còi yếu"
+                    placeholderTextColor={C.faint}
+                    value={aiSymptom}
+                    editable={!sending}
+                    onChangeText={(text) => {
+                      setAiSymptom(text);
                       if (aiResult) setAiResult(null);
                     }}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    style={{
-                      position: 'absolute',
-                      top: 8,
-                      right: 8,
-                      width: 22,
-                      height: 22,
-                      borderRadius: 11,
-                      backgroundColor: '#e2e8f0',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                    accessibilityLabel="Xóa mô tả triệu chứng"
-                  >
-                    <X size={13} color="#475569" strokeWidth={2.6} />
-                  </TouchableOpacity>
-                )}
-              </View>
+                    style={[styles.input, styles.multiline, aiSymptom.trim().length > 0 && styles.inputWithClear]}
+                    multiline
+                    textAlignVertical="top"
+                    accessibilityLabel="Mô tả triệu chứng cho AI"
+                  />
+                  {aiSymptom.trim().length > 0 && (
+                    <Pressable
+                      onPress={() => {
+                        setAiSymptom('');
+                        if (aiResult) setAiResult(null);
+                      }}
+                      hitSlop={10}
+                      style={styles.clearBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel="Xóa mô tả triệu chứng"
+                    >
+                      <X size={18} color={C.muted} strokeWidth={2.4} />
+                    </Pressable>
+                  )}
+                </View>
 
-              {/* Gợi ý nói nhanh (Voice sample chips) */}
-              <View style={styles.voiceSampleRow}>
-                <Text style={styles.voiceSampleLabel}>Mẫu nói nhanh:</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.sampleRow}
+                  keyboardShouldPersistTaps="handled"
+                >
                   {[
-                    'Xe chết máy bấm đề tạch tạch',
-                    'Bánh xe cán đinh xì hết hơi',
-                    'Xe đang chạy bốc khói mùi khét',
-                    'Kim xăng cạn xe khựng tắt máy',
-                  ].map((phrase, idx) => (
-                    <TouchableOpacity
-                      key={idx}
-                      style={styles.voiceSampleChip}
+                    'Chết máy, bấm đề tạch tạch',
+                    'Cán đinh, xì hết hơi',
+                    'Bốc khói, có mùi khét',
+                    'Hết xăng, xe khựng tắt máy',
+                  ].map((phrase) => (
+                    <Pressable
+                      key={phrase}
+                      style={({ pressed }) => [styles.sampleChip, pressed && styles.pressed]}
                       onPress={() => {
                         setAiSymptom(phrase);
                         if (aiResult) setAiResult(null);
                       }}
-                      activeOpacity={0.7}
+                      accessibilityRole="button"
                     >
-                      <Mic size={11} color="#ea580c" strokeWidth={2.4} />
-                      <Text style={styles.voiceSampleText}>{phrase}</Text>
-                    </TouchableOpacity>
+                      <Txt variant="label">{phrase}</Txt>
+                    </Pressable>
                   ))}
                 </ScrollView>
-              </View>
 
-              {/* Thumbnail ảnh đính kèm (DUY NHẤT ở đây) */}
-              {photos.length > 0 && (
-                <View style={styles.aiPhotosSection}>
-                  <Text style={styles.aiPhotosLabel}>Ảnh chụp sự cố gửi kèm ({photos.length}/{MAX_PHOTOS}):</Text>
-                  <View style={styles.aiPhotosRow}>
-                    {photos.map((uri) => (
-                      <View key={uri} style={styles.aiThumbWrap}>
-                        <Image source={{ uri }} style={styles.aiThumb} />
-                        <TouchableOpacity
-                          style={styles.aiThumbRemove}
-                          onPress={() => removePhoto(uri)}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        >
-                          <X size={11} color="#ffffff" strokeWidth={3} />
-                        </TouchableOpacity>
+                <Button
+                  label="Chẩn đoán với AI"
+                  icon={Sparkles}
+                  variant="secondary"
+                  busy={aiLoading}
+                  busyLabel="AI đang phân tích..."
+                  onPress={runAiDiagnosis}
+                  disabled={isRecordingVoice || sending}
+                />
+
+                {aiResult && (
+                  <View style={styles.aiResult}>
+                    <View style={styles.aiResultHead}>
+                      <View style={styles.flex1}>
+                        <Txt variant="meta" tone="muted">
+                          AI dự đoán
+                        </Txt>
+                        <Txt variant="heading">{aiResult.diagnosedIssue}</Txt>
                       </View>
-                    ))}
-                    {photos.length < MAX_PHOTOS && (
-                      <TouchableOpacity style={styles.aiAddMiniPhoto} onPress={addPhoto} activeOpacity={0.8}>
-                        <Camera size={16} color={AI_COLOR} strokeWidth={2.2} />
-                        <Text style={styles.aiAddMiniText}>+ Thêm ảnh</Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                </View>
-              )}
+                      <StatusPill
+                        tone={
+                          aiResult.severity === 'NGUY_HIEM'
+                            ? 'negative'
+                            : aiResult.severity === 'CANH_BAO'
+                            ? 'warning'
+                            : 'positive'
+                        }
+                        label={
+                          aiResult.severity === 'NGUY_HIEM'
+                            ? 'Nguy hiểm'
+                            : aiResult.severity === 'CANH_BAO'
+                            ? 'Cảnh báo'
+                            : 'Sự cố nhẹ'
+                        }
+                      />
+                    </View>
 
-              {/* Nút bấm AI Chẩn đoán */}
-              <TouchableOpacity
-                style={[styles.aiDiagnoseBtn, aiLoading && styles.aiDiagnoseBtnLoading]}
-                onPress={runAiDiagnosis}
-                disabled={aiLoading || isRecordingVoice}
-                activeOpacity={0.85}
-              >
-                {aiLoading ? (
-                  <>
-                    <ActivityIndicator size="small" color="#ffffff" />
-                    <Text style={styles.aiDiagnoseBtnText}>AI đang phân tích triệu chứng & ảnh...</Text>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles size={16} color="#ffffff" strokeWidth={2.4} />
-                    <Text style={styles.aiDiagnoseBtnText}>Chẩn đoán bệnh với AI</Text>
-                  </>
-                )}
-              </TouchableOpacity>
-            </View>
+                    <View style={styles.confWrap}>
+                      <View style={styles.confRow}>
+                        <Txt variant="meta" tone="muted" num>
+                          Độ tin cậy {aiResult.confidenceScore ?? 85}%
+                        </Txt>
+                        {aiResult.suggestedService ? (
+                          <Txt variant="meta" tone="muted" numberOfLines={1} style={styles.flexShrink}>
+                            Gợi ý: {aiResult.suggestedService}
+                          </Txt>
+                        ) : null}
+                      </View>
+                      <View style={styles.confTrack}>
+                        <View
+                          style={[
+                            styles.confFill,
+                            { width: `${Math.min(100, Math.max(10, aiResult.confidenceScore ?? 85))}%` },
+                          ]}
+                        />
+                      </View>
+                    </View>
 
-            {/* Khối hiển thị kết quả chẩn đoán */}
-            {aiResult && (
-              <View style={styles.aiResultBox}>
-                <View style={styles.aiResultHead}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.aiResultLabel}>DỰ ĐOÁN SỰ CỐ TỪ AI</Text>
-                    <Text style={styles.aiResultTitle}>{aiResult.diagnosedIssue}</Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.aiSeverityBadge,
-                      aiResult.severity === 'NGUY_HIEM'
-                        ? styles.severityDanger
-                        : aiResult.severity === 'CANH_BAO'
-                        ? styles.severityWarn
-                        : styles.severityOk,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.aiSeverityText,
-                        aiResult.severity === 'NGUY_HIEM'
-                          ? { color: DANGER_INK }
-                          : aiResult.severity === 'CANH_BAO'
-                          ? { color: '#9a3412' }
-                          : { color: '#166534' },
-                      ]}
-                    >
-                      {aiResult.severity === 'NGUY_HIEM'
-                        ? 'Nguy hiểm'
-                        : aiResult.severity === 'CANH_BAO'
-                        ? 'Cảnh báo'
-                        : 'Sự cố nhẹ'}
-                    </Text>
-                  </View>
-                </View>
+                    {/* Ảnh / mô tả không liên quan hoặc độ tin cậy < 40% → chỉ hiện 1 ô cảnh báo và ẩn nút Áp dụng */}
+                    {(() => {
+                      const issueLower = (aiResult.diagnosedIssue || '').toLowerCase();
+                      const isLowConfidenceOrInvalid =
+                        aiRejected ||
+                        Boolean(aiResult.invalidImage) ||
+                        Boolean(aiResult.invalidDescription) ||
+                        Boolean(aiResult.multipleVehicleTypesInPhotos) ||
+                        Boolean(aiResult.hasIrrelevantPhotoInBatch) ||
+                        (aiResult.confidenceScore != null && aiResult.confidenceScore < 40) ||
+                        issueLower.includes('không liên quan') ||
+                        issueLower.includes('không hợp lệ') ||
+                        issueLower.includes('không gửi ảnh khác') ||
+                        issueLower.includes('không phát hiện dấu hiệu hư hỏng');
 
-                {/* Thanh tiến trình độ tin cậy */}
-                <View style={styles.aiConfidenceWrap}>
-                  <View style={styles.aiScoreRow}>
-                    <Text style={styles.aiScoreText}>🎯 Độ tin cậy: {aiResult.confidenceScore ?? 85}%</Text>
-                    <Text style={styles.aiServiceText}>Gợi ý: {aiResult.suggestedService}</Text>
-                  </View>
-                  <View style={styles.aiConfBarTrack}>
-                    <View
-                      style={[
-                        styles.aiConfBarFill,
-                        { width: `${Math.min(100, Math.max(10, aiResult.confidenceScore ?? 85))}%` },
-                      ]}
-                    />
-                  </View>
-                </View>
+                      return (
+                        <>
+                          {isLowConfidenceOrInvalid ? (
+                            <Notice
+                              tone="warning"
+                              icon={AlertTriangle}
+                              title={
+                                issueLower.includes('tạm bận')
+                                  ? 'AI đọc ảnh tạm bận'
+                                  : issueLower.includes('ảnh và mô tả không khớp')
+                                  ? 'Ảnh và mô tả không khớp cùng một loại xe'
+                                  : aiResult.hasIrrelevantPhotoInBatch || issueLower.includes('không gửi ảnh khác')
+                                  ? 'Chỉ gửi ảnh xe đang gặp sự cố'
+                                  : aiResult.multipleVehicleTypesInPhotos
+                                  ? 'Chỉ gửi ảnh của một xe'
+                                  : aiResult.noDamageDetectedInPhoto && aiResult.invalidImage
+                                  ? 'Chưa thấy dấu hiệu hư hỏng trong ảnh'
+                                  : aiResult.invalidImage
+                                  ? 'Ảnh không hợp lệ'
+                                  : aiResult.invalidDescription
+                                  ? 'Mô tả không hợp lệ'
+                                  : 'AI chưa chắc xe gặp sự cố gì'
+                              }
+                            >
+                              {/* Ca bị từ chối có sẵn lời nhắc chụp lại / sửa mô tả. ML chỉ "chưa chắc" thì lời khuyên là
+                                  của nhãn sự cố, không hợp ô này → dùng câu mặc định */}
+                              {`${
+                                ((aiRejected || aiResult.diagnosisSource !== 'ML') && aiResult.emergencyAdvice) ||
+                                'Chụp cận cảnh bộ phận bị hỏng hoặc mô tả rõ triệu chứng hơn.'
+                              } Bạn cũng có thể tự chọn sự cố ở phía trên.`}
+                            </Notice>
+                          ) : aiResult.emergencyAdvice ? (
+                            <Notice tone={aiResult.severity === 'NGUY_HIEM' ? 'negative' : 'neutral'} icon={ShieldAlert}>
+                              {aiResult.emergencyAdvice}
+                            </Notice>
+                          ) : null}
 
-                {/* Cảnh báo: Nếu hình ảnh / mô tả không liên quan hoặc độ tin cậy < 40% -> CHỈ HIỆN 1 Ô DUY NHẤT và ẨN nút Áp dụng */}
-                {(() => {
-                  const issueLower = (aiResult.diagnosedIssue || '').toLowerCase();
-                  const isLowConfidenceOrInvalid =
-                    aiRejected ||
-                    Boolean(aiResult.invalidImage) ||
-                    Boolean(aiResult.invalidDescription) ||
-                    Boolean(aiResult.multipleVehicleTypesInPhotos) ||
-                    Boolean(aiResult.hasIrrelevantPhotoInBatch) ||
-                    (aiResult.confidenceScore != null && aiResult.confidenceScore < 40) ||
-                    issueLower.includes('không liên quan') ||
-                    issueLower.includes('không hợp lệ') ||
-                    issueLower.includes('không gửi ảnh khác') ||
-                    issueLower.includes('không phát hiện dấu hiệu hư hỏng');
-
-                  return (
-                    <>
-                      {isLowConfidenceOrInvalid ? (
-                        <View style={styles.aiIrrelevantBox}>
-                          <AlertTriangle size={18} color="#c2410c" strokeWidth={2.4} style={{ marginTop: 2 }} />
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.aiIrrelevantTitle}>
-                              {issueLower.includes('tạm bận')
-                                ? 'AI đọc ảnh tạm bận'
-                                : issueLower.includes('ảnh và mô tả không khớp')
-                                ? 'Ảnh và mô tả không khớp trên 1 loại phương tiện'
-                                : aiResult.hasIrrelevantPhotoInBatch || issueLower.includes('không gửi ảnh khác')
-                                ? 'Chỉ gửi ảnh phương tiện gặp vấn đề'
-                                : aiResult.multipleVehicleTypesInPhotos
-                                ? 'Vui lòng chỉ gửi ảnh 1 xe duy nhất'
-                                : aiResult.noDamageDetectedInPhoto && aiResult.invalidImage
-                                ? 'Chưa thấy dấu hiệu hư hỏng trong ảnh'
-                                : aiResult.invalidImage
-                                ? 'Ảnh không hợp lệ'
-                                : aiResult.invalidDescription
-                                ? 'Mô tả không hợp lệ'
-                                : 'Độ tin cậy thấp · Chưa rõ sự cố xe'}
-                            </Text>
-                            <Text style={styles.aiIrrelevantSub}>
-                              {/* Ca bị từ chối có sẵn lời nhắc chụp lại / sửa mô tả. ML chỉ "chưa chắc" thì lời khuyên là của
-                                  nhãn sự cố, không hợp ô này → dùng câu mặc định */}
-                              {((aiRejected || aiResult.diagnosisSource !== 'ML') && aiResult.emergencyAdvice) ||
-                                'AI nhận thấy ảnh hoặc mô tả chưa thể hiện rõ sự cố xe. Vui lòng chụp lại cận cảnh bộ phận xe bị hỏng hoặc mô tả triệu chứng bằng chữ/giọng nói.'}
-                              {' Bạn cũng có thể tự chọn nhanh danh mục sự cố ở bên dưới.'}
-                            </Text>
-                          </View>
-                        </View>
-                      ) : aiResult.emergencyAdvice ? (
-                        /* Trường hợp sự cố xe hợp lệ: Hiện lời khuyên xử lý an toàn tại chỗ */
-                        <View style={styles.aiAdviceBox}>
-                          <ShieldAlert
-                            size={16}
-                            color={aiResult.severity === 'NGUY_HIEM' ? DANGER : BRAND}
-                            strokeWidth={2.2}
-                          />
-                          <Text style={styles.aiAdviceText}>{aiResult.emergencyAdvice}</Text>
-                        </View>
-                      ) : null}
-
-                      {aiResult.troubleshootingSteps && aiResult.troubleshootingSteps.length > 0 ? (
-                        <View style={styles.aiStepsBox}>
-                          <Text style={styles.aiStepsTitle}>Kiểm tra nhanh tại chỗ:</Text>
-                          {aiResult.troubleshootingSteps.map((step, idx) => (
-                            <View key={idx} style={styles.aiStepItemRow}>
-                              <CheckCircle2 size={13} color="#64748b" strokeWidth={2.4} />
-                              <Text style={styles.aiStepItem}>{step}</Text>
+                          {aiResult.troubleshootingSteps && aiResult.troubleshootingSteps.length > 0 ? (
+                            <View style={styles.stepsBox}>
+                              <Txt variant="label">Kiểm tra nhanh tại chỗ</Txt>
+                              {aiResult.troubleshootingSteps.map((step, idx) => (
+                                <View key={idx} style={styles.stepRow}>
+                                  <CheckCircle2 size={16} color={C.muted} strokeWidth={2.2} style={styles.stepIcon} />
+                                  <Txt variant="meta" style={styles.flex1}>
+                                    {step}
+                                  </Txt>
+                                </View>
+                              ))}
                             </View>
-                          ))}
-                        </View>
-                      ) : null}
+                          ) : null}
 
-                      {!isLowConfidenceOrInvalid && (
-                        <TouchableOpacity style={styles.aiApplyBtn} onPress={applyAiDiagnosis} activeOpacity={0.85}>
-                          <CheckCircle2 size={18} color="#ffffff" strokeWidth={2.4} />
-                          <Text style={styles.aiApplyBtnText}>Áp dụng vào yêu cầu cứu hộ</Text>
-                          <ArrowRight size={16} color="#ffffff" strokeWidth={2.4} />
-                        </TouchableOpacity>
-                      )}
-                    </>
-                  );
-                })()}
+                          {!isLowConfidenceOrInvalid && (
+                            <Button
+                              label="Áp dụng vào yêu cầu"
+                              icon={CheckCircle2}
+                              variant="secondary"
+                              onPress={applyAiDiagnosis}
+                              disabled={sending}
+                            />
+                          )}
+                        </>
+                      );
+                    })()}
+                  </View>
+                )}
               </View>
             )}
           </View>
 
-          {/* 3 — Sự cố (có cấu trúc) */}
-          <View style={styles.sectionHead}>
-            <Text style={styles.qTitle}>Xe của bạn gặp vấn đề gì?</Text>
-            <View style={styles.reqBadge}>
-              <Text style={styles.reqBadgeText}>Bắt buộc</Text>
-            </View>
-          </View>
-          <Text style={styles.sectionSubtitle}>
-            Chọn nhanh sự cố hoặc để AI phía trên chẩn đoán và chọn giúp bạn
-          </Text>
-          <View style={styles.issueGrid}>
-            {ISSUES.map(({ key, label, Icon, danger }) => {
-              const active = issue === key;
-              const activeStyle = danger ? styles.issueActiveDanger : styles.issueActive;
-              const iconColor = active ? (danger ? DANGER : BRAND) : SUB;
-              const textStyle = active ? (danger ? { color: DANGER_INK } : { color: BRAND }) : null;
-              return (
-                <TouchableOpacity
-                  key={key}
-                  activeOpacity={0.85}
-                  onPress={() => setIssue(key)}
-                  style={[styles.issueChip, active && activeStyle]}
-                >
-                  <View style={[styles.issueIconWrap, active && (danger ? styles.issueIconWrapDanger : styles.issueIconWrapActive)]}>
-                    <Icon size={20} color={iconColor} strokeWidth={2.2} />
-                  </View>
-                  <Text style={[styles.issueText, textStyle]}>{label}</Text>
-                  {active && (
-                    <View style={[styles.issueCheckWrap, danger && { backgroundColor: DANGER }]}>
-                      <Check size={11} color="#ffffff" strokeWidth={3} />
-                    </View>
-                  )}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {isAccident && (
-            <View style={styles.accidentBanner}>
-              <View style={styles.accidentIcon}>
-                <PhoneCall size={16} color="#ffffff" strokeWidth={2.4} />
-              </View>
-              <Text style={styles.accidentText}>
-                Nếu có người bị thương, hãy gọi cấp cứu 115 ngay trước khi chờ cứu hộ.
-              </Text>
-            </View>
-          )}
-
-          {/* 4 — Số điện thoại liên hệ */}
-          <View style={styles.sectionHead}>
-            <Text style={styles.qTitle}>Số điện thoại liên hệ</Text>
-            <View style={styles.reqBadge}>
-              <Text style={styles.reqBadgeText}>Bắt buộc</Text>
-            </View>
-          </View>
-          <View style={styles.phoneField}>
-            <View style={styles.inputIconWrap}>
-              <Phone size={17} color={BRAND} strokeWidth={2.2} />
+          {/* Ghi chú cho thợ */}
+          <View style={styles.section}>
+            <View style={styles.sectionHeadRow}>
+              <Txt variant="heading" accessibilityRole="header">
+                Ghi chú cho thợ
+              </Txt>
+              <Txt variant="meta" tone="muted" num>
+                {note.length}/{NOTE_MAX}
+              </Txt>
             </View>
             <TextInput
-              placeholder="Nhập số điện thoại liên hệ cứu hộ..."
-              placeholderTextColor={SUB}
-              value={phone}
-              onChangeText={setPhone}
-              style={styles.phoneInput}
-              keyboardType="phone-pad"
-            />
-          </View>
-
-          {/* 5 — Ghi chú thêm */}
-          <View style={styles.sectionHead}>
-            <Text style={styles.qTitle}>Ghi chú thêm</Text>
-            <Text style={styles.optional}>Không bắt buộc</Text>
-          </View>
-          <View style={styles.noteBox}>
-            <TextInput
-              placeholder="Ví dụ: xe chết máy giữa ngã tư, có thể dắt vào lề đường, cần thợ mang theo kích nâng..."
-              placeholderTextColor="#94a3b8"
+              placeholder="Ví dụ: xe ở ngã tư, đã dắt vào lề, cần mang kích nâng"
+              placeholderTextColor={C.faint}
               value={note}
+              editable={!sending}
               onChangeText={(t) => t.length <= NOTE_MAX && setNote(t)}
-              style={styles.noteInput}
+              style={[styles.input, styles.multiline]}
               multiline
               textAlignVertical="top"
+              accessibilityLabel="Ghi chú cho thợ cứu hộ"
             />
-            <View style={styles.noteFoot}>
-              <Text style={styles.noteHint}>Càng chi tiết, thợ cứu hộ chuẩn bị càng nhanh</Text>
-              <Text style={styles.noteCount}>
-                {note.length}/{NOTE_MAX}
-              </Text>
-            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* Sticky bottom */}
-      <SafeAreaView edges={['bottom']} style={styles.bottomBar}>
-        <Text style={[styles.summary, canSend && styles.summaryReady]} numberOfLines={1}>
-          {summary}
-        </Text>
-        <TouchableOpacity
-          style={[styles.sendBtn, (!canSend || sending) && styles.sendBtnDisabled]}
+      <StickyActionBar hint={sendHint} hintTone={canSend ? 'muted' : 'warning'}>
+        <Button
+          label={sendLabel}
+          icon={isPickGarageMode ? undefined : Siren}
+          iconRight={isPickGarageMode ? ChevronRight : undefined}
           onPress={onSend}
-          activeOpacity={canSend && !sending ? 0.9 : 1}
-          disabled={!canSend || sending}
-        >
-          {sending ? (
-            <ActivityIndicator color="#ffffff" />
-          ) : isPickGarageMode ? (
-            <ChevronRight size={20} color={canSend ? '#ffffff' : SUB} strokeWidth={2.4} />
-          ) : (
-            <Siren size={20} color={canSend ? '#ffffff' : SUB} strokeWidth={2.4} />
-          )}
-          <Text style={[styles.sendText, !canSend && !sending && styles.sendTextDisabled]}>
-            {sending
-              ? isPickGarageMode
-                ? 'Đang chuẩn bị...'
-                : 'Đang gửi...'
-              : isPickGarageMode
-              ? 'Tiếp theo — Chọn gara'
-              : params.garageName
-              ? `Gửi yêu cầu cho ${params.garageName}`
-              : 'Gửi yêu cầu cứu hộ'}
-          </Text>
-        </TouchableOpacity>
-      </SafeAreaView>
+          disabled={!canSend}
+          busy={sending}
+          busyLabel={isPickGarageMode ? 'Đang chuẩn bị...' : 'Đang gửi...'}
+        />
+      </StickyActionBar>
 
-      {/* Modal popup thông báo áp dụng chẩn đoán AI tông màu cam sang trọng */}
+      {/* Thông báo đã áp dụng chẩn đoán AI */}
       <Modal
         visible={aiAppliedModal.visible}
         transparent
@@ -1513,22 +1394,15 @@ export default function RescueDescribeScreen() {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
-            <View style={styles.modalIconWrap}>
-              <Sparkles size={28} color="#ffffff" strokeWidth={2.4} />
-            </View>
-            <Text style={styles.modalTitle}>Đã áp dụng chẩn đoán AI</Text>
-            <Text style={styles.modalMessage}>
-              Hệ thống đã tự động chọn sự cố:{'\n'}
-              <Text style={styles.modalHighlight}>"{aiAppliedModal.label}"</Text>
-              {'\n'}và cập nhật ghi chú sự cố cho thợ cứu hộ.
-            </Text>
-            <TouchableOpacity
-              style={styles.modalBtn}
-              onPress={() => setAiAppliedModal({ visible: false, label: '' })}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.modalBtnText}>OK</Text>
-            </TouchableOpacity>
+            <CheckCircle2 size={32} color={C.positive} strokeWidth={2.2} />
+            <Txt variant="title" align="center">
+              Đã áp dụng chẩn đoán AI
+            </Txt>
+            <Txt variant="body" tone="muted" align="center">
+              Đã chọn sự cố <Text style={styles.modalHighlight}>{aiAppliedModal.label}</Text> và cập nhật ghi chú cho thợ
+              cứu hộ.
+            </Txt>
+            <Button label="Đã hiểu" onPress={() => setAiAppliedModal({ visible: false, label: '' })} />
           </View>
         </View>
       </Modal>
@@ -1582,777 +1456,192 @@ export default function RescueDescribeScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: BG },
+  root: { flex: 1, backgroundColor: C.ground },
+  flex1: { flex: 1 },
+  flexShrink: { flexShrink: 1 },
+  semibold: { fontWeight: '600' },
+  accentInk: { color: C.accentInk },
+  negativeInk: { color: C.negativeInk },
+  pressed: { backgroundColor: C.sunken },
 
-  /* Header */
-  headerSafe: { backgroundColor: CARD, borderBottomWidth: 1, borderBottomColor: LINE },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12 },
-  roundBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: FIELD,
-    borderWidth: 1,
-    borderColor: LINE,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTitleWrap: { flex: 1 },
-  headerTitle: { fontSize: 17, fontWeight: '800', color: INK, letterSpacing: -0.3 },
-  headerSubtitle: { fontSize: 12, fontWeight: '500', color: SUB, marginTop: 1 },
-  stepPill: {
-    backgroundColor: '#ffedd5',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#fed7aa',
-  },
-  stepPillText: { fontSize: 12, fontWeight: '800', color: BRAND },
-  progressTrack: { height: 3, backgroundColor: '#f1f5f9', width: '100%' },
-  progressFill: { height: '100%', backgroundColor: BRAND, borderRadius: 2 },
-
-  /* Body */
-  body: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 36 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 20, marginBottom: 10 },
-  qTitle: { fontSize: 15, fontWeight: '800', color: INK, letterSpacing: -0.2 },
-  sectionSubtitle: { fontSize: 12, fontWeight: '500', color: SUB, marginTop: -4, marginBottom: 12, lineHeight: 17 },
-  reqBadge: { backgroundColor: '#ffedd5', paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 6 },
-  reqBadgeText: { fontSize: 10, fontWeight: '800', color: BRAND },
-  optional: { fontSize: 12, fontWeight: '600', color: SUB },
-
-  /* Vehicle Selection Cards */
-  vehicleRow: { flexDirection: 'row', gap: 12 },
-  vehicleCard: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: LINE,
-    borderRadius: 16,
-    padding: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 2,
-    position: 'relative',
-  },
-  vehicleCardActive: {
-    borderColor: BRAND,
-    backgroundColor: '#fffaf5',
-    shadowColor: BRAND,
-    shadowOpacity: 0.12,
-    shadowRadius: 10,
-    elevation: 4,
-  },
-  vehicleIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: '#ffedd5',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  vehicleIconActive: { backgroundColor: BRAND },
-  vehicleLabel: { fontSize: 15, fontWeight: '800', color: INK },
-  vehicleLabelActive: { color: BRAND },
-  vehicleSub: { fontSize: 11, fontWeight: '500', color: SUB, marginTop: 2 },
-  vehicleCheckBadge: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: BRAND,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  /* Add Vehicle Inline Button & Empty State */
-  addVehInlineBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#fff7ed',
-    borderWidth: 1,
-    borderColor: '#fed7aa',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  addVehInlineBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: BRAND,
-  },
-  emptyVehCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: '#fffaf5',
-    borderWidth: 1.2,
-    borderColor: '#fed7aa',
-    borderRadius: 14,
-    padding: 12,
-    marginTop: 8,
-  },
-  emptyVehIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 10,
-    backgroundColor: '#ffedd5',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyVehCardTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: INK,
-  },
-  emptyVehCardSub: {
-    fontSize: 11,
-    color: SUB,
-    marginTop: 2,
-  },
-  emptyVehAddAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: BRAND,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  emptyVehAddActionText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#ffffff',
-  },
-  plateBox: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 8,
-    backgroundColor: '#f1f5f9',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  plateBoxActive: {
-    backgroundColor: '#ffedd5',
-    borderColor: '#fdba74',
-  },
-  plateBoxText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#334155',
-    letterSpacing: 0.5,
-  },
-  plateBoxTextActive: {
-    color: BRAND,
-  },
-  defaultPill: {
-    backgroundColor: '#fef3c7',
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 4,
-  },
-  defaultPillText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#b45309',
-  },
-
-  /* Saved Vehicles */
-  vehStateRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
-  vehStateText: { fontSize: 12, fontWeight: '500', color: SUB },
-  vehRetry: { fontSize: 12, fontWeight: '800', color: BRAND },
-  savedItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: LINE,
-    borderRadius: 14,
-    padding: 12,
-    marginTop: 10,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  savedItemActive: { borderColor: BRAND, backgroundColor: '#fffaf5' },
-  savedThumb: { width: 46, height: 46, borderRadius: 10, backgroundColor: FIELD },
-  savedThumbFallback: {
-    width: 46,
-    height: 46,
-    borderRadius: 10,
-    backgroundColor: FIELD,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  savedName: { fontSize: 14, fontWeight: '800', color: INK },
-  savedMeta: { fontSize: 12, fontWeight: '500', color: SUB, marginTop: 2 },
-  radio: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 2,
-    borderColor: '#cbd5e1',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  radioActive: { borderColor: BRAND, backgroundColor: BRAND },
-
-  /* Custom input */
-  input: {
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: LINE,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    height: 48,
-    fontSize: 13,
-    fontWeight: '600',
-    color: INK,
-    marginTop: 4,
-  },
-
-  /* AI Card Section */
-  aiCard: {
-    backgroundColor: '#fffaf5',
-    borderWidth: 1.5,
-    borderColor: '#fed7aa',
-    borderRadius: 20,
-    padding: 16,
-    marginTop: 22,
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 14,
-    elevation: 3,
-  },
-  aiHeader: { marginBottom: 12 },
-  aiBadgeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', marginBottom: 8 },
-  aiBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: BRAND,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  aiBadgeText: { fontSize: 10, fontWeight: '800', color: '#ffffff', letterSpacing: 0.5 },
-  aiTitle: { fontSize: 16, fontWeight: '800', color: INK, letterSpacing: -0.2 },
-  aiSub: { fontSize: 12, fontWeight: '500', color: '#9a3412', marginTop: 4, lineHeight: 18 },
-
-  aiInputWrap: { gap: 12 },
-  aiToolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, width: '100%' },
-  aiToolBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: '#fed7aa',
-    borderRadius: 12,
-    paddingHorizontal: 8,
-    paddingVertical: 9,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 3,
-    elevation: 1,
-  },
-  aiToolBtnActive: { backgroundColor: DANGER, borderColor: '#b91c1c' },
-  aiToolBtnHasPhoto: { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' },
-  aiToolBtnText: { fontSize: 12, fontWeight: '700', color: BRAND },
-  aiToolBtnTextActive: { color: '#ffffff', fontWeight: '800' },
-  aiPulseDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#ffffff' },
-
-  aiInput: {
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: '#fed7aa',
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 13,
-    fontWeight: '500',
-    color: INK,
-    minHeight: 70,
-    lineHeight: 18,
-    textAlignVertical: 'top',
-  },
-
-  voiceSampleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 2,
-    marginBottom: 4,
-  },
-  voiceSampleLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#94a3b8',
-  },
-  voiceSampleChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#fff7ed',
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#fed7aa',
-  },
-  voiceSampleText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#c2410c',
-  },
-
-  aiPhotosSection: { marginTop: 2, gap: 8 },
-  aiPhotosLabel: { fontSize: 12, fontWeight: '700', color: BRAND },
-  aiPhotosRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
-  aiThumbWrap: {
-    width: 68,
-    height: 68,
-    borderRadius: 12,
-    overflow: 'hidden',
-    position: 'relative',
-    borderWidth: 1.5,
-    borderColor: '#fed7aa',
-    backgroundColor: CARD,
-  },
-  aiThumb: { width: '100%', height: '100%', borderRadius: 10 },
-  aiThumbRemove: {
-    position: 'absolute',
-    top: 4,
-    right: 4,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: 'rgba(15,23,42,0.8)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  aiAddMiniPhoto: {
-    width: 68,
-    height: 68,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: '#fb923c',
-    backgroundColor: '#fff7ed',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 3,
-  },
-  aiAddMiniText: { fontSize: 10, fontWeight: '700', color: BRAND },
-
-  aiDiagnoseBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: BRAND,
-    borderRadius: 14,
-    height: 46,
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  aiDiagnoseBtnLoading: { backgroundColor: '#fdba74' },
-  aiDiagnoseBtnText: { fontSize: 14, fontWeight: '800', color: '#ffffff' },
-
-  /* AI Result Box */
-  aiResultBox: {
-    marginTop: 12,
-    padding: 16,
-    backgroundColor: CARD,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: '#fed7aa',
-    gap: 12,
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  aiResultHead: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 },
-  aiResultLabel: { fontSize: 10, fontWeight: '800', color: BRAND, letterSpacing: 0.5 },
-  aiResultTitle: { fontSize: 16, fontWeight: '800', color: INK, marginTop: 3, lineHeight: 22 },
-  aiSeverityBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
-  severityDanger: { backgroundColor: '#fee2e2', borderWidth: 1, borderColor: '#fca5a5' },
-  severityWarn: { backgroundColor: '#ffedd5', borderWidth: 1, borderColor: '#fdba74' },
-  severityOk: { backgroundColor: '#dcfce7', borderWidth: 1, borderColor: '#86efac' },
-  aiSeverityText: { fontSize: 11, fontWeight: '800' },
-
-  aiConfidenceWrap: { backgroundColor: '#fff7ed', padding: 10, borderRadius: 10, gap: 6 },
-  aiScoreRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
-  aiScoreText: { fontSize: 12, fontWeight: '800', color: '#c2410c' },
-  aiServiceText: { fontSize: 12, fontWeight: '600', color: SUB },
-  aiConfBarTrack: { height: 6, borderRadius: 3, backgroundColor: '#fed7aa', width: '100%', overflow: 'hidden' },
-  aiConfBarFill: { height: '100%', backgroundColor: BRAND, borderRadius: 3 },
-
-  aiAdviceBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    backgroundColor: '#fef2f2',
-    padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#fee2e2',
-  },
-  aiAdviceText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#991b1b', lineHeight: 18 },
-
-  aiIrrelevantBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    backgroundColor: '#fff7ed',
-    borderWidth: 1.5,
-    borderColor: '#fdba74',
-    borderRadius: 12,
-    padding: 12,
-  },
-  aiIrrelevantTitle: { fontSize: 13, fontWeight: '800', color: '#9a3412', marginBottom: 2 },
-  aiIrrelevantSub: { fontSize: 12, fontWeight: '500', color: '#c2410c', lineHeight: 17 },
-
-  aiStepsBox: { backgroundColor: '#f8fafc', padding: 12, borderRadius: 10, gap: 6, borderWidth: 1, borderColor: '#e2e8f0' },
-  aiStepsTitle: { fontSize: 12, fontWeight: '800', color: '#334155', marginBottom: 2 },
-  aiStepItemRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
-  aiStepItem: { flex: 1, fontSize: 12, fontWeight: '500', color: '#475569', lineHeight: 17 },
-
-  aiApplyBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: BRAND,
-    borderRadius: 14,
-    height: 46,
-    marginTop: 6,
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  aiApplyBtnText: { fontSize: 13, fontWeight: '800', color: '#ffffff' },
-
-  /* Issues Grid */
-  issueGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  issueChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    minHeight: 54,
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: LINE,
-    borderRadius: 16,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    width: '48%',
-    flexGrow: 1,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  issueActive: {
-    borderColor: BRAND,
-    backgroundColor: '#fffaf5',
-    shadowColor: BRAND,
-    shadowOpacity: 0.1,
-    shadowRadius: 6,
-    elevation: 3,
-  },
-  issueActiveDanger: {
-    borderColor: DANGER,
-    backgroundColor: '#fff5f5',
-    shadowColor: DANGER,
-    shadowOpacity: 0.1,
-    shadowRadius: 6,
-    elevation: 3,
-  },
-  issueIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: FIELD,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  issueIconWrapActive: { backgroundColor: '#ffedd5' },
-  issueIconWrapDanger: { backgroundColor: '#fee2e2' },
-  issueText: { flex: 1, fontSize: 13, fontWeight: '700', color: INK },
-  issueCheckWrap: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: BRAND,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  /* Accident Banner */
-  accidentBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: '#fef2f2',
-    borderWidth: 1,
-    borderColor: '#fca5a5',
-    borderRadius: 14,
-    padding: 14,
-    marginTop: 12,
-  },
-  accidentIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: DANGER,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  accidentText: { flex: 1, fontSize: 13, fontWeight: '600', color: DANGER_INK, lineHeight: 18 },
-
-  /* Phone input */
-  phoneField: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: LINE,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    height: 48,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  inputIconWrap: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#ffedd5',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  phoneInput: { flex: 1, fontSize: 14, fontWeight: '600', color: INK, padding: 0 },
-
-  /* Note box */
-  noteBox: {
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: LINE,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 10,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  noteInput: { fontSize: 13, fontWeight: '500', color: INK, minHeight: 76, lineHeight: 19 },
-  noteFoot: {
+  headerSafe: { backgroundColor: C.surface },
+  body: { padding: LAYOUT.gutter, paddingBottom: S.xxl, gap: LAYOUT.sectionGap },
+  section: { gap: S.md },
+  sectionHeadRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#f1f5f9',
-    paddingTop: 6,
+    gap: S.sm,
+    minHeight: HIT.min,
   },
-  noteHint: { fontSize: 11, fontWeight: '500', color: '#94a3b8' },
-  noteCount: { fontSize: 11, fontWeight: '700', color: SUB },
 
-  /* Sticky bottom */
-  bottomBar: {
-    backgroundColor: CARD,
-    borderTopWidth: 1,
-    borderTopColor: LINE,
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.06,
-    shadowRadius: 16,
-    elevation: 12,
+  /* Loại xe */
+  vehicleRow: { flexDirection: 'row', gap: S.md },
+  vehicleCard: { flex: 1, gap: S.xs, paddingVertical: S.lg },
+
+  /* Xe đã lưu */
+  vehStateRow: { flexDirection: 'row', alignItems: 'center', gap: S.sm, minHeight: HIT.min },
+  savedItem: { flexDirection: 'row', alignItems: 'center', gap: S.md, minHeight: 64 },
+  plate: {
+    borderWidth: 1.5,
+    borderColor: C.ink,
+    borderRadius: 6,
+    paddingHorizontal: S.sm,
+    paddingVertical: 2,
+    backgroundColor: C.surface,
   },
-  summary: { fontSize: 12, fontWeight: '600', color: SUB, marginBottom: 10, textAlign: 'center' },
-  summaryReady: { color: INK, fontWeight: '700' },
-  sendBtn: {
+  savedNameRow: { flexDirection: 'row', alignItems: 'center', gap: S.sm },
+  fieldGroup: { gap: S.sm },
+  input: {
+    ...INPUT_TEXT,
+    backgroundColor: C.surface,
+    borderWidth: 1.5,
+    borderColor: C.border,
+    borderRadius: R.field,
+    paddingHorizontal: S.md,
+    paddingVertical: S.md,
+    minHeight: 52,
+  },
+  multiline: { minHeight: 96 },
+  inputWithClear: { paddingRight: HIT.min },
+  clearBtn: {
+    position: 'absolute',
+    top: S.xs,
+    right: S.xs,
+    width: HIT.min,
+    height: HIT.min,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  /* Sự cố */
+  issueGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: S.sm + 2 },
+  issueChip: {
+    flexGrow: 1,
+    flexBasis: '45%',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: BRAND,
-    borderRadius: 16,
-    height: 52,
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 10,
-    elevation: 5,
+    gap: S.sm + 2,
+    minHeight: 56,
   },
-  sendBtnDisabled: { backgroundColor: '#e2e8f0', shadowOpacity: 0, elevation: 0 },
-  sendText: { fontSize: 15, fontWeight: '800', color: '#ffffff', letterSpacing: -0.2 },
-  sendTextDisabled: { color: '#94a3b8' },
 
-  /* Modal Popup Thông báo áp dụng AI (Màu cam) */
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15,23,42,0.5)',
+  /* SĐT */
+  phoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: S.md,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: R.field,
+    paddingLeft: S.md,
+    paddingRight: S.xs,
+    minHeight: 56,
+  },
+  phoneField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: S.md,
+    backgroundColor: C.surface,
+    borderWidth: 1.5,
+    borderColor: C.border,
+    borderRadius: R.field,
+    paddingHorizontal: S.md,
+    minHeight: 56,
+  },
+  fieldError: { borderColor: C.negative },
+  phoneInput: { flex: 1, ...INPUT_TEXT, ...NUM, paddingVertical: S.md },
+
+  /* Ảnh */
+  photosRow: { flexDirection: 'row', flexWrap: 'wrap', gap: S.md },
+  thumbWrap: {
+    width: 88,
+    height: 88,
+    borderRadius: R.field,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: C.border,
+  },
+  thumbError: { borderColor: C.negative },
+  thumb: { width: '100%', height: '100%' },
+  thumbOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: C.scrim,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 24,
   },
+  thumbErrorTag: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: C.negativeBg,
+    alignItems: 'center',
+    paddingVertical: 2,
+  },
+  thumbRemove: {
+    position: 'absolute',
+    top: S.xs,
+    right: S.xs,
+    width: 28,
+    height: 28,
+    borderRadius: R.pill,
+    backgroundColor: C.scrim,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addPhoto: {
+    width: 88,
+    height: 88,
+    borderRadius: R.field,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: C.borderStrong,
+    backgroundColor: C.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: S.xs,
+  },
+
+  /* AI */
+  aiCard: { backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, borderRadius: R.card },
+  aiHead: { flexDirection: 'row', alignItems: 'center', gap: S.md, padding: LAYOUT.cardPad, minHeight: 64 },
+  aiBody: { gap: S.md, paddingHorizontal: LAYOUT.cardPad, paddingBottom: LAYOUT.cardPad },
+  sampleRow: { gap: S.sm },
+  sampleChip: {
+    minHeight: HIT.min,
+    justifyContent: 'center',
+    paddingHorizontal: S.md,
+    borderRadius: R.pill,
+    borderWidth: 1.5,
+    borderColor: C.border,
+    backgroundColor: C.surface,
+  },
+  aiResult: { gap: S.md, backgroundColor: C.ground, borderRadius: R.field, padding: S.md },
+  aiResultHead: { flexDirection: 'row', alignItems: 'flex-start', gap: S.sm },
+  confWrap: { gap: S.xs + 2 },
+  confRow: { flexDirection: 'row', justifyContent: 'space-between', gap: S.sm },
+  confTrack: { height: 6, borderRadius: R.pill, backgroundColor: C.border, overflow: 'hidden' },
+  confFill: { height: '100%', borderRadius: R.pill, backgroundColor: C.accent },
+  stepsBox: { gap: S.sm },
+  stepRow: { flexDirection: 'row', alignItems: 'flex-start', gap: S.sm },
+  stepIcon: { marginTop: 1 },
+
+  /* Modal áp dụng AI */
+  modalOverlay: { flex: 1, backgroundColor: C.scrim, alignItems: 'center', justifyContent: 'center', padding: S.xl },
   modalCard: {
     width: '100%',
-    maxWidth: 320,
-    backgroundColor: CARD,
-    borderRadius: 24,
-    paddingHorizontal: 22,
-    paddingTop: 24,
-    paddingBottom: 20,
+    maxWidth: 380,
+    backgroundColor: C.surface,
+    borderRadius: R.sheet,
+    padding: S.xl,
     alignItems: 'center',
-    borderWidth: 1.5,
-    borderColor: '#fed7aa',
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.2,
-    shadowRadius: 20,
-    elevation: 10,
+    gap: S.md,
+    ...E.e3,
   },
-  modalIconWrap: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: BRAND,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 10,
-    elevation: 5,
-  },
-  modalTitle: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: INK,
-    textAlign: 'center',
-    marginBottom: 8,
-    letterSpacing: -0.2,
-  },
-  modalMessage: {
-    fontSize: 13.5,
-    fontWeight: '500',
-    color: SUB,
-    textAlign: 'center',
-    lineHeight: 21,
-    marginBottom: 20,
-  },
-  modalHighlight: {
-    fontWeight: '800',
-    color: BRAND,
-  },
-  modalBtn: {
-    width: '100%',
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: BRAND,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  modalBtnText: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#ffffff',
-    letterSpacing: 0.5,
-  },
-  chosenGarageCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: '#fff7ed',
-    borderWidth: 1.5,
-    borderColor: '#fed7aa',
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 16,
-    shadowColor: '#ea580c',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  chosenGarageIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: BRAND,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  chosenGarageBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 2,
-  },
-  chosenGarageBadge: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: BRAND,
-    letterSpacing: 0.5,
-  },
-  chosenGarageOnlineDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#16a34a',
-  },
-  chosenGarageTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: INK,
-  },
-  chosenGarageSub: {
-    fontSize: 12,
-    color: SUB,
-    marginTop: 2,
-  },
+  modalHighlight: { fontWeight: '700', color: C.ink },
 });

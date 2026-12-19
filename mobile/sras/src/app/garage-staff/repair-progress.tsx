@@ -203,17 +203,17 @@ function SwipeableTaskRow({ task, onToggle, onNoteChange, onDelete }: SwipeableT
             <Text style={styles.taskSub}>{task.sub}</Text>
             {task.status === 'PENDING' && (
               <View style={styles.pendingBadgeRow}>
-                <Text style={styles.pendingBadgeText}>⏳ Chờ khách duyệt (≥500.000đ)</Text>
+                <Text style={styles.pendingBadgeText}>Chờ khách duyệt (≥500.000đ)</Text>
               </View>
             )}
             {task.status === 'APPROVED' && (
               <View style={styles.approvedBadgeRow}>
-                <Text style={styles.approvedBadgeText}>✓ Khách đã duyệt thay thế</Text>
+                <Text style={styles.approvedBadgeText}>Khách đã duyệt thay thế</Text>
               </View>
             )}
             {task.status === 'REJECTED' && (
               <View style={styles.rejectedBadgeRow}>
-                <Text style={styles.rejectedBadgeText}>✕ Khách từ chối thay</Text>
+                <Text style={styles.rejectedBadgeText}>Khách từ chối thay</Text>
               </View>
             )}
           </TouchableOpacity>
@@ -1154,8 +1154,8 @@ export default function RepairProgressScreen() {
         {isTow ? (
           <View style={styles.towWorkshopCard}>
             <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
-              <Text style={{ fontSize: 20 }}>🚚</Text>
-              <Text style={styles.towWorkshopTitle}>ĐANG SỬA CHỮA TẠI GARAGE</Text>
+              <Truck size={20} color="#c2410c" strokeWidth={2.2} />
+              <Text style={styles.towWorkshopTitle}>Đang sửa chữa tại garage</Text>
             </View>
             <Text style={styles.towWorkshopDesc}>
               Phương tiện đã được kéo về garage an toàn. Thợ đang tiến hành sửa chữa tại xưởng.
@@ -1169,7 +1169,7 @@ export default function RepairProgressScreen() {
           <View style={styles.feeBreakdownHeader}>
             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
               <DollarSign size={18} color={BRAND_ORANGE} style={{ marginRight: 6 }} />
-              <Text style={styles.feeBreakdownTitle}>BẢNG CHI PHÍ HIỆN TẠI</Text>
+              <Text style={styles.feeBreakdownTitle}>Bảng chi phí hiện tại</Text>
             </View>
             <View style={styles.feeBadgeLive}>
               <Text style={styles.feeBadgeLiveText}>Tạm tính</Text>
@@ -1179,7 +1179,7 @@ export default function RepairProgressScreen() {
           {/* 1. Phí di chuyển đến / kiểm tra xe */}
           <View style={styles.feeDetailRow}>
             <View style={{ flex: 1, paddingRight: 8 }}>
-              <Text style={styles.feeDetailLabel}>📍 Phí di chuyển & kiểm tra</Text>
+              <Text style={styles.feeDetailLabel}>Phí di chuyển & kiểm tra</Text>
               <Text style={styles.feeDetailSub}>Cước thợ đến hiện trường & thẩm định ban đầu</Text>
             </View>
             <Text style={styles.feeDetailVal}>{formatVnd(inspectionFee)}</Text>
@@ -1189,7 +1189,7 @@ export default function RepairProgressScreen() {
           {(isTow || towingFee > 0) && (
             <View style={styles.feeDetailRow}>
               <View style={{ flex: 1, paddingRight: 8 }}>
-                <Text style={styles.feeDetailLabel}>🚚 Cước kéo xe về garage</Text>
+                <Text style={styles.feeDetailLabel}>Cước kéo xe về garage</Text>
                 <Text style={styles.feeDetailSub}>
                   {job?.towingReason ? `Lý do: ${job.towingReason}` : 'Cước xe kéo chuyên dụng về xưởng'}
                 </Text>
@@ -1201,9 +1201,15 @@ export default function RepairProgressScreen() {
           {/* 3. Phí sửa chữa & phụ tùng */}
           <View style={styles.feeDetailRow}>
             <View style={{ flex: 1, paddingRight: 8 }}>
-              <Text style={styles.feeDetailLabel}>🛠️ Phí sửa chữa & phụ tùng</Text>
+              <Text style={styles.feeDetailLabel}>Phí sửa chữa & phụ tùng</Text>
               <Text style={styles.feeDetailSub}>
-                Gồm {tasks.length} hạng mục ({tasks.filter((t) => t.completed).length}/{tasks.length} hoàn thành)
+                {(() => {
+                  // Chỉ đếm hạng mục đã được tính tiền: bỏ dòng bị từ chối và phát sinh còn chờ khách duyệt.
+                  const billed = tasks.filter(
+                    (t) => t.status !== 'REJECTED' && !(t.status === 'PENDING' && t.phase === 'AT_GARAGE')
+                  );
+                  return `Gồm ${billed.length} hạng mục (${billed.filter((t) => t.completed).length}/${billed.length} hoàn thành)`;
+                })()}
               </Text>
             </View>
             <Text style={styles.feeDetailVal}>{formatVnd(repairFee)}</Text>
@@ -1216,7 +1222,7 @@ export default function RepairProgressScreen() {
             <>
               <View style={[styles.feeDetailRow, { marginBottom: 6 }]}>
                 <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={styles.feeDetailLabel}>💰 Tổng giá trị dịch vụ (Gara nhận đủ)</Text>
+                  <Text style={styles.feeDetailLabel}>Tổng giá trị dịch vụ (gara nhận đủ)</Text>
                 </View>
                 <Text style={styles.feeDetailVal}>{formatVnd(grossGrandTotal)}</Text>
               </View>
@@ -1235,7 +1241,7 @@ export default function RepairProgressScreen() {
               >
                 <View style={{ flex: 1, paddingRight: 8 }}>
                   <Text style={[styles.feeDetailLabel, { color: '#15803d' }]}>
-                    ✓ Khách đã đặt cọc trước (Sàn giữ)
+                    Khách đã đặt cọc trước (sàn giữ)
                   </Text>
                   <Text style={[styles.feeDetailSub, { color: '#166534' }]}>
                     Sàn sẽ tự động giải ngân trả đủ {formatVnd(depositDeduction)} về ví tiền mặt Gara khi hoàn tất
@@ -1247,7 +1253,7 @@ export default function RepairProgressScreen() {
               </View>
               <View style={styles.feeTotalRow}>
                 <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={styles.feeTotalLabel}>KHÁCH CẦN TRẢ THÊM</Text>
+                  <Text style={styles.feeTotalLabel}>Khách cần trả thêm</Text>
                   <Text style={styles.feeTotalSub}>
                     Đã trừ {formatVnd(depositDeduction)} tiền cọc của khách tại sàn
                   </Text>
@@ -1258,8 +1264,8 @@ export default function RepairProgressScreen() {
           ) : (
             /* 4. Tổng tiền hiện tại */
             <View style={styles.feeTotalRow}>
-              <View>
-                <Text style={styles.feeTotalLabel}>TỔNG TIỀN HIỆN TẠI</Text>
+              <View style={{ flex: 1, paddingRight: 8 }}>
+                <Text style={styles.feeTotalLabel}>Tổng tiền hiện tại</Text>
                 <Text style={styles.feeTotalSub}>
                   {isTow
                     ? 'Đã cộng dồn tất cả các khoản chi phí phát sinh'
@@ -1274,8 +1280,8 @@ export default function RepairProgressScreen() {
         {!isTow && (
           /* CARD ĐỒNG HỒ ĐẾM GIỜ DÀNH RIÊNG CHO SỬA CHỮA TẠI CHỖ */
           <View style={styles.timerCard}>
-            <Text style={styles.timerLabel}>THỜI GIAN THỰC HIỆN TẠI CHỖ</Text>
-            <Text style={[styles.timerValue, !isApproved && { color: '#94A3B8' }]}>
+            <Text style={styles.timerLabel}>Thời gian thực hiện tại chỗ</Text>
+            <Text style={[styles.timerValue, !isApproved && { color: '#64748B' }]}>
               {formatTimer(seconds)}
             </Text>
 
@@ -1333,7 +1339,7 @@ export default function RepairProgressScreen() {
             <View style={styles.etaHeaderRow}>
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                 <Clock size={18} color="#0284c7" style={{ marginRight: 6 }} />
-                <Text style={styles.etaTitle}>DỰ KIẾN BÀN GIAO XE</Text>
+                <Text style={styles.etaTitle}>Dự kiến bàn giao xe</Text>
               </View>
               <TouchableOpacity
                 style={styles.etaChangeBtn}
@@ -1444,7 +1450,7 @@ export default function RepairProgressScreen() {
             <>
               {tasks.length > 0 && (
                 <Text style={styles.swipeHintText}>
-                  💡 Lướt sang trái trên mục để xóa nhanh nếu thêm nhầm
+                  Vuốt sang trái trên một mục để xoá nếu thêm nhầm
                 </Text>
               )}
               {tasks.map((task) => (
@@ -1542,7 +1548,7 @@ export default function RepairProgressScreen() {
                     addItemMode === 'CATALOG' && styles.tabToggleTextActive,
                   ]}
                 >
-                  📋 Menu Dịch Vụ Có Sẵn
+                  Menu dịch vụ có sẵn
                 </Text>
               </TouchableOpacity>
 
@@ -1560,7 +1566,7 @@ export default function RepairProgressScreen() {
                     addItemMode === 'CUSTOM' && styles.tabToggleTextActive,
                   ]}
                 >
-                  ✍️ Tự Ghi Chú & Đơn Giá
+                  Tự ghi tên & đơn giá
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1652,7 +1658,7 @@ export default function RepairProgressScreen() {
                             </Text>
                             <Text style={styles.catalogItemPrice}>{formatVnd(srv.price || 0)}</Text>
                             {srv.categoryName && (
-                              <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 1 }}>
+                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>
                                 {srv.categoryName}
                               </Text>
                             )}
@@ -1675,7 +1681,7 @@ export default function RepairProgressScreen() {
                   <View style={styles.selectedCatalogBox}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                       <Text style={styles.selectedCatalogTitle} numberOfLines={1}>
-                        ✓ Đã chọn {selectedCatalogItems.length} dịch vụ
+                        Đã chọn {selectedCatalogItems.length} dịch vụ
                       </Text>
                       <Text style={styles.selectedCatalogPrice}>
                         +{formatVnd(totalSelectedCatalogPrice)}
@@ -1731,7 +1737,7 @@ export default function RepairProgressScreen() {
                   </View>
                 ) : (
                   <Text style={styles.catalogHintText}>
-                    💡 Chạm vào các dịch vụ trong danh mục ở trên để chọn (có thể chọn cùng lúc nhiều mục).
+                    Chạm vào các dịch vụ trong danh mục ở trên để chọn (có thể chọn cùng lúc nhiều mục).
                   </Text>
                 )}
               </View>
@@ -1761,7 +1767,7 @@ export default function RepairProgressScreen() {
                       style={styles.dismissKeyBtn}
                       activeOpacity={0.7}
                     >
-                      <Text style={styles.dismissKeyText}>Ẩn bàn phím ✕</Text>
+                      <Text style={styles.dismissKeyText}>Ẩn bàn phím</Text>
                     </TouchableOpacity>
                   </View>
                   <TextInput
@@ -2505,11 +2511,6 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     borderWidth: 1.5,
     borderColor: '#FED7AA',
-    shadowColor: BRAND_ORANGE,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    elevation: 2,
   },
   feeBreakdownHeader: {
     flexDirection: 'row',
@@ -2524,7 +2525,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '900',
     color: '#9A3412',
-    letterSpacing: 0.3,
   },
   feeBadgeLive: {
     backgroundColor: '#FFF7ED',
@@ -2560,6 +2560,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     color: '#0F172A',
+    fontVariant: ['tabular-nums'],
   },
   feeDivider: {
     height: 1,
@@ -2584,9 +2585,11 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   feeTotalVal: {
+    flexShrink: 0,
     fontSize: 18,
     fontWeight: '900',
     color: BRAND_ORANGE,
+    fontVariant: ['tabular-nums'],
   },
 
   // ── CARD TIMER CHO SỬA CHỮA TẠI CHỖ ──
@@ -2599,8 +2602,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#F1F5F9',
   },
-  timerLabel: { fontSize: 11, fontWeight: '700', color: '#94A3B8', letterSpacing: 0.5 },
-  timerValue: { fontSize: 36, fontWeight: '900', color: BRAND_ORANGE, marginVertical: 8 },
+  timerLabel: { fontSize: 12, fontWeight: '700', color: '#64748B' },
+  timerValue: { fontSize: 36, fontWeight: '900', color: BRAND_ORANGE, marginVertical: 8, fontVariant: ['tabular-nums'] },
   timerBadgeApproved: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2631,7 +2634,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#F1F5F9',
     paddingHorizontal: 14,
-    paddingVertical: 6,
+    minHeight: 40,
     borderRadius: 20,
   },
   pauseBtnText: { fontSize: 12, fontWeight: '600', color: '#475569' },
@@ -2650,7 +2653,7 @@ const styles = StyleSheet.create({
   carDetailGrid: { gap: 8 },
   carDetailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   carDetailLabel: { fontSize: 13, color: '#64748B' },
-  carDetailVal: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  carDetailVal: { fontSize: 13, fontWeight: '700', color: '#0F172A', fontVariant: ['tabular-nums'] },
 
   taskHeaderRow: {
     flexDirection: 'row',
@@ -2670,7 +2673,7 @@ const styles = StyleSheet.create({
   addExtraBtn: {
     backgroundColor: BRAND_ORANGE,
     borderRadius: 10,
-    height: 40,
+    height: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2715,8 +2718,8 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   swipeHintText: {
-    fontSize: 11.5,
-    color: '#94A3B8',
+    fontSize: 12,
+    color: '#64748B',
     textAlign: 'center',
     marginBottom: 10,
     fontStyle: 'italic',
@@ -2789,6 +2792,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '900',
     color: BRAND_ORANGE,
+    fontVariant: ['tabular-nums'],
   },
 
   bottomBar: {
@@ -2870,11 +2874,6 @@ const styles = StyleSheet.create({
   },
   tabToggleBtnActive: {
     backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 3,
-    elevation: 2,
   },
   tabToggleText: {
     fontSize: 12,
@@ -2983,6 +2982,7 @@ const styles = StyleSheet.create({
     color: BRAND_ORANGE,
     fontWeight: '800',
     marginTop: 2,
+    fontVariant: ['tabular-nums'],
   },
   catalogSelectPill: {
     backgroundColor: '#FFF7ED',
@@ -3058,6 +3058,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '900',
     color: BRAND_ORANGE,
+    fontVariant: ['tabular-nums'],
   },
   catalogNoteInput: {
     backgroundColor: '#FFFFFF',
@@ -3152,11 +3153,6 @@ const styles = StyleSheet.create({
     backgroundColor: BRAND_ORANGE,
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: BRAND_ORANGE,
-    shadowOpacity: 0.35,
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 8,
-    elevation: 4,
   },
   confirmModalConfirmText: {
     fontSize: 13.5,
@@ -3169,11 +3165,6 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: BRAND_ORANGE,
-    shadowOpacity: 0.35,
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 8,
-    elevation: 4,
   },
   // ETA Card & Badges
   etaCard: {
@@ -3183,11 +3174,6 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#bae6fd',
     marginBottom: 16,
-    shadowColor: '#0284c7',
-    shadowOpacity: 0.08,
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 8,
-    elevation: 3,
   },
   etaHeaderRow: {
     flexDirection: 'row',
@@ -3199,12 +3185,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     color: '#0369a1',
-    letterSpacing: 0.3,
   },
   etaChangeBtn: {
     backgroundColor: '#0284c7',
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    minHeight: 36,
+    justifyContent: 'center',
     borderRadius: 8,
   },
   etaChangeBtnText: {
@@ -3251,8 +3237,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#334155',
     marginBottom: 8,
-    textTransform: 'uppercase',
-    letterSpacing: 0.3,
   },
   customEtaSection: {
     width: '100%',
@@ -3356,11 +3340,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#0284C7',
-    shadowOpacity: 0.25,
-    shadowOffset: { width: 0, height: 3 },
-    shadowRadius: 6,
-    elevation: 3,
   },
   confirmCustomEtaText: {
     fontSize: 13,
@@ -3465,6 +3444,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '900',
     color: '#EA580C',
+    fontVariant: ['tabular-nums'],
   },
   batchPendingBtnRow: {
     flexDirection: 'column',
@@ -3528,6 +3508,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     color: BRAND_ORANGE,
+    fontVariant: ['tabular-nums'],
   },
   pendingItemResActions: {
     flexDirection: 'row',
@@ -3545,11 +3526,6 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     paddingHorizontal: 10,
     borderRadius: 10,
-    shadowColor: '#16A34A',
-    shadowOpacity: 0.2,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 4,
-    elevation: 2,
   },
   pendingItemConfirmText: {
     fontSize: 12,
@@ -3636,6 +3612,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: BRAND_ORANGE,
+    fontVariant: ['tabular-nums'],
   },
   subModalFieldLabel: {
     fontSize: 12.5,

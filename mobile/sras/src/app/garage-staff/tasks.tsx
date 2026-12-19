@@ -750,12 +750,12 @@ export default function GarageStaffTasksScreen() {
                   <Text style={styles.addressText}>{activeTask.pickupAddress ?? 'Chưa xác định địa chỉ'}</Text>
                 </View>
 
-                {/* Phí cứu hộ nếu có */}
+                {/* Tổng phí (gồm phí kéo xe + sửa chữa nếu có), không chỉ phí cứu hộ */}
                 {!!activeTask.totalAmount && (
                   <View style={styles.feeRow}>
                     <Banknote size={15} color="#16a34a" strokeWidth={2.4} />
                     <Text style={styles.feeText}>
-                      Phí cứu hộ: <Text style={styles.feeAmount}>{formatMoney(activeTask.totalAmount)}</Text>
+                      Tổng phí: <Text style={styles.feeAmount}>{formatMoney(activeTask.totalAmount)}</Text>
                     </Text>
                     {!!getActivePaymentLabel(activeTask) && (
                       <View style={styles.feePaymentBadge}>

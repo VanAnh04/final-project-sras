@@ -88,7 +88,8 @@ function CustomGarageTabBar({ state, descriptors, navigation, emitter, navigateT
             }
           };
 
-          const color = isFocused ? '#ea580c' : '#94a3b8';
+          // Giống thanh tab của nhân viên: tab đang chọn sáng icon + chữ màu cam, tab khác xám.
+          const color = isFocused ? '#ea580c' : '#64748b';
 
           return (
             <TouchableOpacity
@@ -100,7 +101,7 @@ function CustomGarageTabBar({ state, descriptors, navigation, emitter, navigateT
               activeOpacity={0.7}
               style={styles.tabItem}
             >
-              {config.icon({ color, size: 20 })}
+              <View style={styles.iconWrapper}>{config.icon({ color, size: 22 })}</View>
               <Text style={[styles.tabLabel, isFocused && styles.tabLabelActive]}>
                 {config.label}
               </Text>
@@ -270,10 +271,15 @@ const styles = StyleSheet.create({
     gap: 4,
     flex: 1,
   },
+  iconWrapper: {
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   tabLabel: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
-    color: '#94a3b8',
+    color: '#64748b',
   },
   tabLabelActive: {
     color: '#ea580c',

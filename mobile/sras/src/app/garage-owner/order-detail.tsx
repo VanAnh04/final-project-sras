@@ -46,9 +46,33 @@ import { canFreeCall } from '../../utils/call';
 import { callManager } from '../../realtime/callManager';
 import PayOSQrModal from '../../components/PayOSQrModal';
 import ConfirmCashModal from '../../components/ConfirmCashModal';
+import { formatVnd as formatVndCore } from '../../utils/rescueFee';
 
 const POLL_MS = 4000;
 const STEPS = ['Đã nhận', 'Đã phân công', 'Đang tới', 'Đã đến'];
+// Đơn kéo xe có thêm giai đoạn kéo / sửa tại xưởng: 4 bước gốc dừng ở "Đã đến" nên chủ gara không biết xe đang ở đâu.
+const TOW_STEPS = ['Phân công', 'Đang tới', 'Đã đến', 'Kéo xe', 'Tại xưởng', 'Sửa xong'];
+
+function isTowRequest(data?: RescueRequestDto | null): boolean {
+  if (!data || data.quoteStatus === 'DECLINED') return false;
+  return data.quoteType === 'TOW' || data.isTowing === true || (data.towingFee ?? 0) > 0;
+}
+
+function towStepOf(data: RescueRequestDto): number {
+  switch (data.status) {
+    case 'ASSIGNED': return 0;
+    case 'EN_ROUTE': return 1;
+    case 'ARRIVED':
+    case 'DIAGNOSED': return 2;
+    case 'TOWING': return 3;
+    case 'TOW_TO_GARAGE': return 4;
+    case 'COMPLETED':
+    case 'AWAITING_PAYMENT':
+    case 'PAID':
+    case 'RATED': return 5;
+    default: return data.arrivedAt ? 2 : data.enRouteAt ? 1 : 0;
+  }
+}
 const TERMINAL: RescueStatus[] = ['NO_GARAGE_FOUND', 'DECLINED', 'PAID', 'RATED', 'CANCELLED'];
 
 const VEHICLE_LABEL: Record<string, string> = { CAR: 'Ô tô', MOTORBIKE: 'Xe máy' };
@@ -83,10 +107,8 @@ function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): nu
   return r * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-const formatVnd = (num?: number) => {
-  if (!num) return '0 đ';
-  return num.toLocaleString('vi-VN') + ' đ';
-};
+// Dùng chung bộ định dạng của app: "1.010.000đ" (Hermes không luôn nhóm số với toLocaleString).
+const formatVnd = (num?: number) => formatVndCore(num ?? 0);
 
 const formatDateTime = (iso?: string) => {
   if (!iso) return '—';
@@ -269,7 +291,9 @@ export default function GarageOrderDetailScreen() {
   }, [data?.customerPhotos, data?.diagnosisPhotos, data?.photos]);
 
   const status = data?.status;
-  const activeStep = stepOf(data);
+  const towFlow = isTowRequest(data);
+  const steps = towFlow ? TOW_STEPS : STEPS;
+  const activeStep = towFlow && data ? towStepOf(data) : stepOf(data);
 
   useEffect(() => {
     // Reset dữ liệu đơn cũ ngay lập tức để không bị chớp hiển thị đơn A khi mở đơn B
@@ -429,14 +453,14 @@ export default function GarageOrderDetailScreen() {
           {/* Stepper tiến trình */}
           <View style={styles.card}>
             <View style={styles.stepper}>
-              {STEPS.map((label, i) => {
+              {steps.map((label, i) => {
                 const done = i < activeStep, current = i === activeStep;
                 return (
                   <View key={label} style={styles.stepItem}>
                     <View style={styles.stepLine}>
                       {i > 0 && <View style={[styles.stepBar, i <= activeStep && styles.stepBarOn]} />}
                       <View style={[styles.stepDot, (done || current) && styles.stepDotOn, current && styles.stepDotCurrent]} />
-                      {i < STEPS.length - 1 && <View style={[styles.stepBar, i < activeStep && styles.stepBarOn]} />}
+                      {i < steps.length - 1 && <View style={[styles.stepBar, i < activeStep && styles.stepBarOn]} />}
                     </View>
                     <Text style={[styles.stepLabel, (done || current) && styles.stepLabelOn]}>{label}</Text>
                   </View>
@@ -543,12 +567,12 @@ export default function GarageOrderDetailScreen() {
                       color: data.gasCompensationStatus === 'AUTO_CREDITED' || data.gasCompensationStatus === 'APPROVED' ? '#16a34a' : data.gasCompensationStatus === 'PENDING_APPROVAL' ? '#ea580c' : '#64748b',
                     }}>
                       {data.gasCompensationStatus === 'AUTO_CREDITED'
-                        ? '✅ Đã nhận bồi hoàn xăng xe (Tự động)'
+                        ? 'Đã nhận bồi hoàn xăng xe (tự động)'
                         : data.gasCompensationStatus === 'PENDING_APPROVAL'
-                          ? '⏳ Chờ Admin duyệt bồi hoàn xăng xe (30%)'
+                          ? 'Chờ admin duyệt bồi hoàn xăng xe (30%)'
                           : data.gasCompensationStatus === 'APPROVED'
-                            ? '✅ Admin đã duyệt bồi hoàn xăng xe'
-                            : '❌ Từ chối bồi hoàn hỗ trợ xăng xe'}
+                            ? 'Admin đã duyệt bồi hoàn xăng xe'
+                            : 'Từ chối bồi hoàn hỗ trợ xăng xe'}
                     </Text>
                     {data.gasCompensationAmount ? (
                       <Text style={{
@@ -606,7 +630,7 @@ export default function GarageOrderDetailScreen() {
                     Đánh giá thợ ({data?.staff?.name || 'Kỹ thuật viên'}):
                   </Text>
                   <Text style={{ fontSize: 12, fontWeight: '800', color: '#a16207' }}>
-                    {ratingData.staffStars} ⭐
+                    {ratingData.staffStars}/5 sao
                   </Text>
                 </View>
               )}
@@ -819,19 +843,31 @@ export default function GarageOrderDetailScreen() {
               <View style={styles.repairItemsWrap}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                   <Text style={styles.repairItemsTitle}>Hạng mục linh kiện & phụ tùng báo giá ({data.repairItems.length}):</Text>
+                  {/* Tổng lấy serviceFee của backend: không cộng dòng khách từ chối / phát sinh tại xưởng còn chờ duyệt */}
                   <Text style={styles.repairItemsTotalHeader}>
-                    {formatVnd(data.repairItems.reduce((acc, it) => acc + (it.price || 0) * (it.quantity || 1), 0))}
+                    {formatVnd(data.quoteStatus === 'DECLINED' ? 0 : (data.serviceFee ?? 0))}
                   </Text>
                 </View>
-                {data.repairItems.map((item, idx) => (
-                  <View key={item.id || idx} style={styles.repairItemLine}>
-                    <View style={{ flex: 1, paddingRight: 8 }}>
-                      <Text style={styles.repairItemName}>• {item.name}</Text>
-                      <Text style={styles.repairItemSub}>SL: {item.quantity || 1} x {formatVnd(item.price)}</Text>
+                {data.repairItems.map((item, idx) => {
+                  const rejected = item.status === 'REJECTED';
+                  const pendingAtGarage = item.status === 'PENDING' && item.phase === 'AT_GARAGE';
+                  return (
+                    <View key={item.id || idx} style={styles.repairItemLine}>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={[styles.repairItemName, rejected && { color: '#64748b', textDecorationLine: 'line-through' }]}>
+                          • {item.name}
+                        </Text>
+                        <Text style={styles.repairItemSub}>
+                          SL: {item.quantity || 1} x {formatVnd(item.price)}
+                          {rejected ? ' · Khách từ chối' : pendingAtGarage ? ' · Chờ khách duyệt' : ''}
+                        </Text>
+                      </View>
+                      <Text style={[styles.repairItemAmount, (rejected || pendingAtGarage) && { color: '#64748b' }]}>
+                        {formatVnd(item.amount ?? (item.price || 0) * (item.quantity || 1))}
+                      </Text>
                     </View>
-                    <Text style={styles.repairItemAmount}>{formatVnd((item.price || 0) * (item.quantity || 1))}</Text>
-                  </View>
-                ))}
+                  );
+                })}
               </View>
             )}
 
@@ -907,7 +943,7 @@ export default function GarageOrderDetailScreen() {
                   >
                     <View style={{ flex: 1, paddingRight: 8 }}>
                       <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#15803d' }}>
-                        ✓ Khách đã đặt cọc tại sàn:
+                        Khách đã đặt cọc tại sàn:
                       </Text>
                       <Text style={{ fontSize: 11, color: '#166534', marginTop: 2 }}>
                         {data?.depositStatus === 'TRANSFERRED_TO_GARAGE'
@@ -1149,7 +1185,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#f1f5f9',
   },
-  backBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  backBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerTitle: {
     fontSize: 16,
     fontWeight: '700',
@@ -1199,7 +1235,7 @@ const styles = StyleSheet.create({
   stepDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#e2e8f0' },
   stepDotOn: { backgroundColor: '#ea580c' },
   stepDotCurrent: { width: 14, height: 14, borderRadius: 7, borderWidth: 2.5, borderColor: '#fed7aa', backgroundColor: '#ea580c' },
-  stepLabel: { fontSize: 10, color: '#94a3b8', marginTop: 4, fontWeight: '600' },
+  stepLabel: { fontSize: 11, color: '#64748b', marginTop: 4, fontWeight: '600' },
   stepLabelOn: { color: '#ea580c', fontWeight: '800' },
 
   statusBanner: {
@@ -1277,9 +1313,9 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   actionIconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     borderWidth: 1.2,
     borderColor: '#fed7aa',
     backgroundColor: '#fff7ed',
@@ -1386,6 +1422,7 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '700',
     color: '#0f172a',
+    fontVariant: ['tabular-nums'],
   },
   repairItemsWrap: {
     backgroundColor: '#f8fafc',
@@ -1412,13 +1449,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   repairItemSub: {
-    fontSize: 10.5,
-    color: '#94a3b8',
+    fontSize: 11.5,
+    color: '#64748b',
   },
   repairItemAmount: {
-    fontSize: 11.5,
+    fontSize: 12.5,
     fontWeight: '700',
     color: '#0f172a',
+    fontVariant: ['tabular-nums'],
   },
   feeDivider: {
     height: 1,
@@ -1436,9 +1474,10 @@ const styles = StyleSheet.create({
     color: '#0f172a',
   },
   feeTotalVal: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '900',
     color: '#ea580c',
+    fontVariant: ['tabular-nums'],
   },
   payMethodRow: {
     flexDirection: 'row',
@@ -1520,7 +1559,7 @@ const styles = StyleSheet.create({
     marginLeft: 'auto',
   },
   customerPhotoBadgeText: {
-    fontSize: 9.5,
+    fontSize: 11,
     fontWeight: '700',
     color: '#64748b',
   },
@@ -1532,7 +1571,7 @@ const styles = StyleSheet.create({
     marginLeft: 'auto',
   },
   diagnosisPhotoBadgeText: {
-    fontSize: 9.5,
+    fontSize: 11,
     fontWeight: '700',
     color: '#ea580c',
   },
@@ -1565,15 +1604,16 @@ const styles = StyleSheet.create({
     borderColor: '#f1f5f9',
   },
   photoEmptyNote: {
-    fontSize: 11,
-    color: '#94a3b8',
+    fontSize: 12,
+    color: '#64748b',
     fontStyle: 'italic',
     paddingVertical: 4,
   },
   repairItemsTotalHeader: {
-    fontSize: 11.5,
+    fontSize: 12.5,
     fontWeight: '800',
     color: '#ea580c',
+    fontVariant: ['tabular-nums'],
   },
   quoteNoteBox: {
     backgroundColor: '#fff7ed',
@@ -1583,7 +1623,7 @@ const styles = StyleSheet.create({
     borderColor: '#fed7aa',
   },
   quoteNoteLabel: {
-    fontSize: 10.5,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#c2410c',
   },
@@ -1614,5 +1654,5 @@ const styles = StyleSheet.create({
     color: '#ffffff',
   },
   lightboxImg: { width: '92%', height: '80%' },
-  lightboxClose: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
+  lightboxClose: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -11,9 +11,10 @@ import {
   Image,
   Modal,
   BackHandler,
+  AppState,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import {
   ChevronLeft,
   Phone,
@@ -47,12 +48,30 @@ const GREEN = '#16a34a';
 const BLUE = '#2563eb';
 const LINE = '#e2e8f0';
 
+const POLL_MS = 5000;
+// Đơn đã chốt thì không cần poll nữa.
+const TERMINAL_STATUSES = ['PAID', 'RATED', 'CANCELLED', 'DECLINED'];
+
 const VEHICLE_LABEL: Record<string, string> = {
   CAR: 'Ô tô',
   MOTORBIKE: 'Xe máy',
   MOTORCYCLE: 'Xe máy',
   TRUCK: 'Xe tải',
 };
+
+// Banner khi đơn còn đang xử lý: tiêu đề viết thường câu + một câu nói rõ bước tiếp theo.
+const PENDING_BANNER: Record<string, { title: string; sub: string }> = {
+  ASSIGNED: { title: 'Đã được phân công', sub: 'Trượt "bắt đầu di chuyển" ở trang chủ khi lên đường tới khách.' },
+  EN_ROUTE: { title: 'Đang di chuyển tới khách', sub: 'Trượt "đã đến nơi" ở trang chủ khi gặp khách để lập báo giá.' },
+  ARRIVED: { title: 'Đã tới hiện trường', sub: 'Kiểm tra xe rồi lập báo giá sửa tại chỗ hoặc kéo về gara.' },
+  DIAGNOSED: { title: 'Đã gửi báo giá', sub: 'Đang chờ khách duyệt báo giá trên ứng dụng.' },
+  REPAIRING_ONSITE: { title: 'Đang sửa chữa tại chỗ', sub: 'Cập nhật tiến độ và bấm hoàn thành khi sửa xong.' },
+  TOWING: { title: 'Đang kéo xe về gara', sub: 'Khách đã đồng ý kéo xe. Bấm "Đã tới garage" ở trang chủ khi xe vào xưởng.' },
+  TOW_TO_GARAGE: { title: 'Xe đang sửa tại gara', sub: 'Đã bàn giao cho xưởng. Hạng mục phát sinh cần khách duyệt trước khi làm.' },
+  COMPLETED: { title: 'Chờ khách thanh toán', sub: '' },
+  AWAITING_PAYMENT: { title: 'Chờ khách thanh toán', sub: '' },
+};
+const PENDING_BANNER_FALLBACK = { title: 'Đang xử lý', sub: 'Đơn cứu hộ đang trong tiến trình xử lý.' };
 
 function formatDateTime(iso?: string) {
   if (!iso) return '—';
@@ -113,28 +132,43 @@ export default function StaffOrderDetailScreen() {
     return () => sub.remove();
   }, [params.from]);
 
-  useEffect(() => {
-    setData(null);
-    setLoading(true);
-    if (Number.isNaN(requestId)) {
-      setLoading(false);
-      return;
-    }
-    let alive = true;
-    (async () => {
-      try {
-        const res = await rescueApi.getOne(requestId);
-        if (alive) setData(res);
-      } catch (err) {
-        console.warn('Lỗi lấy chi tiết đơn nhân viên:', err);
-      } finally {
-        if (alive) setLoading(false);
+  // Màn nằm trong Tabs nên không unmount khi rời đi: phải nạp lại mỗi lần quay lại màn, và poll khi đơn còn
+  // đang xử lý — nếu không sẽ giữ bản cũ (vd. bản lúc ARRIVED chỉ có phí kiểm tra) dù đơn đã báo giá kéo xe.
+  useFocusEffect(
+    useCallback(() => {
+      if (Number.isNaN(requestId)) {
+        setLoading(false);
+        return;
       }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [requestId]);
+      let alive = true;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const tick = async () => {
+        if (AppState.currentState !== 'active') {
+          timer = setTimeout(tick, POLL_MS);
+          return;
+        }
+        let status: string | undefined;
+        try {
+          const res = await rescueApi.getOne(requestId);
+          if (!alive) return;
+          setData(res);
+          status = res?.status;
+        } catch (err) {
+          console.warn('Lỗi lấy chi tiết đơn nhân viên:', err);
+        } finally {
+          if (alive) setLoading(false);
+        }
+        if (alive && !(status && TERMINAL_STATUSES.includes(status))) {
+          timer = setTimeout(tick, POLL_MS);
+        }
+      };
+      tick();
+      return () => {
+        alive = false;
+        if (timer) clearTimeout(timer);
+      };
+    }, [requestId])
+  );
 
   const callCustomer = (phone?: string) => {
     if (phone) Linking.openURL(`tel:${phone.replace(/\s+/g, '')}`);
@@ -208,14 +242,20 @@ export default function StaffOrderDetailScreen() {
           >
             <ChevronLeft size={24} color={INK} strokeWidth={2.4} />
           </TouchableOpacity>
-          <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
-            Chi tiết ca cứu hộ #{data?.code || requestId}
-          </Text>
+          {/* Mã đơn tách thành dòng phụ: gộp chung tiêu đề thì mã bị cắt "…" trên máy hẹp */}
+          <View style={styles.headerTitleWrap}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              Chi tiết ca cứu hộ
+            </Text>
+            <Text style={styles.headerCode} numberOfLines={1}>
+              #{data?.code || requestId}
+            </Text>
+          </View>
           <View style={styles.backBtn} />
         </View>
       </SafeAreaView>
 
-      {loading ? (
+      {loading || (data != null && data.id !== requestId) ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={BRAND} />
           <Text style={{ marginTop: 12, color: SUB, fontWeight: '600' }}>Đang nạp chi tiết ca cứu hộ…</Text>
@@ -241,7 +281,7 @@ export default function StaffOrderDetailScreen() {
               <View style={[styles.successIconCircle, { backgroundColor: '#fef2f2' }]}>
                 <AlertCircle size={36} color="#dc2626" strokeWidth={2.4} />
               </View>
-              <Text style={[styles.successTitle, { color: '#dc2626' }]}>CA CỨU HỘ ĐÃ HUỶ</Text>
+              <Text style={[styles.successTitle, { color: '#dc2626' }]}>Ca cứu hộ đã huỷ</Text>
               <Text style={styles.successSub}>Đơn #{data.code} đã bị huỷ và không còn được xử lý.</Text>
 
               <View style={styles.bannerGrid}>
@@ -294,28 +334,12 @@ export default function StaffOrderDetailScreen() {
                 <Clock size={36} color="#c2410c" strokeWidth={2.4} />
               </View>
               <Text style={[styles.successTitle, { color: '#c2410c' }]}>
-                {data.status === 'ASSIGNED'
-                  ? 'ĐÃ ĐƯỢC PHÂN CÔNG'
-                  : data.status === 'EN_ROUTE'
-                  ? 'ĐANG DI CHUYỂN TỚI KHÁCH'
-                  : data.status === 'ARRIVED'
-                  ? 'ĐÃ TỚI HIỆN TRƯỜNG'
-                  : data.status === 'DIAGNOSED'
-                  ? 'ĐÃ GỬI BÁO GIÁ'
-                  : data.status === 'REPAIRING_ONSITE'
-                  ? 'ĐANG SỬA CHỮA TẠI CHỖ'
-                  : data.status === 'TOWING'
-                  ? 'ĐANG KÉO XE VỀ GARA'
-                  : data.status === 'TOW_TO_GARAGE'
-                  ? 'ĐÃ VỀ GARA & SỬA CHỮA'
-                  : data.status === 'COMPLETED' || data.status === 'AWAITING_PAYMENT'
-                  ? 'CHỜ KHÁCH THANH TOÁN'
-                  : 'ĐANG XỬ LÝ'}
+                {(PENDING_BANNER[data.status] || PENDING_BANNER_FALLBACK).title}
               </Text>
               <Text style={styles.successSub}>
                 {data.status === 'COMPLETED' || data.status === 'AWAITING_PAYMENT'
-                  ? `Đơn #${data.code} đã hoàn thành sửa chữa, đang chờ khách xác nhận thanh toán ${formatVnd(grandTotal)}.`
-                  : `Đơn cứu hộ #${data.code} đang trong tiến trình xử lý.`}
+                  ? `${isTowOrder ? 'Xe đã sửa xong tại gara' : 'Đã sửa xong'}, chờ khách thanh toán ${formatVnd(grandTotal)}.`
+                  : (PENDING_BANNER[data.status] || PENDING_BANNER_FALLBACK).sub}
               </Text>
             </View>
           )}
@@ -434,7 +458,7 @@ export default function StaffOrderDetailScreen() {
                   styles.cardSectionTitle,
                   { marginBottom: 0, color: data.cashSettled ? '#15803d' : '#c2410c' }
                 ]}>
-                  {data.cashSettled ? 'ĐÃ NỘP TIỀN CHO CHỦ GARA' : 'TIỀN MẶT ĐANG GIỮ (CHƯA NỘP)'}
+                  {data.cashSettled ? 'Đã nộp tiền cho chủ gara' : 'Đang giữ tiền mặt, chưa nộp'}
                 </Text>
               </View>
               <Text style={{ fontSize: 13, color: data.cashSettled ? '#166534' : '#9a3412', lineHeight: 20 }}>
@@ -474,18 +498,24 @@ export default function StaffOrderDetailScreen() {
             )}
 
             {/* Các hạng mục sửa chữa / phụ tùng (CHỈ hiển thị khi khách ĐỒNG Ý sửa chữa) */}
-            {!isDeclined && repairItems.map((item, index) => (
-              <View key={item.id || index} style={styles.feeLine}>
-                <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={styles.feeName}>• {item.name}</Text>
-                  <Text style={styles.feeSub}>
-                    {item.quantity && item.quantity > 1 ? `SL: ${item.quantity} · ` : ''}
-                    Hạng mục sửa chữa / phụ tùng
+            {!isDeclined && repairItems.map((item, index) => {
+              // Phát sinh tại xưởng còn chờ khách duyệt thì backend chưa cộng vào tổng.
+              const pendingAtGarage = item.status === 'PENDING' && item.phase === 'AT_GARAGE';
+              return (
+                <View key={item.id || index} style={styles.feeLine}>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={styles.feeName}>• {item.name}</Text>
+                    <Text style={styles.feeSub}>
+                      {item.quantity && item.quantity > 1 ? `SL: ${item.quantity} · ` : ''}
+                      {pendingAtGarage ? 'Chờ khách duyệt · chưa tính vào hoá đơn' : 'Hạng mục sửa chữa / phụ tùng'}
+                    </Text>
+                  </View>
+                  <Text style={[styles.feeAmount, pendingAtGarage && { color: SUB }]}>
+                    {formatVnd(item.amount || item.price || 0)}
                   </Text>
                 </View>
-                <Text style={styles.feeAmount}>{formatVnd(item.amount || item.price || 0)}</Text>
-              </View>
-            ))}
+              );
+            })}
 
             {/* Ghi chú khi khách hàng từ chối sửa chữa */}
             {isDeclined && (
@@ -521,7 +551,7 @@ export default function StaffOrderDetailScreen() {
                 >
                   <View style={{ flex: 1, paddingRight: 8 }}>
                     <Text style={{ fontSize: 13, fontWeight: '800', color: '#15803d' }}>
-                      ✓ Khách đã đặt cọc tại sàn
+                      Khách đã đặt cọc tại sàn
                     </Text>
                     <Text style={{ fontSize: 11.5, color: '#166534', marginTop: 2 }}>
                       {data.depositStatus === 'TRANSFERRED_TO_GARAGE'
@@ -535,14 +565,14 @@ export default function StaffOrderDetailScreen() {
                 </View>
                 <View style={styles.totalRow}>
                   <Text style={styles.totalLabel}>
-                    {isPaid ? 'KHÁCH ĐÃ THANH TOÁN THÊM' : 'KHÁCH CẦN TRẢ THÊM'}
+                    {isPaid ? 'Khách đã thanh toán thêm' : 'Khách cần trả thêm'}
                   </Text>
                   <Text style={styles.totalAmount}>{formatVnd(grandTotal)}</Text>
                 </View>
               </>
             ) : (
               <View style={styles.totalRow}>
-                <Text style={styles.totalLabel}>TỔNG CỘNG HOÁ ĐƠN</Text>
+                <Text style={styles.totalLabel}>{isPaid ? 'Tổng đã thanh toán' : 'Tổng cần thu'}</Text>
                 <Text style={styles.totalAmount}>{formatVnd(grandTotal)}</Text>
               </View>
             )}
@@ -588,7 +618,7 @@ export default function StaffOrderDetailScreen() {
               {data.completedAt ? (
                 <View style={styles.timelineRow}>
                   <View style={[styles.timelineDot, { backgroundColor: BRAND }]} />
-                  <Text style={styles.timelineLabel}>Hoàn tất & Thanh toán:</Text>
+                  <Text style={styles.timelineLabel}>{isTowOrder ? 'Gara sửa xong:' : 'Hoàn tất sửa chữa:'}</Text>
                   <Text style={[styles.timelineVal, { color: BRAND, fontWeight: '700' }]}>{formatDateTime(data.completedAt)}</Text>
                 </View>
               ) : null}
@@ -670,7 +700,7 @@ export default function StaffOrderDetailScreen() {
                 activeOpacity={0.9}
               >
                 <Wrench size={19} color="#ffffff" style={{ marginRight: 8 }} />
-                <Text style={styles.primaryText}>📝 Lập Báo Giá & Gửi Khách</Text>
+                <Text style={styles.primaryText}>Lập báo giá & gửi khách</Text>
               </TouchableOpacity>
             )}
 
@@ -687,7 +717,7 @@ export default function StaffOrderDetailScreen() {
                 activeOpacity={0.9}
               >
                 <Wrench size={19} color="#ffffff" style={{ marginRight: 8 }} />
-                <Text style={styles.primaryText}>🔧 Cập Nhật Tiến Độ Sửa Chữa</Text>
+                <Text style={styles.primaryText}>Cập nhật tiến độ sửa chữa</Text>
               </TouchableOpacity>
             )}
 
@@ -766,14 +796,20 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 12,
   },
-  backBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  backBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  headerTitleWrap: { flex: 1, alignItems: 'center', marginHorizontal: 4 },
   headerTitle: {
     fontSize: 16,
     fontWeight: '700',
     color: INK,
-    flex: 1,
     textAlign: 'center',
-    marginHorizontal: 4,
+  },
+  headerCode: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: SUB,
+    marginTop: 1,
+    fontVariant: ['tabular-nums'],
   },
 
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
@@ -788,11 +824,6 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#fed7aa',
     alignItems: 'center',
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
-    elevation: 3,
   },
   cancelledBanner: {
     backgroundColor: '#ffffff',
@@ -849,7 +880,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   bannerLabel: { fontSize: 13, color: SUB, fontWeight: '500', flexShrink: 0 },
-  bannerVal: { fontSize: 13, color: INK, fontWeight: '700', textAlign: 'right', flex: 1 },
+  bannerVal: { fontSize: 13, color: INK, fontWeight: '700', textAlign: 'right', flex: 1, fontVariant: ['tabular-nums'] },
 
   // Card
   card: {
@@ -858,11 +889,6 @@ const styles = StyleSheet.create({
     padding: 16,
     borderWidth: 1,
     borderColor: LINE,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
   },
   cardSectionTitle: {
     fontSize: 15,
@@ -897,8 +923,8 @@ const styles = StyleSheet.create({
   customerName: { fontSize: 15, fontWeight: '800', color: INK },
   customerPhone: { fontSize: 13, color: SUB, marginTop: 2, fontWeight: '500' },
   actionBtn: {
-    width: 38,
-    height: 38,
+    width: 44,
+    height: 44,
     borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
@@ -967,6 +993,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   timelineVal: {
+    fontVariant: ['tabular-nums'],
     fontSize: 13,
     color: INK,
     fontWeight: '600',
@@ -1001,7 +1028,7 @@ const styles = StyleSheet.create({
   },
   feeName: { fontSize: 14, fontWeight: '700', color: INK },
   feeSub: { fontSize: 12, color: SUB, marginTop: 2 },
-  feeAmount: { fontSize: 14, fontWeight: '800', color: INK },
+  feeAmount: { fontSize: 14, fontWeight: '800', color: INK, fontVariant: ['tabular-nums'] },
 
   totalRow: {
     flexDirection: 'row',
@@ -1010,7 +1037,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   totalLabel: { fontSize: 15, fontWeight: '900', color: INK },
-  totalAmount: { fontSize: 20, fontWeight: '900', color: BRAND },
+  totalAmount: { fontSize: 20, fontWeight: '900', color: BRAND, fontVariant: ['tabular-nums'] },
 
   payMethodBox: {
     flexDirection: 'row',
@@ -1041,21 +1068,16 @@ const styles = StyleSheet.create({
   primaryBtn: {
     backgroundColor: BRAND,
     borderRadius: 12,
-    height: 42,
+    height: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: BRAND,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.14,
-    shadowRadius: 6,
-    elevation: 2,
   },
   primaryText: { fontSize: 13.5, fontWeight: '700', color: '#ffffff' },
   secondaryBtn: {
     backgroundColor: '#f1f5f9',
     borderRadius: 12,
-    height: 40,
+    height: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

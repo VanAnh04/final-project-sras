@@ -53,6 +53,9 @@ const INK = '#0f172a';
 const SUB = '#64748b';
 const LINE = '#e2e8f0';
 
+// Hiện số tiền đang gõ có dấu chấm phân cách (300000 → 300.000) để thợ đọc đúng trước khi gửi khách.
+const groupThousands = (digits: string) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
 export interface ServiceItem {
   id: number;
   name: string;
@@ -901,7 +904,7 @@ export default function CreateQuoteScreen() {
           <TouchableOpacity style={styles.retakeBtn} onPress={handleTakePhoto} activeOpacity={0.8}>
             <Camera size={15} color="#EA580C" style={{ marginRight: 4 }} />
             <Text style={styles.retakeText}>
-              {photoUri ? 'CHỤP LẠI' : 'CHỤP ẢNH'}
+              {photoUri ? 'Chụp lại' : 'Chụp ảnh'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -975,7 +978,7 @@ export default function CreateQuoteScreen() {
           <TextInput
             style={styles.searchInput}
             placeholder="Tìm theo tên dịch vụ hoặc mã..."
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor="#64748B"
             value={searchQuery}
             onChangeText={setSearchQuery}
           />
@@ -1294,21 +1297,21 @@ export default function CreateQuoteScreen() {
               </View>
 
               {/* Tên công việc */}
-              <Text style={styles.inputLabel}>NỘI DUNG SỬA CHỮA / KHẮC PHỤC</Text>
+              <Text style={styles.inputLabel}>Nội dung sửa chữa / khắc phục</Text>
               <TextInput
                 style={styles.textInput}
                 placeholder="VD: Siết ốc cổ phốt & tăng dây ga, xử lý đứt dây..."
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#64748B"
                 value={customName}
                 onChangeText={setCustomName}
               />
 
               {/* Giá tiền */}
-              <Text style={[styles.inputLabel, { marginTop: 12 }]}>CHI PHÍ SỬA CHỮA (VNĐ)</Text>
+              <Text style={[styles.inputLabel, { marginTop: 12 }]}>Chi phí sửa chữa (VNĐ)</Text>
               <TextInput
                 style={[styles.textInput, { fontSize: 16, fontWeight: '700', color: BRAND_ORANGE }]}
                 placeholder="Nhập số tiền (VD: 50000)"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#64748B"
                 keyboardType="numeric"
                 value={customPrice}
                 onChangeText={(val) => {
@@ -1341,11 +1344,11 @@ export default function CreateQuoteScreen() {
               </View>
 
               {/* Ghi chú dặn dò khách */}
-              <Text style={[styles.inputLabel, { marginTop: 12 }]}>GHI CHÚ / DẶN DÒ CHO KHÁCH (TÙY CHỌN)</Text>
+              <Text style={[styles.inputLabel, { marginTop: 12 }]}>Ghi chú / dặn dò cho khách (tuỳ chọn)</Text>
               <TextInput
                 style={[styles.textInput, styles.textAreaInput]}
                 placeholder="VD: Đã xử lý tạm thời tại hiện trường. Khách nên đến gara để kiểm tra kỹ hơn..."
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#64748B"
                 multiline
                 numberOfLines={3}
                 value={customNote}
@@ -1381,7 +1384,7 @@ export default function CreateQuoteScreen() {
                   </Text>
                   <View style={[styles.customTag, isTowing && { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}>
                     <Text style={[styles.customTagText, isTowing && { color: '#2563EB' }]}>
-                      {isTowing ? 'ĐÃ CHỌN' : 'TÙY CHỌN'}
+                      {isTowing ? 'Đã chọn' : 'Tuỳ chọn'}
                     </Text>
                   </View>
                 </View>
@@ -1405,16 +1408,15 @@ export default function CreateQuoteScreen() {
               {/* Phí kéo xe */}
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 12 }}>
                 <Text style={[styles.inputLabel, { color: '#1E40AF', marginBottom: 0 }]}>
-                  PHÍ KÉO XE VỀ GARAGE (VNĐ) <Text style={{ color: '#DC2626' }}>*</Text>
+                  Phí kéo xe về garage (VNĐ) <Text style={{ color: '#DC2626' }}>*</Text>
                 </Text>
-                <Text style={{ fontSize: 11, color: '#2563EB', fontWeight: '700' }}>BẮT BUỘC</Text>
               </View>
               <TextInput
                 style={[styles.textInput, { fontSize: 16, fontWeight: '700', color: '#2563EB', borderColor: '#93C5FD', marginTop: 6 }]}
                 placeholder="Nhập chi phí kéo xe (VD: 300000)"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#64748B"
                 keyboardType="numeric"
-                value={towingFeeInput}
+                value={groupThousands(towingFeeInput)}
                 onChangeText={(val) => {
                   const cleaned = val.replace(/\D/g, '');
                   setTowingFeeInput(cleaned);
@@ -1447,23 +1449,20 @@ export default function CreateQuoteScreen() {
               {/* Lý do kéo về garage (BẮT BUỘC) */}
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14 }}>
                 <Text style={[styles.inputLabel, { color: '#1E40AF', marginBottom: 0 }]}>
-                  LÝ DO CỤ THỂ KÉO VỀ GARAGE <Text style={{ color: '#DC2626' }}>*</Text>
+                  Lý do cụ thể kéo về garage <Text style={{ color: '#DC2626' }}>*</Text>
                 </Text>
-                <View style={{ backgroundColor: '#FEE2E2', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
-                  <Text style={{ fontSize: 10, color: '#DC2626', fontWeight: '800' }}>BẮT BUỘC NHẬP</Text>
-                </View>
               </View>
               <TextInput
                 style={[styles.textInput, styles.textAreaInput, { borderColor: '#93C5FD', marginTop: 6 }]}
                 placeholder="Nhập lý do cụ thể vì sao xe không thể sửa tại chỗ (VD: Xe bị gãy càng A, hỏng lốc máy nặng không thể khắc phục tại hiện trường...)"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#64748B"
                 multiline
                 numberOfLines={3}
                 value={towingReason}
                 onChangeText={setTowingReason}
               />
-              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 4, fontStyle: 'italic' }}>
-                💡 Lý do này là bắt buộc và sẽ gửi trực tiếp đến khách hàng để khách hiểu rõ và bấm xác nhận kéo xe.
+              <Text style={{ fontSize: 12, color: '#64748B', marginTop: 4, lineHeight: 17 }}>
+                Lý do này được gửi nguyên văn cho khách trước khi khách bấm đồng ý kéo xe.
               </Text>
             </View>
           )}
@@ -1474,7 +1473,7 @@ export default function CreateQuoteScreen() {
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>Loại phương tiện</Text>
             <Text style={styles.infoValue}>
-              {job?.vehicleType === 'CAR' ? '🚗 Ô tô' : '🏍️ Xe máy'}
+              {job?.vehicleType === 'CAR' ? 'Ô tô' : 'Xe máy'}
             </Text>
           </View>
           <View style={[styles.infoRow, { marginTop: 8 }]}>
@@ -1488,7 +1487,7 @@ export default function CreateQuoteScreen() {
         {/* 6. BẢNG TÍNH CHI PHÍ TỔNG THỂ */}
         <View style={styles.quoteSummaryCard}>
           <Text style={styles.quoteSummaryTitle}>
-            {isTowing ? 'BẢNG TÍNH CHI PHÍ DỰ KIẾN' : 'BẢNG TÍNH CHI PHÍ SỬA TẠI CHỖ'}
+            {isTowing ? 'Bảng tính chi phí dự kiến' : 'Bảng tính chi phí sửa tại chỗ'}
           </Text>
 
           <View style={styles.quoteSummaryRow}>
@@ -1529,8 +1528,8 @@ export default function CreateQuoteScreen() {
 
           {isTowing && totalRepairPrice > 0 && (
             <View style={{ backgroundColor: '#FFF7ED', padding: 8, borderRadius: 8, marginTop: 6, marginBottom: 4 }}>
-              <Text style={{ fontSize: 11, color: '#C2410C', fontStyle: 'italic', lineHeight: 16 }}>
-                ⚠️ Lưu ý: Phí sửa xe mang tính chất DỰ KIẾN vì khi về garage kiểm tra chi tiết có thể phát hiện thêm hư hỏng để thông báo bổ sung cho khách.
+              <Text style={{ fontSize: 12, color: '#C2410C', lineHeight: 17 }}>
+                Phí sửa xe là dự kiến vì khi về garage kiểm tra chi tiết có thể phát hiện thêm hư hỏng để thông báo bổ sung cho khách.
               </Text>
             </View>
           )}
@@ -1559,7 +1558,7 @@ export default function CreateQuoteScreen() {
               >
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                   <Text style={{ fontSize: 13, fontWeight: '800', color: '#15803D' }}>
-                    ✓ Khách đã đặt cọc trước (Sàn giữ):
+                    Khách đã đặt cọc trước (sàn giữ)
                   </Text>
                   <Text style={{ fontSize: 14, fontWeight: '900', color: '#15803D' }}>
                     -{formatVnd(depositDeduction)}
@@ -1571,7 +1570,7 @@ export default function CreateQuoteScreen() {
               </View>
               <View style={styles.quoteSummaryTotalRow}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.quoteSummaryTotalLabel}>KHÁCH CẦN TRẢ THÊM</Text>
+                  <Text style={styles.quoteSummaryTotalLabel}>Khách cần trả thêm</Text>
                   <Text style={styles.quoteSummaryTotalSub}>
                     (Tổng giá trị {formatVnd(grandTotal)} - Cọc {formatVnd(depositDeduction)})
                   </Text>
@@ -1583,7 +1582,7 @@ export default function CreateQuoteScreen() {
             <View style={styles.quoteSummaryTotalRow}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.quoteSummaryTotalLabel}>
-                  {isTowing ? 'TỔNG DỰ KIẾN KHÁCH TRẢ' : 'TỔNG CHI PHÍ KHÁCH TRẢ'}
+                  {isTowing ? 'Tổng dự kiến khách trả' : 'Tổng chi phí khách trả'}
                 </Text>
                 <Text style={styles.quoteSummaryTotalSub}>
                   (Phí di chuyển + {towingFeeNum > 0 ? 'Kéo xe + ' : ''}{isTowing ? 'Sửa chữa dự kiến' : 'Sửa chữa tại chỗ'})
@@ -1690,14 +1689,14 @@ export default function CreateQuoteScreen() {
                     </Text>
                   </View>
                   <View style={[styles.quoteModalSummaryRow, { marginTop: 4 }]}>
-                    <Text style={styles.quoteModalGrandLabel}>KHÁCH CẦN TRẢ THÊM:</Text>
+                    <Text style={styles.quoteModalGrandLabel}>Khách cần trả thêm</Text>
                     <Text style={styles.quoteModalGrandVal}>{formatVnd(payableTotal)}</Text>
                   </View>
                 </>
               ) : (
                 <View style={styles.quoteModalSummaryRow}>
                   <Text style={styles.quoteModalGrandLabel}>
-                    {isTowing ? 'TỔNG DỰ KIẾN:' : 'TỔNG CHI PHÍ:'}
+                    {isTowing ? 'Tổng dự kiến' : 'Tổng chi phí'}
                   </Text>
                   <Text style={styles.quoteModalGrandVal}>{formatVnd(grandTotal)}</Text>
                 </View>
@@ -1708,10 +1707,10 @@ export default function CreateQuoteScreen() {
               <Text style={{ fontSize: 11, color: '#B45309', lineHeight: 16 }}>
                 {isTowing ? (
                   <>
-                    💡 Chi phí sửa chữa là <Text style={{ fontWeight: '800' }}>dự kiến</Text>. Khi đưa xe về garage kiểm tra chi tiết, nếu có phát sinh thêm hư hỏng, nhân viên có thể bổ sung và thông báo cho khách hàng.
+                    Chi phí sửa chữa là <Text style={{ fontWeight: '800' }}>dự kiến</Text>. Khi đưa xe về garage kiểm tra chi tiết, nếu có phát sinh thêm hư hỏng, nhân viên có thể bổ sung và thông báo cho khách hàng.
                   </>
                 ) : (
-                  '💡 Phiếu báo giá sửa chữa trực tiếp tại hiện trường (không kéo về garage). Khách hàng duyệt xong bạn sẽ tiến hành sửa ngay.'
+                  'Phiếu báo giá sửa chữa trực tiếp tại hiện trường (không kéo về garage). Khách hàng duyệt xong bạn sẽ tiến hành sửa ngay.'
                 )}
               </Text>
             </View>
@@ -1719,7 +1718,7 @@ export default function CreateQuoteScreen() {
             {preparedItems.length === 0 && (
               <View style={styles.quoteModalNotice}>
                 <Text style={styles.quoteModalNoticeText}>
-                  💡 Phiếu báo giá hiện tại chỉ tính Phí kiểm tra xe ban đầu (không sửa chữa thêm).
+                  Phiếu báo giá hiện tại chỉ tính Phí kiểm tra xe ban đầu (không sửa chữa thêm).
                 </Text>
               </View>
             )}
@@ -1889,7 +1888,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#EF4444',
     marginRight: 4,
   },
-  liveBadgeText: { fontSize: 9.5, fontWeight: '800', color: '#EF4444' },
+  liveBadgeText: { fontSize: 11, fontWeight: '800', color: '#EF4444' },
   sectionHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -1922,7 +1921,7 @@ const styles = StyleSheet.create({
   photoLoading: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   emptyPhotoBox: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   emptyPhotoText: { marginTop: 8, fontSize: 13, color: '#64748B', fontWeight: '600' },
-  emptyPhotoSubText: { marginTop: 4, fontSize: 11.5, color: '#94A3B8', textAlign: 'center' },
+  emptyPhotoSubText: { marginTop: 4, fontSize: 12, color: SUB, textAlign: 'center' },
   cameraIconCircle: {
     width: 52,
     height: 52,
@@ -2031,7 +2030,7 @@ const styles = StyleSheet.create({
   },
   chipSelectedDotText: {
     color: '#FFFFFF',
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
   },
   resetFilterBtn: {
@@ -2161,7 +2160,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingLeft: 6,
   },
-  servicePrice: { fontSize: 13.5, fontWeight: '700', color: '#475569', textAlign: 'right' },
+  servicePrice: { fontSize: 13.5, fontWeight: '700', color: '#475569', textAlign: 'right', fontVariant: ['tabular-nums'] },
   servicePriceSelected: { color: BRAND_ORANGE, fontWeight: '800', textAlign: 'right' },
   // Thẻ Sửa chữa đơn giản
   customSectionCard: {
@@ -2200,7 +2199,7 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     marginLeft: 6,
   },
-  customTagText: { fontSize: 10, fontWeight: '800', color: '#EA580C' },
+  customTagText: { fontSize: 11, fontWeight: '800', color: '#EA580C' },
   customToggleCircle: {
     width: 28,
     height: 28,
@@ -2231,7 +2230,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   infoTipText: { fontSize: 12, color: '#1E40AF', flex: 1, lineHeight: 17 },
-  inputLabel: { fontSize: 11.5, fontWeight: '800', color: '#475569', letterSpacing: 0.3, marginBottom: 6 },
+  inputLabel: { fontSize: 13, fontWeight: '700', color: '#475569', marginBottom: 6 },
   textInput: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
@@ -2258,14 +2257,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E2E8F0',
     borderRadius: 8,
-    paddingVertical: 6,
+    minHeight: 44,
+    justifyContent: 'center',
     alignItems: 'center',
   },
   quickPriceBtnActive: {
     backgroundColor: '#FFEDD5',
     borderColor: BRAND_ORANGE,
   },
-  quickPriceText: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  quickPriceText: { fontSize: 13, fontWeight: '700', color: '#475569', fontVariant: ['tabular-nums'] },
   quickPriceTextActive: { color: BRAND_ORANGE, fontWeight: '800' },
   carInfoBox: {
     backgroundColor: '#FFFFFF',
@@ -2277,24 +2277,18 @@ const styles = StyleSheet.create({
   },
   infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   infoLabel: { fontSize: 13, color: '#64748B' },
-  infoValue: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  infoValue: { fontSize: 13, fontWeight: '700', color: '#0F172A', fontVariant: ['tabular-nums'] },
   quoteSummaryCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 16,
     borderWidth: 1.5,
     borderColor: '#FED7AA',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 6,
-    elevation: 2,
   },
   quoteSummaryTitle: {
     fontSize: 13,
     fontWeight: '800',
     color: '#9A3412',
-    letterSpacing: 0.5,
     marginBottom: 12,
   },
   quoteSummaryRow: {
@@ -2310,7 +2304,7 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingRight: 8,
   },
-  quoteSummaryVal: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  quoteSummaryVal: { fontSize: 13, fontWeight: '700', color: '#0F172A', fontVariant: ['tabular-nums'] },
   quoteSummaryDivider: { height: 1, backgroundColor: '#F1F5F9', marginVertical: 10 },
   quoteSummaryTotalRow: {
     flexDirection: 'row',
@@ -2320,7 +2314,7 @@ const styles = StyleSheet.create({
   },
   quoteSummaryTotalLabel: { fontSize: 13.5, fontWeight: '800', color: '#0F172A' },
   quoteSummaryTotalSub: { fontSize: 11, color: '#64748B', marginTop: 2 },
-  quoteSummaryTotalVal: { fontSize: 18, fontWeight: '900', color: BRAND_ORANGE },
+  quoteSummaryTotalVal: { fontSize: 18, fontWeight: '900', color: BRAND_ORANGE, fontVariant: ['tabular-nums'] },
   bottomBar: {
     position: 'absolute',
     bottom: 0,
@@ -2340,13 +2334,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: BRAND_ORANGE,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
   },
-  submitBtnText: { color: '#FFFFFF', fontSize: 14.5, fontWeight: '800', letterSpacing: 0.3 },
+  submitBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
 
   // ── MODAL STYLES CAO CẤP ──
   quoteModalOverlay: {
@@ -2419,6 +2408,7 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '700',
     color: '#0F172A',
+    fontVariant: ['tabular-nums'],
   },
   quoteModalDivider: {
     height: 1,
@@ -2434,6 +2424,7 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '900',
     color: BRAND_ORANGE,
+    fontVariant: ['tabular-nums'],
   },
   quoteModalNotice: {
     backgroundColor: '#FFFBEB',
@@ -2477,11 +2468,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: BRAND_ORANGE,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.28,
-    shadowRadius: 8,
-    elevation: 3,
   },
   quoteModalSendText: {
     fontSize: 14,
