@@ -420,7 +420,7 @@ export default function CustomerProfileScreen() {
         {/* Lối vào đăng ký gara: thẻ trung tính, nút phụ — không lấn các mục chính */}
         <View style={styles.partnerCard}>
           <View style={styles.partnerTop}>
-            <Building2 size={24} color={C.ink} strokeWidth={2} />
+            <Building2 size={24} color={C.accent} strokeWidth={2} />
             <View style={styles.flex1}>
               <Txt variant="heading">Bạn có gara?</Txt>
               <Txt variant="meta" tone="muted">
@@ -513,7 +513,7 @@ export default function CustomerProfileScreen() {
                         .join(' · ');
                       return (
                         <View key={v.id} style={[styles.vehicleRow, idx > 0 && styles.vehicleDivider]}>
-                          <VIcon size={22} color={C.muted} strokeWidth={2} />
+                          <VIcon size={22} color={C.accent} strokeWidth={2} />
                           <View style={styles.flex1}>
                             <View style={styles.vehicleNameLine}>
                               <Txt variant="body" numberOfLines={1} style={styles.vehicleName}>

@@ -85,7 +85,7 @@ SEED_KNOWLEDGE: List[Dict[str, Any]] = [
         "vehicle_type": "MOTORBIKE",
         "category": "Lốp & Bánh xe",
         "symptom": "Bánh sau hoặc bánh trước bị xẹp lép, dắt xe rất nặng, đuôi xe đảo lắc lư khi di chuyển, phát hiện đinh hoặc vít găm trên mặt lốp",
-        "diagnosed_issue": "Thủng lốp xe máy không săm (Tubeless) do cán đinh hoặc rách mặt lốp",
+        "diagnosed_issue": "Thủng lốp xe máy không săm do cán đinh hoặc rách mặt lốp",
         "suggested_issue_type": "FLAT_TIRE",
         "suggested_service": "Vá lốp xe máy lưu động (vá dùi khẩn cấp hoặc vá nấm cao cấp)",
         "severity": "CANH_BAO",

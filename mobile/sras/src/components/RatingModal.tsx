@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AccessibilityInfo,
+  Animated,
   Modal,
   View,
   Text,
@@ -16,6 +18,8 @@ import {
 } from 'react-native';
 import { Star, X, CheckCircle2, Building2, User, Wrench } from 'lucide-react-native';
 import { ratingApi, RatingDto } from '../api/ratingApi';
+import { Button, StarRow, Txt } from './rescue';
+import { C, E, R, S } from '@/theme/tokens';
 
 interface RatingModalProps {
   visible: boolean;
@@ -68,6 +72,31 @@ export default function RatingModal({
 
   const [submitting, setSubmitting] = useState(false);
 
+  // Đã gửi xong → hiện màn cảm ơn kèm số sao vừa chấm. Reset mỗi lần mở lại modal
+  // (không reset lúc đóng để nội dung không đổi giữa hiệu ứng fade-out).
+  const [done, setDone] = useState<{ garage: number; staff?: number } | null>(null);
+  const [prevVisible, setPrevVisible] = useState(visible);
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) setDone(null);
+  }
+
+  if (done) {
+    return (
+      <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+        <View style={styles.overlay}>
+          <ThankYouCard
+            garageName={garageName || 'Gara đối tác'}
+            garageStars={done.garage}
+            staffName={staffName}
+            staffStars={done.staff}
+            onDone={onClose}
+          />
+        </View>
+      </Modal>
+    );
+  }
+
   const handleToggleGarageTag = (tag: string) => {
     if (garageComment.includes(tag)) {
       setGarageComment((prev) => prev.replace(tag, '').replace(/  +/g, ' ').trim());
@@ -100,9 +129,9 @@ export default function RatingModal({
         staffComment: staffName ? staffComment.trim() : undefined,
       });
 
-      Alert.alert('Cảm ơn bạn!', 'Đánh giá của bạn dành cho Gara và Thợ đã được ghi nhận.');
+      // Không đóng ngay: chuyển sang màn cảm ơn trong modal, khách bấm "Xong" mới đóng.
+      setDone({ garage: garageStars, staff: staffName ? staffStars : undefined });
       onSuccess(res);
-      onClose();
     } catch (e: any) {
       const msg = e?.response?.data?.message || e?.message || 'Không thể gửi đánh giá lúc này.';
       Alert.alert('Lỗi', msg);
@@ -296,6 +325,156 @@ export default function RatingModal({
     </Modal>
   );
 }
+
+// Màn cảm ơn sau khi gửi đánh giá: icon check bật nhẹ, tóm tắt số sao vừa chấm, một nút "Xong".
+function ThankYouCard({
+  garageName,
+  garageStars,
+  staffName,
+  staffStars,
+  onDone,
+}: {
+  garageName: string;
+  garageStars: number;
+  staffName?: string;
+  staffStars?: number;
+  onDone: () => void;
+}) {
+  const [pop] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    let cancelled = false;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .catch(() => false)
+      .then((reduce) => {
+        if (cancelled) return;
+        if (reduce) pop.setValue(1);
+        else Animated.spring(pop, { toValue: 1, friction: 6, tension: 90, useNativeDriver: true }).start();
+      });
+    AccessibilityInfo.announceForAccessibility('Đã gửi đánh giá. Cảm ơn bạn!');
+    return () => {
+      cancelled = true;
+    };
+  }, [pop]);
+
+  const scale = pop.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] });
+  const avg = staffStars ? (garageStars + staffStars) / 2 : garageStars;
+
+  return (
+    <View style={thanks.card} accessibilityViewIsModal>
+      <Animated.View style={[thanks.badgeOuter, { opacity: pop, transform: [{ scale }] }]}>
+        <View style={thanks.badgeInner}>
+          <CheckCircle2 size={40} color={C.onFill} strokeWidth={2.4} />
+        </View>
+      </Animated.View>
+
+      <View style={thanks.head}>
+        <Txt variant="title" align="center" accessibilityRole="header">
+          Cảm ơn bạn đã đánh giá!
+        </Txt>
+        <Txt variant="body" tone="muted" align="center">
+          {avg >= 4
+            ? 'Rất vui vì bạn hài lòng. Phản hồi của bạn giúp gara và thợ giữ vững chất lượng.'
+            : 'Chúng tôi rất tiếc về trải nghiệm chưa trọn vẹn. Gara sẽ xem phản hồi để cải thiện.'}
+        </Txt>
+      </View>
+
+      <View style={thanks.summary}>
+        <SummaryRow icon={Building2} role="Gara" name={garageName} stars={garageStars} />
+        {staffName && staffStars ? (
+          <>
+            <View style={thanks.rule} />
+            <SummaryRow icon={Wrench} role="Thợ cứu hộ" name={staffName} stars={staffStars} />
+          </>
+        ) : null}
+      </View>
+
+      <Button label="Xong" onPress={onDone} />
+    </View>
+  );
+}
+
+function SummaryRow({
+  icon: Icon,
+  role,
+  name,
+  stars,
+}: {
+  icon: typeof Building2;
+  role: string;
+  name: string;
+  stars: number;
+}) {
+  return (
+    <View style={thanks.row} accessible accessibilityLabel={`${role} ${name}: ${stars} trên 5 sao`}>
+      <View style={thanks.rowIcon}>
+        <Icon size={18} color={C.muted} strokeWidth={2} />
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Txt variant="meta" tone="faint">
+          {role}
+        </Txt>
+        <Txt variant="label" numberOfLines={1}>
+          {name}
+        </Txt>
+      </View>
+      <StarRow value={stars} size={16} />
+    </View>
+  );
+}
+
+const thanks = StyleSheet.create({
+  card: {
+    width: '100%',
+    maxWidth: 400,
+    backgroundColor: C.surface,
+    borderRadius: R.sheet,
+    paddingHorizontal: S.xl,
+    paddingTop: S.xxl,
+    paddingBottom: S.xl,
+    gap: S.xl,
+    alignItems: 'stretch',
+    ...E.e3,
+  },
+  badgeOuter: {
+    alignSelf: 'center',
+    width: 88,
+    height: 88,
+    borderRadius: R.pill,
+    backgroundColor: C.positiveBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeInner: {
+    width: 64,
+    height: 64,
+    borderRadius: R.pill,
+    backgroundColor: C.positive,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  head: { gap: S.sm },
+  summary: {
+    backgroundColor: C.ground,
+    borderRadius: R.card,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: S.lg,
+    paddingVertical: S.xs,
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: S.md, paddingVertical: S.md },
+  rowIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: R.field,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rule: { height: 1, backgroundColor: C.border },
+});
 
 const styles = StyleSheet.create({
   overlay: {

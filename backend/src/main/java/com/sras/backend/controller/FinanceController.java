@@ -10,6 +10,7 @@ import com.sras.backend.dto.response.WithdrawalLimitsResponse;
 import com.sras.backend.dto.response.WithdrawalResponse;
 import com.sras.backend.dto.response.ApiResponse;
 import com.sras.backend.dto.response.CustomerWalletOverviewResponse;
+import com.sras.backend.dto.response.GarageRevenueChartResponse;
 import com.sras.backend.dto.response.GarageWalletOverviewResponse;
 import com.sras.backend.entity.User;
 import com.sras.backend.exception.UnauthorizedException;
@@ -73,6 +74,18 @@ public class FinanceController {
         User user = getCurrentUser(authentication);
         GarageWalletOverviewResponse res = financeService.getGarageWalletOverview(user);
         return ResponseEntity.ok(ApiResponse.success("Lấy thông tin ví Gara thành công", res));
+    }
+
+    /** Biểu đồ doanh thu theo tháng (?year=2026&month=11 → cột theo ngày) hoặc theo năm (?year=2026 → 12 tháng). */
+    @GetMapping("/garages/me/wallet/revenue-chart")
+    public ResponseEntity<ApiResponse<GarageRevenueChartResponse>> getGarageRevenueChart(
+            Authentication authentication,
+            @RequestParam int year,
+            @RequestParam(required = false) Integer month
+    ) {
+        User user = getCurrentUser(authentication);
+        GarageRevenueChartResponse res = financeService.getGarageRevenueChart(user, year, month);
+        return ResponseEntity.ok(ApiResponse.success("Lấy biểu đồ doanh thu thành công", res));
     }
 
     @PostMapping("/garages/me/wallet/topup")

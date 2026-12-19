@@ -2,6 +2,7 @@ package com.sras.backend.service.impl;
 
 import com.sras.backend.dto.response.AdminFinanceOverviewResponse;
 import com.sras.backend.dto.response.CustomerWalletOverviewResponse;
+import com.sras.backend.dto.response.GarageRevenueChartResponse;
 import com.sras.backend.dto.response.GarageWalletOverviewResponse;
 import com.sras.backend.entity.Garage;
 import com.sras.backend.entity.RescueRequest;
@@ -33,6 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
@@ -40,6 +42,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -514,26 +517,11 @@ public class FinanceServiceImpl implements FinanceService {
         for (RescueRequest r : garageRequests) {
             if (Boolean.TRUE.equals(r.getIsDeleted())) continue;
 
-            boolean isDeclinedQuote = "DECLINED".equalsIgnoreCase(r.getQuoteStatus()) || r.getStatus() == RescueStatus.DECLINED;
-
-            long total = isDeclinedQuote
-                    ? (r.getRescueFee() != null && r.getRescueFee() > 0 ? r.getRescueFee() : 100000L)
-                    : (r.getTotalAmount() != null && r.getTotalAmount() > 0 ? r.getTotalAmount() : (r.getRescueFee() != null ? r.getRescueFee() : 0L));
-
-            // Tỷ lệ chiết khấu chuẩn hóa: nếu <= 1.0 (0.155) -> 15.5%; nếu > 1.0 (15.5) -> chia 100
-            double rawRate = 15.0;
-            if (r.getCommissionRate() != null && r.getCommissionRate().doubleValue() > 0) {
-                rawRate = r.getCommissionRate().doubleValue();
-            } else if (garage != null && garage.getCommissionRate() != null && garage.getCommissionRate().doubleValue() > 0) {
-                rawRate = garage.getCommissionRate().doubleValue();
-            }
-            double systemRate = rawRate <= 1.0 ? rawRate : rawRate / 100.0;
-            long sysShare = isDeclinedQuote
-                    ? Math.round(total * systemRate)
-                    : (r.getCommissionAmount() != null && r.getCommissionAmount() > 0
-                        ? r.getCommissionAmount()
-                        : Math.round(total * systemRate));
-            long garageShare = total - sysShare;
+            GarageShare share = garageShareOf(r, garage);
+            long total = share.total();
+            double systemRate = share.systemRate();
+            long sysShare = share.sysShare();
+            long garageShare = share.garageShare();
 
             boolean isFinished = (r.getStatus() == RescueStatus.PAID || r.getStatus() == RescueStatus.RATED);
             boolean isCash = r.getPaymentMethod() == RequestPaymentMethod.CASH;
@@ -914,6 +902,110 @@ public class FinanceServiceImpl implements FinanceService {
                 .monthlyChart(monthlyChart)
                 .yearlyChart(yearlyChart)
                 .transactions(txns)
+                .build();
+    }
+
+    /** Phần tiền của 1 đơn: tổng đơn, tỉ lệ phí ứng dụng (0..1), phí ứng dụng và phần gara thực nhận. */
+    private record GarageShare(long total, double systemRate, long sysShare, long garageShare) {}
+
+    private static GarageShare garageShareOf(RescueRequest r, Garage garage) {
+        boolean isDeclinedQuote = "DECLINED".equalsIgnoreCase(r.getQuoteStatus()) || r.getStatus() == RescueStatus.DECLINED;
+
+        long total = isDeclinedQuote
+                ? (r.getRescueFee() != null && r.getRescueFee() > 0 ? r.getRescueFee() : 100000L)
+                : (r.getTotalAmount() != null && r.getTotalAmount() > 0 ? r.getTotalAmount() : (r.getRescueFee() != null ? r.getRescueFee() : 0L));
+
+        // Tỷ lệ chiết khấu chuẩn hóa: nếu <= 1.0 (0.155) -> 15.5%; nếu > 1.0 (15.5) -> chia 100
+        double rawRate = 15.0;
+        if (r.getCommissionRate() != null && r.getCommissionRate().doubleValue() > 0) {
+            rawRate = r.getCommissionRate().doubleValue();
+        } else if (garage != null && garage.getCommissionRate() != null && garage.getCommissionRate().doubleValue() > 0) {
+            rawRate = garage.getCommissionRate().doubleValue();
+        }
+        double systemRate = rawRate <= 1.0 ? rawRate : rawRate / 100.0;
+        long sysShare = isDeclinedQuote
+                ? Math.round(total * systemRate)
+                : (r.getCommissionAmount() != null && r.getCommissionAmount() > 0
+                    ? r.getCommissionAmount()
+                    : Math.round(total * systemRate));
+        return new GarageShare(total, systemRate, sysShare, total - sysShare);
+    }
+
+    /**
+     * Dòng sổ cái ví được tính là doanh thu trên biểu đồ — phải khớp các nhánh cộng biểu đồ trong
+     * {@link #getGarageWalletOverview}: bồi hoàn tiền mặt và các khoản cộng ví tiền mặt ngoài đơn cứu hộ.
+     */
+    private static boolean isRevenueWalletTxn(WalletTransaction wt) {
+        if (wt.getWalletType() == WalletType.SYSTEM) return false;
+        if (wt.getType() == WalletTxnType.TOPUP) return false;
+        if (wt.getWalletType() == WalletType.CASH && "WITHDRAWAL".equals(wt.getRefType())) return false;
+        if (wt.getWalletType() != WalletType.CASH || wt.getAmount() == null || wt.getAmount() <= 0) return false;
+        if (wt.getType() == WalletTxnType.COMPENSATION) return !"RESCUE_DEPOSIT".equals(wt.getRefType());
+        return !"RESCUE_REQUEST".equals(wt.getRefType()) && !"RESCUE_DEPOSIT".equals(wt.getRefType());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public GarageRevenueChartResponse getGarageRevenueChart(User user, int year, Integer month) {
+        if (year < 2000 || year > 2100) {
+            throw new BadRequestException("Năm không hợp lệ");
+        }
+        if (month != null && (month < 1 || month > 12)) {
+            throw new BadRequestException("Tháng không hợp lệ (1–12)");
+        }
+        Garage garage = garageRepository.findByOwner(user)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy gara của bạn"));
+
+        LocalDate todayVn = LocalDate.now(VN_ZONE);
+        List<GarageWalletOverviewResponse.DailyRevenuePoint> points = new ArrayList<>();
+        if (month != null) {
+            int days = YearMonth.of(year, month).lengthOfMonth();
+            for (int d = 1; d <= days; d++) {
+                points.add(GarageWalletOverviewResponse.DailyRevenuePoint.builder()
+                        .dayLabel(String.valueOf(d))
+                        .amount(0L)
+                        .isToday(todayVn.equals(LocalDate.of(year, month, d)))
+                        .build());
+            }
+        } else {
+            for (int m = 1; m <= 12; m++) {
+                points.add(GarageWalletOverviewResponse.DailyRevenuePoint.builder()
+                        .dayLabel("T" + m)
+                        .amount(0L)
+                        .isToday(todayVn.getYear() == year && todayVn.getMonthValue() == m)
+                        .build());
+            }
+        }
+
+        BiConsumer<OffsetDateTime, Long> add = (dt, amount) -> {
+            if (dt == null || amount == null) return;
+            LocalDate d = dt.atZoneSameInstant(VN_ZONE).toLocalDate();
+            if (d.getYear() != year) return;
+            if (month != null && d.getMonthValue() != month) return;
+            GarageWalletOverviewResponse.DailyRevenuePoint pt =
+                    points.get(month != null ? d.getDayOfMonth() - 1 : d.getMonthValue() - 1);
+            pt.setAmount(pt.getAmount() + amount);
+        };
+
+        // Đơn đã thanh toán: phần gara thực nhận, theo ngày tạo đơn (giống biểu đồ ở overview)
+        for (RescueRequest r : rescueRequestRepository.findByGarageAndIsDeletedFalseOrderByCreatedAtDesc(garage)) {
+            if (Boolean.TRUE.equals(r.getIsDeleted())) continue;
+            if (r.getStatus() == RescueStatus.PAID || r.getStatus() == RescueStatus.RATED) {
+                add.accept(r.getCreatedAt(), garageShareOf(r, garage).garageShare());
+            }
+        }
+        for (WalletTransaction wt : walletTransactionRepository.findByGarageOrderByCreatedAtDesc(garage)) {
+            if (isRevenueWalletTxn(wt)) {
+                add.accept(wt.getCreatedAt(), wt.getAmount());
+            }
+        }
+
+        long total = points.stream().mapToLong(GarageWalletOverviewResponse.DailyRevenuePoint::getAmount).sum();
+        return GarageRevenueChartResponse.builder()
+                .year(year)
+                .month(month)
+                .total(total)
+                .points(points)
                 .build();
     }
 

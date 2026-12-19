@@ -1,21 +1,11 @@
 import React, { useState, useEffect } from "react";
-import {
-  Modal,
-  View,
-  Text,
-  TouchableOpacity,
-  StyleSheet,
-  Alert,
-} from "react-native";
-import { Banknote, AlertCircle } from "lucide-react-native";
+import { Modal, View, StyleSheet, Alert } from "react-native";
+import { Banknote } from "lucide-react-native";
 import { rescueApi, RescueRequestDto } from "../api/rescueApi";
 import { formatVnd } from "../utils/rescueFee";
 import SlideToConfirm from "./SlideToConfirm";
-
-const GREEN = "#16a34a";
-const BRAND = "#ea580c";
-const INK = "#0f172a";
-const SUB = "#64748b";
+import { Button, InlineError, Txt } from "./rescue";
+import { C, E, R, S } from "../theme/tokens";
 
 interface ConfirmCashModalProps {
   visible: boolean;
@@ -84,51 +74,45 @@ export default function ConfirmCashModal({
     >
       <View style={styles.overlay}>
         <View style={styles.box}>
-          <View style={styles.iconCircle}>
-            <Banknote size={32} color={GREEN} strokeWidth={2.2} />
-          </View>
-
-          <Text style={styles.title}>Xác nhận đã thu tiền mặt</Text>
-          <Text style={styles.desc}>
-            Xác nhận khách hàng đã thanh toán đủ tiền mặt cho đơn{" "}
-            <Text style={styles.codeHighlight}>#{orderCode || requestId}</Text>?
-          </Text>
+          <Banknote size={28} color={C.positive} strokeWidth={2.2} />
+          <Txt variant="title" style={styles.title}>
+            Xác nhận đã thu tiền mặt
+          </Txt>
+          <Txt variant="body" tone="muted">
+            Đơn #{orderCode || requestId}. Chỉ trượt khi khách đã đưa đủ tiền.
+          </Txt>
 
           {amount > 0 && (
-            <View style={styles.amountPill}>
-              <Text style={styles.amountLabel}>Số tiền cần thu</Text>
-              <Text style={styles.amountVal}>{formatVnd(amount)}</Text>
+            <View style={styles.amount}>
+              <Txt variant="meta" tone="muted">
+                Số tiền cần thu
+              </Txt>
+              <Txt variant="figure" num>
+                {formatVnd(amount)}
+              </Txt>
             </View>
           )}
 
-          {!!error && (
-            <View style={styles.errorBox}>
-              <AlertCircle size={15} color="#dc2626" />
-              <Text style={styles.errorText}>{error}</Text>
-            </View>
-          )}
+          {!!error && <InlineError message={error} />}
 
-          {/* Trượt để xác nhận (tránh bấm nhầm) — giống thanh trượt ở trang chủ nhân viên */}
-          <View style={{ width: "100%" }}>
+          {/* Trượt để xác nhận (tránh bấm nhầm) — cùng thanh trượt với trang chủ nhân viên, tone positive (DS-STF-01) */}
+          <View style={styles.slide}>
             <SlideToConfirm
-              label="đã nhận tiền mặt"
-              color={GREEN}
+              label={
+                amount > 0 ? `Đã nhận ${formatVnd(amount)}` : "Đã nhận đủ tiền"
+              }
+              tone="positive"
               onConfirm={handleConfirm}
               busy={submitting}
             />
           </View>
 
-          <TouchableOpacity
-            style={[
-              styles.cancelBtn,
-              { marginTop: 10, alignSelf: "stretch", flex: 0 },
-            ]}
+          <Button
+            label="Để sau"
+            variant="ghost"
             onPress={onClose}
             disabled={submitting}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.cancelText}>Huỷ</Text>
-          </TouchableOpacity>
+          />
         </View>
       </View>
     </Modal>
@@ -138,124 +122,27 @@ export default function ConfirmCashModal({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    backgroundColor: C.scrim,
     justifyContent: "center",
     alignItems: "center",
-    padding: 24,
+    padding: S.xl,
   },
   box: {
     width: "100%",
-    maxWidth: 340,
-    backgroundColor: "#ffffff",
-    borderRadius: 22,
-    padding: 22,
-    alignItems: "center",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.18,
-    shadowRadius: 20,
-    elevation: 12,
+    maxWidth: 360,
+    backgroundColor: C.surface,
+    borderRadius: R.sheet,
+    padding: S.xl,
+    gap: S.md,
+    ...E.e3,
   },
-  iconCircle: {
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-    backgroundColor: "#f0fdf4",
-    borderWidth: 1.5,
-    borderColor: "#bbf7d0",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 14,
+  title: { marginTop: S.xs },
+  amount: {
+    backgroundColor: C.sunken,
+    borderRadius: R.field,
+    paddingVertical: S.md,
+    paddingHorizontal: S.lg,
+    gap: 2,
   },
-  title: {
-    fontSize: 17,
-    fontWeight: "800",
-    color: INK,
-    textAlign: "center",
-    marginBottom: 6,
-  },
-  desc: {
-    fontSize: 13.5,
-    color: SUB,
-    textAlign: "center",
-    lineHeight: 20,
-    marginBottom: 14,
-  },
-  codeHighlight: {
-    fontWeight: "800",
-    color: INK,
-  },
-  amountPill: {
-    width: "100%",
-    backgroundColor: "#fff7ed",
-    borderWidth: 1,
-    borderColor: "#fed7aa",
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    alignItems: "center",
-    marginBottom: 14,
-  },
-  amountLabel: {
-    fontSize: 11.5,
-    color: "#9a3412",
-    fontWeight: "600",
-  },
-  amountVal: {
-    fontSize: 20,
-    fontWeight: "900",
-    color: BRAND,
-    marginTop: 2,
-  },
-  errorBox: {
-    width: "100%",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: "#fef2f2",
-    borderWidth: 1,
-    borderColor: "#fecaca",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 14,
-  },
-  errorText: {
-    flex: 1,
-    fontSize: 12,
-    color: "#dc2626",
-    fontWeight: "600",
-  },
-  btnRow: {
-    flexDirection: "row",
-    gap: 10,
-    width: "100%",
-  },
-  cancelBtn: {
-    flex: 1,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: "#f1f5f9",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  cancelText: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#475569",
-  },
-  confirmBtn: {
-    flex: 1.3,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: GREEN,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-  },
-  confirmText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#ffffff",
-  },
+  slide: { marginTop: S.xs },
 });

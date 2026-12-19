@@ -92,6 +92,7 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -3022,6 +3023,7 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         b.repairFee(serviceFee);
         b.isTowing(!isDeclinedQuote
                 && ("TOW".equalsIgnoreCase(r.getQuoteType()) || (r.getTowingFee() != null && r.getTowingFee() > 0)));
+        applyCommission(b, r, totalAmount);
 
         List<String> photos = photosMap.get(r.getId());
         b.photos(photos != null ? photos : Collections.emptyList());
@@ -3036,6 +3038,35 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         b.estimatedCompletionAt(r.getEstimatedCompletionAt());
 
         return b.build();
+    }
+
+    private static final Set<RescueStatus> COMMISSION_VISIBLE_STATUSES = EnumSet.of(
+            RescueStatus.COMPLETED, RescueStatus.AWAITING_PAYMENT, RescueStatus.PAID, RescueStatus.RATED);
+
+    /**
+     * Gắn phí sử dụng ứng dụng vào response. {@code commission_rate} đang lưu lẫn 2 đơn vị
+     * (0.150 khi nhận đơn / payOS, 15.000 khi thu tiền mặt) nên quy đổi về phần trăm ở đây.
+     * Đã PAID thì lấy đúng số đã trừ ví; chưa PAID thì tính dự kiến trên tổng giá trị đơn.
+     */
+    static void applyCommission(RescueRequestResponse.RescueRequestResponseBuilder b, RescueRequest r, long orderValue) {
+        if (!COMMISSION_VISIBLE_STATUSES.contains(r.getStatus())) {
+            return;
+        }
+        double rawRate = 15.0;
+        if (r.getCommissionRate() != null && r.getCommissionRate().signum() > 0) {
+            rawRate = r.getCommissionRate().doubleValue();
+        } else if (r.getGarage() != null && r.getGarage().getCommissionRate() != null
+                && r.getGarage().getCommissionRate().signum() > 0) {
+            rawRate = r.getGarage().getCommissionRate().doubleValue();
+        }
+        double percent = rawRate <= 1.0 ? rawRate * 100 : rawRate;
+        boolean settled = r.getStatus() == RescueStatus.PAID || r.getStatus() == RescueStatus.RATED;
+        long commission = settled && r.getCommissionAmount() != null
+                ? r.getCommissionAmount()
+                : Math.round(orderValue * percent / 100);
+        b.commissionPercent(BigDecimal.valueOf(percent).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros());
+        b.commissionAmount(commission);
+        b.garageNetAmount(Math.max(0L, orderValue - commission));
     }
 
     private static BigDecimal avgOf(Double avgStars, Long cnt) {

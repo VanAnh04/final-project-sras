@@ -729,77 +729,11 @@ export default function RescueTrackingScreen() {
   }, [data?.repairItems, data?.status, data?.quoteType, data?.isTowing]);
 
   const totalPendingAmount = useMemo(() => {
-    return pendingItems.reduce((sum, item) => sum + (item.price || 0), 0);
+    return pendingItems.reduce(
+      (sum, item) => sum + (item.amount != null ? item.amount : (item.price || 0) * (item.quantity || 1)),
+      0
+    );
   }, [pendingItems]);
-
-  // Modal xác nhận khách duyệt / từ chối phụ tùng phát sinh
-  const [confirmItemModal, setConfirmItemModal] = useState<{
-    visible: boolean;
-    type: 'APPROVE' | 'REJECT';
-    isBatch: boolean;
-    item?: any;
-    title: string;
-    message: string;
-    amount: number;
-  }>({
-    visible: false,
-    type: 'APPROVE',
-    isBatch: true,
-    title: '',
-    message: '',
-    amount: 0,
-  });
-  const [submittingItemConfirm, setSubmittingItemConfirm] = useState(false);
-
-  const openApproveAllModal = () => {
-    setConfirmItemModal({
-      visible: true,
-      type: 'APPROVE',
-      isBatch: true,
-      title: 'Đồng ý toàn bộ phát sinh',
-      message: `Bạn xác nhận đồng ý làm toàn bộ ${pendingItems.length} hạng mục phát sinh tại garage với tổng chi phí +${formatVnd(totalPendingAmount)}? Chi phí sẽ được cộng vào hóa đơn sau khi gara hoàn tất.`,
-      amount: totalPendingAmount,
-    });
-  };
-
-  const openRejectAllModal = () => {
-    setConfirmItemModal({
-      visible: true,
-      type: 'REJECT',
-      isBatch: true,
-      title: 'Từ chối toàn bộ phát sinh',
-      message: `Bạn có chắc chắn KHÔNG muốn thực hiện các hạng mục phát sinh này (+${formatVnd(totalPendingAmount)})? Garage sẽ giữ nguyên linh kiện cũ và không tính chi phí này.`,
-      amount: totalPendingAmount,
-    });
-  };
-
-  const handleConfirmItemModalAction = async () => {
-    try {
-      setSubmittingItemConfirm(true);
-      if (confirmItemModal.isBatch) {
-        if (confirmItemModal.type === 'APPROVE') {
-          const updated = await rescueApi.approveAllRepairItems(requestId);
-          if (updated) setData(updated);
-        } else {
-          const updated = await rescueApi.rejectAllRepairItems(requestId);
-          if (updated) setData(updated);
-        }
-      } else if (confirmItemModal.item) {
-        if (confirmItemModal.type === 'APPROVE') {
-          const updated = await rescueApi.approveRepairItem(requestId, confirmItemModal.item.id);
-          if (updated) setData(updated);
-        } else {
-          const updated = await rescueApi.rejectRepairItem(requestId, confirmItemModal.item.id);
-          if (updated) setData(updated);
-        }
-      }
-      setConfirmItemModal((prev) => ({ ...prev, visible: false }));
-    } catch (e: any) {
-      Alert.alert('Lỗi', e?.response?.data?.message || 'Không thể thực hiện thao tác lúc này.');
-    } finally {
-      setSubmittingItemConfirm(false);
-    }
-  };
 
   const resolvedGarageItems = useMemo(() => {
     const isAtGarageFlow =
@@ -1783,6 +1717,29 @@ export default function RescueTrackingScreen() {
                 />
               ) : null}
 
+              {/* Gara báo giá phát sinh tại xưởng (tổng ≥ 500.000đ) — duyệt ở màn riêng giống báo giá tại chỗ */}
+              {pendingItems.length > 0 && (
+                <>
+                  <Notice
+                    tone="warning"
+                    icon={AlertTriangle}
+                    title={`Gara đề xuất làm thêm ${pendingItems.length} hạng mục · +${formatVnd(totalPendingAmount)}`}
+                  >
+                    Gara chỉ làm thêm khi bạn đồng ý.
+                  </Notice>
+                  <Button
+                    label="Xem & duyệt báo giá phát sinh"
+                    icon={FileText}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/customer/garage-extra-quote',
+                        params: { id: String(requestId) },
+                      })
+                    }
+                  />
+                </>
+              )}
+
               {/* Thợ cứu hộ trực tiếp xử lý */}
               {data.staff ? (
                 <PeerCard
@@ -1844,55 +1801,6 @@ export default function RescueTrackingScreen() {
               )}
 
               {/* ds-ignore-start: luồng kéo xe giữ nguyên */}
-              {/* PHỤ TÙNG PHÁT SINH CẦN DUYỆT TẠI GARAGE (TỔNG CÁC DỊCH VỤ ≥ 500.000đ) */}
-              {pendingItems.length > 0 && (
-                <View style={styles.pendingPackageBox}>
-                  <View style={styles.pendingItemHeader}>
-                    <AlertTriangle size={18} color="#b45309" />
-                    <Text style={styles.pendingItemHeadText}>Gara đề xuất thêm hạng mục, cần bạn duyệt</Text>
-                  </View>
-                  <Text style={styles.pendingItemSub}>
-                    Gara kiểm tra thực tế và phát hiện cần làm các hạng mục sau (Tổng chi phí ≥ 500.000đ):
-                  </Text>
-
-                  <View style={styles.pendingPackageTable}>
-                    {pendingItems.map((item, idx) => (
-                      <View key={item.id} style={[styles.pendingPackageRow, idx > 0 && styles.pendingPackageRowBorder]}>
-                        <View style={{ flex: 1, paddingRight: 8 }}>
-                          <Text style={styles.pendingPackageItemName}>• {item.name}</Text>
-                          {item.note ? <Text style={styles.pendingPackageItemNote}>{item.note}</Text> : null}
-                        </View>
-                        <Text style={styles.pendingPackageItemPrice}>+{formatVnd(item.price)}</Text>
-                      </View>
-                    ))}
-
-                    <View style={styles.pendingPackageTotalRow}>
-                      <Text style={styles.pendingPackageTotalLabel}>Tổng phát sinh đề xuất:</Text>
-                      <Text style={styles.pendingPackageTotalVal}>+{formatVnd(totalPendingAmount)}</Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.pendingItemBtnRow}>
-                    <TouchableOpacity
-                      style={styles.pendingItemRejectBtn}
-                      onPress={openRejectAllModal}
-                      disabled={submittingItemConfirm}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.pendingItemRejectText}>Từ chối toàn bộ</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.pendingItemApproveBtn}
-                      onPress={openApproveAllModal}
-                      disabled={submittingItemConfirm}
-                      activeOpacity={0.88}
-                    >
-                      <Text style={styles.pendingItemApproveText}>Đồng ý toàn bộ (+{formatVnd(totalPendingAmount)})</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-
               {/* CÁC PHỤ TÙNG PHÁT SINH TẠI GARAGE ĐÃ XỬ LÝ */}
               {resolvedGarageItems.length > 0 && (
                 <View style={styles.resolvedItemsContainer}>
@@ -2244,105 +2152,6 @@ export default function RescueTrackingScreen() {
                 resizeMode="contain"
               />
             ) : null}
-          </View>
-        </View>
-      </Modal>
-
-      {/* ── MODAL KHÁCH XÁC NHẬN ĐỒNG Ý / TỪ CHỐI PHỤ TÙNG PHÁT SINH ── */}
-      <Modal
-        visible={confirmItemModal.visible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          if (!submittingItemConfirm) {
-            setConfirmItemModal((prev) => ({ ...prev, visible: false }));
-          }
-        }}
-      >
-        <View style={styles.confirmModalOverlay}>
-          <View style={styles.confirmModalBox}>
-            <TouchableOpacity
-              style={styles.confirmModalCloseBtn}
-              onPress={() => setConfirmItemModal((prev) => ({ ...prev, visible: false }))}
-              disabled={submittingItemConfirm}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              activeOpacity={0.7}
-            >
-              <X size={20} color="#64748B" />
-            </TouchableOpacity>
-
-            <View
-              style={[
-                styles.confirmModalIconCircle,
-                confirmItemModal.type === 'APPROVE'
-                  ? { backgroundColor: '#DCFCE7', borderColor: '#BBF7D0' }
-                  : { backgroundColor: '#FEE2E2', borderColor: '#FECACA' },
-              ]}
-            >
-              {confirmItemModal.type === 'APPROVE' ? (
-                <CheckCircle2 size={36} color="#16A34A" />
-              ) : (
-                <AlertTriangle size={36} color="#DC2626" />
-              )}
-            </View>
-
-            <Text style={styles.confirmModalTitleText}>{confirmItemModal.title}</Text>
-            <Text style={styles.confirmModalDescText}>{confirmItemModal.message}</Text>
-
-            <View
-              style={[
-                styles.confirmModalSummaryCard,
-                confirmItemModal.type === 'APPROVE'
-                  ? { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }
-                  : { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
-              ]}
-            >
-              <Text style={styles.confirmModalSummaryLabel}>
-                {confirmItemModal.type === 'APPROVE' ? 'Số tiền cộng vào hóa đơn:' : 'Chi phí không tính:'}
-              </Text>
-              <Text
-                style={[
-                  styles.confirmModalSummaryPrice,
-                  { color: confirmItemModal.type === 'APPROVE' ? '#16A34A' : '#DC2626' },
-                ]}
-              >
-                {confirmItemModal.type === 'APPROVE'
-                  ? `+${formatVnd(confirmItemModal.amount)}`
-                  : '0 đ (Đã hủy)'}
-              </Text>
-            </View>
-
-            <View style={styles.confirmModalActionsRow}>
-              <TouchableOpacity
-                style={styles.confirmModalSecondaryBtn}
-                onPress={() => setConfirmItemModal((prev) => ({ ...prev, visible: false }))}
-                disabled={submittingItemConfirm}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.confirmModalSecondaryBtnText}>Suy nghĩ lại</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.confirmModalPrimaryBtn,
-                  confirmItemModal.type === 'APPROVE'
-                    ? { backgroundColor: BRAND }
-                    : { backgroundColor: '#DC2626' },
-                  submittingItemConfirm && { opacity: 0.7 },
-                ]}
-                onPress={handleConfirmItemModalAction}
-                disabled={submittingItemConfirm}
-                activeOpacity={0.88}
-              >
-                {submittingItemConfirm ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.confirmModalPrimaryBtnText}>
-                    {confirmItemModal.type === 'APPROVE' ? 'Xác nhận đồng ý' : 'Xác nhận từ chối'}
-                  </Text>
-                )}
-              </TouchableOpacity>
-            </View>
           </View>
         </View>
       </Modal>
@@ -3251,120 +3060,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#FFFFFF',
   },
-  // ── PENDING ITEMS PACKAGE APPROVAL ──
-  pendingPackageBox: {
-    backgroundColor: '#fffbeb',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1.5,
-    borderColor: '#fde68a',
-    marginTop: 10,
-  },
-  pendingPackageTable: {
-    backgroundColor: '#ffffff',
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: '#fef3c7',
-    marginBottom: 10,
-  },
-  pendingPackageRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 6,
-  },
-  pendingPackageRowBorder: {
-    borderTopWidth: 1,
-    borderTopColor: '#fef3c7',
-  },
-  pendingPackageItemName: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#0f172a',
-  },
-  pendingPackageItemNote: {
-    fontSize: 11.5,
-    color: '#64748b',
-    marginTop: 2,
-    paddingLeft: 8,
-    fontStyle: 'italic',
-  },
-  pendingPackageItemPrice: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#b45309',
-    fontVariant: ['tabular-nums'],
-  },
-  pendingPackageTotalRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    borderTopWidth: 1.5,
-    borderTopColor: '#fde68a',
-    marginTop: 6,
-    paddingTop: 8,
-  },
-  pendingPackageTotalLabel: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#92400e',
-  },
-  pendingPackageTotalVal: {
-    fontSize: 15,
-    fontWeight: '900',
-    color: '#ea580c',
-    fontVariant: ['tabular-nums'],
-  },
-  pendingItemHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 6,
-  },
-  pendingItemHeadText: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#b45309',
-  },
-  pendingItemSub: {
-    fontSize: 12,
-    color: '#92400e',
-    marginBottom: 8,
-    lineHeight: 16,
-  },
-  pendingItemBtnRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  pendingItemRejectBtn: {
-    flex: 1,
-    height: 48,
-    borderRadius: 10,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#fca5a5',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  pendingItemRejectText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#dc2626',
-  },
-  pendingItemApproveBtn: {
-    flex: 1.6,
-    height: 48,
-    borderRadius: 10,
-    backgroundColor: '#16a34a',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  pendingItemApproveText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#ffffff',
-  },
   // ── RESOLVED GARAGE ITEMS STYLES ──
   resolvedItemsContainer: {
     backgroundColor: '#F8FAFC',
@@ -3477,111 +3172,6 @@ const styles = StyleSheet.create({
     width: '100%',
     height: 260,
     backgroundColor: '#0F172A',
-  },
-  // ── CONFIRM PENDING ITEM MODAL STYLES ──
-  confirmModalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  confirmModalBox: {
-    width: '100%',
-    maxWidth: 360,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    padding: 22,
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    elevation: 8,
-    position: 'relative',
-  },
-  confirmModalCloseBtn: {
-    position: 'absolute',
-    top: 14,
-    right: 14,
-    zIndex: 10,
-    padding: 6,
-    borderRadius: 20,
-    backgroundColor: '#F1F5F9',
-  },
-  confirmModalIconCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  confirmModalTitleText: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: '#0F172A',
-    textAlign: 'center',
-    marginBottom: 8,
-  },
-  confirmModalDescText: {
-    fontSize: 13,
-    color: '#475569',
-    textAlign: 'center',
-    lineHeight: 19,
-    marginBottom: 16,
-  },
-  confirmModalSummaryCard: {
-    width: '100%',
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 18,
-  },
-  confirmModalSummaryLabel: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  confirmModalSummaryPrice: {
-    fontSize: 15,
-    fontWeight: '900',
-    fontVariant: ['tabular-nums'],
-  },
-  confirmModalActionsRow: {
-    flexDirection: 'row',
-    gap: 10,
-    width: '100%',
-  },
-  confirmModalSecondaryBtn: {
-    flex: 1,
-    height: 44,
-    backgroundColor: '#F1F5F9',
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  confirmModalSecondaryBtnText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#475569',
-  },
-  confirmModalPrimaryBtn: {
-    flex: 1.4,
-    height: 44,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  confirmModalPrimaryBtnText: {
-    fontSize: 13.5,
-    fontWeight: '800',
-    color: '#FFFFFF',
   },
   // ds-ignore-end
   // ── IN-APP GARAGE NAVIGATION MODAL STYLES ──

@@ -126,6 +126,11 @@ export interface RescueRequestDto {
   towingFee?: number;
   serviceFee?: number;
   minPayableAmount?: number;
+  /** Phí sử dụng ứng dụng — chỉ có khi chuyến đã xong (COMPLETED → RATED); trước PAID là số dự kiến. */
+  commissionPercent?: number | null;
+  commissionAmount?: number | null;
+  /** Tổng giá trị đơn (gồm cọc) − phí sử dụng ứng dụng. */
+  garageNetAmount?: number | null;
   repairItems?: RescueRequestItemDto[];
   quoteStatus?: 'PENDING' | 'ACCEPTED' | 'APPROVED' | 'DECLINED';
   quoteType?: 'ONSITE' | 'TOW' | string;

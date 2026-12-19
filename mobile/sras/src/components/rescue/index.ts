@@ -1,4 +1,4 @@
-// Component dùng chung cho luồng cứu hộ của khách — quy tắc: docs/design-system.md.
+// Component dùng chung cho luồng cứu hộ (khách + thợ cứu hộ) — quy tắc: docs/design-system.md.
 export { Txt } from './Txt';
 export { Button } from './Button';
 export { StepHeader, rescueStepTotal } from './StepHeader';
@@ -10,3 +10,8 @@ export { StatusHero } from './StatusHero';
 export { PeerCard, ContactActions } from './PeerCard';
 export { FeeBreakdown, MoneyRow, type MoneyLine } from './FeeBreakdown';
 export { SegmentedControl, StarRow } from './SegmentedControl';
+// Khối dựng cho luồng của thợ cứu hộ (design-system §12).
+export { TripProgress } from './TripProgress';
+export { JobSheet } from './JobSheet';
+export { SectionHeader, KeyValueRow, QuantityStepper } from './Rows';
+export { Dialog } from './Dialog';

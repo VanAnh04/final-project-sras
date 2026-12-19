@@ -169,7 +169,7 @@ CANONICAL_MANUAL_FAULTS = [
         "vehicle_type": "MOTORBIKE",
         "category": "Sổ tay Xe Tay Côn - Lốp & Bánh xe",
         "symptom": "Lốp xe bị thủng, xẹp hơi, cán đinh, tay lái bị rung lắc hoặc đảo khi di chuyển",
-        "diagnosed_issue": "Lốp xe không săm (tubeless) bị dị vật đâm thủng hoặc hở chân van hơi, áp suất lốp bị sụt giảm đột ngột.",
+        "diagnosed_issue": "Lốp xe không săm bị dị vật đâm thủng hoặc hở chân van hơi, áp suất lốp bị sụt giảm đột ngột.",
         "suggested_issue_type": "FLAT_TIRE",
         "suggested_service": "Vá lốp xe máy lưu động (vá dùi khẩn cấp hoặc vá nấm)",
         "severity": "CANH_BAO",

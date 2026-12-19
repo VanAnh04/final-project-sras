@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
-  Text,
   StyleSheet,
   ScrollView,
-  TouchableOpacity,
+  Pressable,
   StatusBar,
   Alert,
   ActivityIndicator,
@@ -13,57 +12,83 @@ import {
   Image,
   Modal,
   TextInput,
+  useWindowDimensions,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import {
   Phone,
   MapPin,
   Truck,
-  Car,
   ChevronRight,
   ChevronLeft,
   Camera,
   X,
-  Calendar,
-  Filter,
-  RotateCcw,
   Clock,
-  CreditCard,
-  AlertCircle,
   Search,
-  User,
-  CheckCircle2,
-  DollarSign,
+  SearchX,
+  SlidersHorizontal,
+  UserPlus,
+  Inbox,
+  ClipboardList,
+  History,
+  ShieldCheck,
+  ShieldAlert,
+  Wallet,
 } from 'lucide-react-native';
 import { garageApi, GarageStaffDto, RescueVehicleDto } from '../../api/garageApi';
 import { RescueRequestDto, RescueStatus } from '../../api/rescueApi';
 import { resolveFileUrl } from '../../api/axiosClient';
 import AssignStaffModal from '../../components/AssignStaffModal';
 import { useGarageOrders } from '../../contexts/GarageOrdersContext';
+import {
+  Button,
+  EmptyState,
+  KeyValueRow,
+  Notice,
+  OptionChip,
+  SegmentedControl,
+  Skeleton,
+  StatusPill,
+  Txt,
+} from '@/components/rescue';
+import { C, E, HIT, INPUT_TEXT, LAYOUT, MAX_FONT_SCALE, R, S, type Tone } from '@/theme/tokens';
+import { rescueStatusShort } from '@/utils/rescueStatus';
+import { formatVnd as formatVndDs } from '@/utils/rescueFee';
+
+// Màn Đơn cứu hộ của chủ gara — quy tắc giao diện: docs/design-system.md.
+// Câu hỏi của màn: "Đơn nào đang cần tôi xử lý ngay?"
+//  - Chờ nhận: gara có đủ thợ / xe / ví để nhận không, và các yêu cầu mới.
+//  - Đang xử lý: đơn chưa gán thợ lên trước mắt (lọc theo chặng), mỗi đơn một trạng thái.
+//  - Đã xử lý: doanh thu theo bộ lọc là con số lớn nhất, kèm danh sách đơn.
 
 const VEHICLE_LABEL: Record<string, string> = { CAR: 'Ô tô', MOTORBIKE: 'Xe máy' };
 const STATUS_LABEL: Record<string, string> = {
-  ACCEPTED: 'Đã nhận · chờ gán nhân viên',
-  ASSIGNED: 'Đã gán nhân viên · chờ xuất phát',
-  EN_ROUTE: 'Nhân viên đang tới hiện trường',
-  ARRIVED: 'Nhân viên đã đến nơi',
-  DIAGNOSED: 'Đã kiểm tra · chờ duyệt báo giá',
-  REPAIRING_ONSITE: 'Đang sửa chữa tại chỗ',
-  TOW_TO_GARAGE: 'Đã về xưởng · Đang sửa chữa',
-  TOWING: 'Đang kéo xe về xưởng',
+  ACCEPTED: 'Chờ gán thợ',
+  ASSIGNED: 'Đã gán thợ · chờ xuất phát',
+  EN_ROUTE: 'Thợ đang tới',
+  ARRIVED: 'Thợ đã đến nơi',
+  DIAGNOSED: 'Chờ khách duyệt báo giá',
+  REPAIRING_ONSITE: 'Đang sửa tại chỗ',
+  TOW_TO_GARAGE: 'Đang sửa tại gara',
+  TOWING: 'Đang kéo xe về gara',
   AWAITING_PAYMENT: 'Chờ thanh toán',
   COMPLETED: 'Chờ thanh toán',
   PAID: 'Đã thanh toán',
   RATED: 'Đã hoàn tất & đánh giá',
-  CANCELLED: 'Đã huỷ',
+  CANCELLED: 'Đã hủy',
   DECLINED: 'Đã từ chối',
 };
 
-const formatVnd = (num?: number) => {
-  if (!num) return '0 đ';
-  return num.toLocaleString('vi-VN') + ' đ';
-};
+/** Tone trạng thái phía chủ gara: theo §2.3, riêng ACCEPTED là việc chủ gara phải làm (gán thợ) → warning. */
+const statusToneOf = (status: RescueStatus): Tone =>
+  status === 'ACCEPTED' ? 'warning' : rescueStatusShort(status)?.tone ?? 'neutral';
+
+/** Tổng giá trị đơn (gồm cọc) = thực nhận + phí ứng dụng; null khi backend chưa trả (chuyến chưa xong). */
+const orderValueOf = (req: RescueRequestDto): number | null =>
+  req.commissionAmount != null && req.garageNetAmount != null ? req.garageNetAmount + req.commissionAmount : null;
+
+const formatVnd = (num?: number) => formatVndDs(num || 0);
 
 const formatDateTime = (iso?: string) => {
   if (!iso) return '';
@@ -84,20 +109,20 @@ const formatDateOnly = (d: Date) => {
   return `${dd}/${MM}/${yyyy}`;
 };
 
-const getHistoryStatusBadge = (status: RescueStatus) => {
+const getHistoryStatusBadge = (status: RescueStatus): { tone: Tone; label: string } => {
   if (status === 'PAID' || status === 'RATED') {
-    return { bg: '#ecfdf5', text: '#059669', label: status === 'RATED' ? 'Đã hoàn tất & đánh giá' : 'Đã hoàn tất' };
+    return { tone: 'positive', label: status === 'RATED' ? 'Hoàn tất · đã đánh giá' : 'Đã hoàn tất' };
   }
   if (status === 'COMPLETED' || status === 'AWAITING_PAYMENT') {
-    return { bg: '#fff7ed', text: '#ea580c', label: 'Chờ thanh toán' };
+    return { tone: 'warning', label: 'Chờ thanh toán' };
   }
   if (status === 'CANCELLED') {
-    return { bg: '#fef2f2', text: '#dc2626', label: 'Đã huỷ' };
+    return { tone: 'negative', label: 'Đã hủy' };
   }
   if (status === 'DECLINED') {
-    return { bg: '#f1f5f9', text: '#64748b', label: 'Đã từ chối' };
+    return { tone: 'negative', label: 'Đã từ chối' };
   }
-  return { bg: '#fff7ed', text: '#ea580c', label: STATUS_LABEL[status] || status };
+  return { tone: statusToneOf(status), label: STATUS_LABEL[status] || status };
 };
 
 type DateFilter = 'ALL' | 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM';
@@ -118,25 +143,29 @@ const DATE_OPTIONS: { key: DateFilter; label: string }[] = [
 const STATUS_OPTIONS: { key: HistoryStatusFilter; label: string }[] = [
   { key: 'ALL', label: 'Tất cả' },
   { key: 'DONE', label: 'Hoàn thành' },
-  { key: 'CANCELLED', label: 'Đã huỷ' },
+  { key: 'CANCELLED', label: 'Đã hủy' },
   { key: 'DECLINED', label: 'Từ chối' },
 ];
 
 const VEHICLE_FILTER_OPTIONS: { key: VehicleTypeFilter; label: string }[] = [
   { key: 'ALL', label: 'Tất cả' },
-  { key: 'CAR', label: '🚗 Ô tô' },
-  { key: 'MOTORBIKE', label: '🛵 Xe máy' },
+  { key: 'CAR', label: 'Ô tô' },
+  { key: 'MOTORBIKE', label: 'Xe máy' },
 ];
 
 const PAYMENT_FILTER_OPTIONS: { key: PaymentMethodFilter; label: string }[] = [
   { key: 'ALL', label: 'Tất cả' },
-  { key: 'BANK_TRANSFER', label: 'Chuyển khoản (PayOS)' },
+  { key: 'BANK_TRANSFER', label: 'Chuyển khoản (QR)' },
   { key: 'CASH', label: 'Tiền mặt' },
 ];
 
+type OrdersTab = 'offers' | 'active' | 'history';
+
 export default function GarageOrdersScreen() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<'offers' | 'active' | 'history'>('offers');
+  const insets = useSafeAreaInsets();
+  const { height: winHeight } = useWindowDimensions();
+  const [activeTab, setActiveTab] = useState<OrdersTab>('offers');
   const [searchText, setSearchText] = useState('');
 
   // Lọc tab "Đang xử lý"
@@ -203,6 +232,10 @@ export default function GarageOrdersScreen() {
     paymentMethodFilter !== 'ALL' ||
     staffFilter !== 'ALL';
 
+  const activeFilterCount = [dateFilter, historyStatusFilter, vehicleTypeFilter, paymentMethodFilter, staffFilter].filter(
+    (f) => f !== 'ALL',
+  ).length;
+
   const getDateFilterLabel = (d: DateFilter) => {
     if (d === 'TODAY') return 'Hôm nay';
     if (d === 'WEEK') return '7 ngày qua';
@@ -213,7 +246,7 @@ export default function GarageOrdersScreen() {
 
   const getStatusFilterLabel = (s: HistoryStatusFilter) => {
     if (s === 'DONE') return 'Hoàn thành';
-    if (s === 'CANCELLED') return 'Đã huỷ';
+    if (s === 'CANCELLED') return 'Đã hủy';
     if (s === 'DECLINED') return 'Từ chối';
     return '';
   };
@@ -349,7 +382,7 @@ export default function GarageOrdersScreen() {
     if (freeStaffCount <= 0) {
       Alert.alert(
         'Chưa thể nhận đơn',
-        'Gara hiện không có nhân viên nào đang ở trạng thái sẵn sàng (rảnh). Vui lòng đợi nhân viên hoàn thành ca hiện tại.'
+        'Gara hiện không có thợ cứu hộ nào đang rảnh. Vui lòng đợi thợ hoàn thành đơn hiện tại.'
       );
       return;
     }
@@ -358,13 +391,13 @@ export default function GarageOrdersScreen() {
     if (freeVehicleCount <= 0) {
       Alert.alert(
         'Chưa thể nhận đơn',
-        'Gara hiện không có xe cứu hộ nào đang ở trạng thái sẵn sàng (rảnh). Vui lòng đợi xe hoàn thành ca hiện tại.'
+        'Gara hiện không có xe cứu hộ nào đang rảnh. Vui lòng đợi xe hoàn thành đơn hiện tại.'
       );
       return;
     }
 
-    Alert.alert('Nhận yêu cầu?', 'Bạn sẽ nhận đơn cứu hộ này và cần gán nhân viên ngay sau đó.', [
-      { text: 'Huỷ', style: 'cancel' },
+    Alert.alert('Nhận yêu cầu?', 'Bạn sẽ nhận đơn cứu hộ này và cần gán thợ ngay sau đó.', [
+      { text: 'Hủy', style: 'cancel' },
       {
         text: 'Nhận ngay',
         onPress: async () => {
@@ -517,485 +550,489 @@ export default function GarageOrdersScreen() {
   // Tính tổng doanh thu hoàn tất theo kết quả lọc
   const totalFilteredHistoryRevenue = filteredHistory.reduce((acc, req) => {
     if (req.status === 'PAID' || req.status === 'RATED') {
-      const amt =
+      // Ưu tiên tổng giá trị đơn (gồm cọc) để khớp với phí ứng dụng & số thực nhận
+      const amt = orderValueOf(req) ?? (
         req.totalAmount && req.totalAmount > 0
           ? req.totalAmount
-          : (req.rescueFee || 0) + (req.towingFee || 0) + (req.serviceFee || 0);
+          : (req.rescueFee || 0) + (req.towingFee || 0) + (req.serviceFee || 0));
       return acc + amt;
     }
     return acc;
   }, 0);
 
+  // Tổng phí sử dụng ứng dụng & số thực nhận của các đơn đã thanh toán trong kết quả lọc
+  const filteredSettled = filteredHistory.filter(
+    (req) => (req.status === 'PAID' || req.status === 'RATED') && req.commissionAmount != null && req.garageNetAmount != null
+  );
+  const totalFilteredCommission = filteredSettled.reduce((acc, req) => acc + (req.commissionAmount || 0), 0);
+  const totalFilteredNet = filteredSettled.reduce((acc, req) => acc + (req.garageNetAmount || 0), 0);
+
   const list = activeTab === 'offers' ? filteredOffers : activeTab === 'active' ? filteredActive : filteredHistory;
+
+  // ─── Phần hiển thị ─────────────────────────────────────────────────────────
+
+  const sourceCount = activeTab === 'offers' ? offers.length : activeTab === 'active' ? active.length : history.length;
+  const hasSearch = !!searchText.trim();
+
+  // Bỏ tìm kiếm + bộ lọc của tab đang xem (chỉ đổi state lọc, không gọi lại API).
+  const clearFiltersOfTab = () => {
+    setSearchText('');
+    if (activeTab === 'active') setActiveStageFilter('ALL');
+    if (activeTab === 'history') resetFilter();
+  };
+
+  const stageCounts: Record<ActiveStageFilter, number> = {
+    ALL: active.length,
+    NEED_ASSIGN: active.filter((r) => r.status === 'ACCEPTED').length,
+    EN_ROUTE: active.filter((r) => r.status === 'ASSIGNED' || r.status === 'EN_ROUTE' || r.status === 'ARRIVED').length,
+    IN_PROGRESS: active.filter(
+      (r) => r.status === 'DIAGNOSED' || r.status === 'REPAIRING_ONSITE' || r.status === 'TOW_TO_GARAGE' || r.status === 'TOWING',
+    ).length,
+    AWAITING_PAY: active.filter((r) => r.status === 'AWAITING_PAYMENT' || r.status === 'COMPLETED').length,
+  };
+
+  const STAGE_CHIPS: { key: ActiveStageFilter; label: string }[] = [
+    { key: 'ALL', label: 'Tất cả' },
+    { key: 'NEED_ASSIGN', label: 'Chưa gán thợ' },
+    { key: 'EN_ROUTE', label: 'Đang di chuyển' },
+    { key: 'IN_PROGRESS', label: 'Đang sửa / kéo' },
+    { key: 'AWAITING_PAY', label: 'Chờ thanh toán' },
+  ];
+
+  const HISTORY_QUICK_CHIPS: { label: string; selected: boolean; onPress: () => void }[] = [
+    { label: 'Hôm nay', selected: dateFilter === 'TODAY', onPress: () => setDateFilter(dateFilter === 'TODAY' ? 'ALL' : 'TODAY') },
+    { label: '7 ngày qua', selected: dateFilter === 'WEEK', onPress: () => setDateFilter(dateFilter === 'WEEK' ? 'ALL' : 'WEEK') },
+    { label: 'Tháng này', selected: dateFilter === 'MONTH', onPress: () => setDateFilter(dateFilter === 'MONTH' ? 'ALL' : 'MONTH') },
+    {
+      label: 'Hoàn thành',
+      selected: historyStatusFilter === 'DONE',
+      onPress: () => setHistoryStatusFilter(historyStatusFilter === 'DONE' ? 'ALL' : 'DONE'),
+    },
+    {
+      label: 'Đã hủy',
+      selected: historyStatusFilter === 'CANCELLED',
+      onPress: () => setHistoryStatusFilter(historyStatusFilter === 'CANCELLED' ? 'ALL' : 'CANCELLED'),
+    },
+    {
+      label: 'Ô tô',
+      selected: vehicleTypeFilter === 'CAR',
+      onPress: () => setVehicleTypeFilter(vehicleTypeFilter === 'CAR' ? 'ALL' : 'CAR'),
+    },
+    {
+      label: 'Xe máy',
+      selected: vehicleTypeFilter === 'MOTORBIKE',
+      onPress: () => setVehicleTypeFilter(vehicleTypeFilter === 'MOTORBIKE' ? 'ALL' : 'MOTORBIKE'),
+    },
+  ];
+
+  /** Khối "gara có nhận đơn được không" ở đầu tab Chờ nhận. */
+  const renderReadiness = () => {
+    if (!isDataLoaded) {
+      if (staticLoading) {
+        return (
+          <View style={styles.readinessLoading} accessibilityLiveRegion="polite">
+            <ActivityIndicator size="small" color={C.accent} />
+            <Txt variant="meta" tone="muted">Đang kiểm tra thợ, xe cứu hộ và ví…</Txt>
+          </View>
+        );
+      }
+      return (
+        <Notice tone="neutral" title="Chưa tải được dữ liệu ví gara">
+          Kéo xuống để tải lại trước khi nhận đơn.
+        </Notice>
+      );
+    }
+    const resources = `${freeStaffCount} thợ rảnh · ${freeVehicleCount} xe cứu hộ rảnh`;
+    if (isReadyToAccept) {
+      return (
+        <Notice tone="positive" icon={ShieldCheck} title="Sẵn sàng nhận đơn">
+          {`${resources} · Ví ${formatVnd(creditBalance)}`}
+        </Notice>
+      );
+    }
+    if (!isWalletEligible) {
+      return (
+        <Notice
+          tone="warning"
+          icon={Wallet}
+          title="Ví cần tối thiểu 500.000đ để nhận đơn"
+          action={{ label: 'Nạp tiền', onPress: () => router.push('/garage-owner/wallet' as any) }}
+        >
+          {`Số dư hiện tại ${formatVnd(creditBalance)}. Nạp thêm để nhận yêu cầu mới.`}
+        </Notice>
+      );
+    }
+    return (
+      <Notice tone="warning" icon={ShieldAlert} title="Chưa thể nhận đơn">
+        {`${resources}. Cần ít nhất 1 thợ và 1 xe cứu hộ rảnh.`}
+      </Notice>
+    );
+  };
+
+  /** Tổng kết tab Đã xử lý: doanh thu là con số lớn nhất màn (DS-TYP-06). */
+  const renderHistorySummary = () => {
+    if (history.length === 0) return null;
+    return (
+      <View style={styles.summaryCard}>
+        <Txt variant="meta" tone="muted" numberOfLines={1}>
+          Doanh thu hoàn tất · {isFiltered ? getFilterSummaryText() : 'Tất cả'}
+        </Txt>
+        <Txt variant="figure" num accessibilityLiveRegion="polite">
+          {formatVnd(totalFilteredHistoryRevenue)}
+        </Txt>
+        {filteredSettled.length > 0 && (
+          <View style={styles.summaryRows}>
+            <KeyValueRow label="Phí ứng dụng" value={`−${formatVnd(totalFilteredCommission)}`} num />
+            <KeyValueRow label="Thực nhận" value={formatVnd(totalFilteredNet)} num strong />
+          </View>
+        )}
+        <View style={styles.summaryFoot}>
+          <Txt variant="meta" tone="faint" num style={styles.flex}>
+            {isFiltered || hasSearch ? `${filteredHistory.length} / ${history.length} đơn` : `${history.length} đơn`}
+          </Txt>
+          {(isFiltered || hasSearch) && (
+            <Button label="Bỏ lọc" variant="ghost" size="md" fullWidth={false} onPress={clearFiltersOfTab} />
+          )}
+        </View>
+      </View>
+    );
+  };
+
+  const renderEmpty = () => {
+    if (sourceCount > 0) {
+      return (
+        <EmptyState icon={SearchX} title="Không có đơn khớp bộ lọc" body="Thử từ khóa khác hoặc bỏ lọc để xem tất cả đơn.">
+          <Button label="Bỏ lọc" variant="secondary" size="md" onPress={clearFiltersOfTab} />
+        </EmptyState>
+      );
+    }
+    if (activeTab === 'offers') {
+      return <EmptyState icon={Inbox} title="Chưa có yêu cầu mới" body="Yêu cầu cứu hộ gửi tới gara sẽ tự hiện ở đây." />;
+    }
+    if (activeTab === 'active') {
+      return (
+        <EmptyState
+          icon={ClipboardList}
+          title="Không có đơn đang xử lý"
+          body="Đơn bạn đã nhận sẽ nằm ở đây cho tới khi khách thanh toán."
+        />
+      );
+    }
+    return <EmptyState icon={History} title="Chưa có đơn đã xử lý" body="Đơn đã thanh toán, đã hủy hoặc từ chối sẽ hiện ở đây." />;
+  };
+
+  const renderSkeletonCard = (key: number) => (
+    <View key={key} style={styles.card}>
+      <Skeleton width="40%" height={14} />
+      <Skeleton width="85%" height={20} />
+      <Skeleton width="60%" height={14} />
+      <View style={styles.divider} />
+      <Skeleton width="50%" height={16} />
+      <Skeleton height={HIT.min} radius={R.pill} />
+    </View>
+  );
+
+  const renderCard = (req: RescueRequestDto) => {
+    const isHistory = activeTab === 'history';
+    const needsAssign = activeTab === 'active' && req.status === 'ACCEPTED';
+    // Giữ nguyên lối vào cũ: chỉ đơn đang xử lý (đã gán) và đơn đã xử lý mới mở được chi tiết.
+    const canOpenDetail = activeTab !== 'offers' && !needsAssign;
+    const historyBadge = isHistory ? getHistoryStatusBadge(req.status) : null;
+    const vehicleLabel = VEHICLE_LABEL[req.vehicleType] || req.vehicleType;
+    const brandModel = [req.customerVehicle?.brand, req.customerVehicle?.model].filter(Boolean).join(' ');
+    const custPhotos = Array.isArray(req.customerPhotos)
+      ? req.customerPhotos
+      : (req.photos || []).filter((p) => !(req.diagnosisPhotos || []).includes(p));
+    const hasAmount = (req.totalAmount || 0) > 0 || (req.rescueFee || 0) > 0 || (req.serviceFee || 0) > 0;
+    const amount = orderValueOf(req) ?? (req.status === 'DECLINED' || req.quoteStatus === 'DECLINED'
+      ? (req.rescueFee || 0)
+      : (req.totalAmount && req.totalAmount > 0
+        ? req.totalAmount
+        : ((req.rescueFee || 0) + (req.towingFee || 0) + (req.serviceFee || 0))));
+    const gasOk = req.gasCompensationStatus === 'AUTO_CREDITED' || req.gasCompensationStatus === 'APPROVED';
+
+    return (
+      <Pressable
+        key={req.id}
+        onPress={canOpenDetail ? () => openDetail(req) : undefined}
+        disabled={!canOpenDetail}
+        accessibilityRole={canOpenDetail ? 'button' : undefined}
+        accessibilityHint={canOpenDetail ? 'Mở chi tiết đơn cứu hộ' : undefined}
+        style={({ pressed }) => [styles.card, pressed && canOpenDetail && styles.cardPressed]}
+      >
+        {/* Mã đơn · loại xe · giờ tạo */}
+        <View style={styles.metaRow}>
+          <Txt variant="label" tone="muted" num numberOfLines={1} style={styles.flex}>
+            #{req.code || '—'} · {vehicleLabel}
+          </Txt>
+          {!!req.createdAt && (
+            <View style={styles.inlineIcon}>
+              <Clock size={14} color={C.iconFaint} strokeWidth={2.2} />
+              <Txt variant="meta" tone="faint" num>{formatDateTime(req.createdAt)}</Txt>
+            </View>
+          )}
+        </View>
+
+        <Txt variant="heading" numberOfLines={2}>{req.symptom || '—'}</Txt>
+
+        {!!req.customerVehicle?.licensePlate && (
+          <View style={styles.plateRow}>
+            <View style={styles.plate}>
+              <Txt variant="label" num maxFontSizeMultiplier={MAX_FONT_SCALE}>{req.customerVehicle.licensePlate}</Txt>
+            </View>
+            {!!brandModel && <Txt variant="meta" tone="muted" numberOfLines={1} style={styles.flex}>{brandModel}</Txt>}
+          </View>
+        )}
+
+        {!!(req.pickupAddress || req.locationNote) && (
+          <View style={styles.iconRow}>
+            <MapPin size={16} color={C.muted} strokeWidth={2.2} style={styles.iconTop} />
+            <Txt variant="body" tone="muted" numberOfLines={2} style={styles.flex}>
+              {req.pickupAddress || req.locationNote}
+            </Txt>
+          </View>
+        )}
+
+        {!!req.completedAt && (
+          <Txt variant="meta" tone="faint" num>Hoàn tất lúc {formatDateTime(req.completedAt)}</Txt>
+        )}
+
+        {custPhotos.length > 0 && (
+          <View style={styles.photoBlock}>
+            <View style={styles.inlineIcon}>
+              <Camera size={16} color={C.muted} strokeWidth={2.2} />
+              <Txt variant="meta" tone="muted" num>Ảnh khách gửi · {custPhotos.length}</Txt>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
+              {custPhotos.map((uri, i) => (
+                <Pressable
+                  key={`${uri}-${i}`}
+                  onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}
+                  accessibilityRole="imagebutton"
+                  accessibilityLabel={`Xem ảnh ${i + 1} khách gửi`}
+                >
+                  <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        )}
+
+        <View style={styles.divider} />
+
+        {/* Khách hàng + nút gọi */}
+        <View style={styles.personRow}>
+          <View style={styles.flex}>
+            <Txt variant="meta" tone="faint">Khách</Txt>
+            <Txt variant="body" numberOfLines={1}>{req.customer?.name || '—'}</Txt>
+          </View>
+          {!!req.customer?.phone && (
+            <Button
+              label="Gọi"
+              icon={Phone}
+              variant="secondary"
+              size="md"
+              fullWidth={false}
+              onPress={() => callPhone(req.customer?.phone)}
+              accessibilityLabel={`Gọi khách ${req.customer.phone}`}
+              style={styles.callBtn}
+            />
+          )}
+        </View>
+
+        {/* Thợ + xe cứu hộ đã gán */}
+        {!!req.staff && (
+          <View style={styles.iconRow}>
+            <Truck size={16} color={C.muted} strokeWidth={2.2} style={styles.iconTop} />
+            <Txt variant="body" numberOfLines={1} style={styles.flex}>
+              <Txt variant="body" tone="muted">Thợ </Txt>
+              {req.staff.name}
+            </Txt>
+            {!!req.rescueVehicle?.licensePlate && (
+              <View style={styles.plate}>
+                <Txt variant="label" num maxFontSizeMultiplier={MAX_FONT_SCALE}>{req.rescueVehicle.licensePlate}</Txt>
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* Trạng thái đơn đang xử lý */}
+        {activeTab === 'active' && (
+          <View style={styles.statusRow}>
+            <StatusPill tone={statusToneOf(req.status)} label={STATUS_LABEL[req.status] || req.status} />
+          </View>
+        )}
+
+        {/* Trạng thái + tiền của đơn đã xử lý: pill nằm cạnh số tiền (DS-CMP-11) */}
+        {isHistory && historyBadge && (
+          <View style={styles.moneyBlock}>
+            <View style={styles.moneyHead}>
+              <View style={styles.pillGroup}>
+                <StatusPill tone={historyBadge.tone} label={historyBadge.label} />
+                {(req.status === 'PAID' || req.status === 'RATED') && !!req.paymentMethod && (
+                  <Txt variant="meta" tone="faint" numberOfLines={1}>
+                    {req.paymentMethod === 'BANK_TRANSFER' ? 'Chuyển khoản' : 'Tiền mặt'}
+                  </Txt>
+                )}
+              </View>
+              {hasAmount && <Txt variant="heading" num>{formatVnd(amount)}</Txt>}
+            </View>
+
+            {/* Phí sử dụng ứng dụng + số gara thực nhận (backend chỉ trả khi chuyến đã xong) */}
+            {req.commissionAmount != null && req.garageNetAmount != null && (
+              <View style={styles.commissionBox}>
+                <KeyValueRow
+                  label={`Phí ứng dụng (${req.commissionPercent ?? 15}%)`}
+                  value={`−${formatVnd(req.commissionAmount)}`}
+                  num
+                />
+                <KeyValueRow
+                  label={req.status === 'PAID' || req.status === 'RATED' ? 'Thực nhận' : 'Dự kiến nhận'}
+                  value={formatVnd(req.garageNetAmount)}
+                  num
+                  strong
+                />
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* Lý do hủy / từ chối */}
+        {!!req.cancelReason && (req.status === 'CANCELLED' || req.status === 'DECLINED') && (
+          <Txt variant="meta" tone="negative" numberOfLines={2}>Lý do: {req.cancelReason}</Txt>
+        )}
+
+        {/* Bồi hoàn tiền xăng */}
+        {!!req.gasCompensationStatus && (
+          <Txt variant="meta" tone={gasOk ? 'positive' : req.gasCompensationStatus === 'PENDING_APPROVAL' ? 'warning' : 'muted'} num>
+            {req.gasCompensationStatus === 'AUTO_CREDITED'
+              ? `Đã bồi hoàn tiền xăng: +${formatVnd(req.gasCompensationAmount || 0)}`
+              : req.gasCompensationStatus === 'PENDING_APPROVAL'
+                ? 'Chờ duyệt bồi hoàn tiền xăng (30%)'
+                : req.gasCompensationStatus === 'APPROVED'
+                  ? `Đã duyệt bồi hoàn tiền xăng: +${formatVnd(req.gasCompensationAmount || 0)}`
+                  : 'Không được bồi hoàn tiền xăng'}
+          </Txt>
+        )}
+
+        {/* Hành động */}
+        {activeTab === 'offers' ? (
+          <Button
+            label={isReadyToAccept ? 'Nhận yêu cầu' : !isWalletEligible ? 'Ví chưa đủ để nhận' : 'Chưa có thợ / xe rảnh'}
+            variant={isReadyToAccept ? 'primary' : 'secondary'}
+            size="md"
+            onPress={() => onAccept(req)}
+            accessibilityHint={isReadyToAccept ? undefined : 'Xem lý do chưa nhận được đơn'}
+            style={styles.actionGap}
+          />
+        ) : needsAssign ? (
+          <Button
+            label="Gán thợ & xe cứu hộ"
+            icon={UserPlus}
+            size="md"
+            onPress={() => setAssignFor(req)}
+            style={styles.actionGap}
+          />
+        ) : (
+          <View style={styles.detailLink} importantForAccessibility="no-hide-descendants">
+            <Txt variant="label" tone="accent">Xem chi tiết</Txt>
+            <ChevronRight size={16} color={C.accent} strokeWidth={2.4} />
+          </View>
+        )}
+      </Pressable>
+    );
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <StatusBar barStyle="dark-content" />
 
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Quản lý Đơn cứu hộ</Text>
-        <Text style={styles.headerSub}>Nhận, điều phối và theo dõi lịch sử cứu hộ của gara</Text>
-      </View>
+      {/* Đầu màn: tiêu đề, tab, tìm kiếm, bộ lọc nhanh — cố định */}
+      <View style={styles.top}>
+        <Txt variant="title" accessibilityRole="header">Đơn cứu hộ</Txt>
 
-      {/* Hàng Tabs chính nhỏ gọn */}
-      <View style={styles.tabsRow}>
-        <TouchableOpacity
-          style={[styles.tabBtn, activeTab === 'offers' && styles.tabBtnActive]}
-          onPress={() => setActiveTab('offers')}
-        >
-          <Text style={[styles.tabBtnText, activeTab === 'offers' && styles.tabBtnTextActive]}>
-            Chờ nhận ({offers.length})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tabBtn, activeTab === 'active' && styles.tabBtnActive]}
-          onPress={() => setActiveTab('active')}
-        >
-          <Text style={[styles.tabBtnText, activeTab === 'active' && styles.tabBtnTextActive]}>
-            Đang xử lý ({active.length})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tabBtn, activeTab === 'history' && styles.tabBtnActive]}
-          onPress={() => setActiveTab('history')}
-        >
-          <Text style={[styles.tabBtnText, activeTab === 'history' && styles.tabBtnTextActive]}>
-            Đã xử lý ({history.length})
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* ── THANH TÌM KIẾM NHANH (MÃ ĐƠN, BIỂN SỐ, KHÁCH, SĐT, THỢ) ── */}
-      <View style={styles.searchBarBox}>
-        <Search size={15} color="#94a3b8" />
-        <TextInput
-          placeholder="Tìm mã đơn, biển số xe, khách, thợ..."
-          placeholderTextColor="#94a3b8"
-          value={searchText}
-          onChangeText={setSearchText}
-          style={styles.searchInput}
-          returnKeyType="search"
-          clearButtonMode="while-editing"
+        <SegmentedControl<OrdersTab>
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { key: 'offers', label: 'Chờ nhận', count: offers.length },
+            { key: 'active', label: 'Đang xử lý', count: active.length },
+            { key: 'history', label: 'Đã xử lý', count: history.length },
+          ]}
         />
-        {!!searchText && (
-          <TouchableOpacity
-            onPress={() => setSearchText('')}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          >
-            <X size={15} color="#94a3b8" />
-          </TouchableOpacity>
-        )}
+
+        <View style={styles.searchBox}>
+          <Search size={18} color={C.iconFaint} strokeWidth={2.2} />
+          <TextInput
+            placeholder="Tìm mã đơn, biển số, khách, thợ…"
+            placeholderTextColor={C.faint}
+            value={searchText}
+            onChangeText={setSearchText}
+            style={styles.searchInput}
+            returnKeyType="search"
+            accessibilityLabel="Tìm đơn cứu hộ"
+          />
+          {!!searchText && (
+            <Pressable
+              onPress={() => setSearchText('')}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Xóa từ khóa tìm kiếm"
+            >
+              <X size={18} color={C.muted} strokeWidth={2.2} />
+            </Pressable>
+          )}
+        </View>
       </View>
 
-      {/* Trạng thái khả dụng nhân viên, xe cứu hộ & số dư ví khi ở tab Chờ nhận */}
-      {activeTab === 'offers' && (
-        !isDataLoaded ? (
-          <View style={[styles.resourceBar, { backgroundColor: '#f8fafc', borderBottomColor: '#e2e8f0' }]}>
-            {staticLoading ? (
-              <>
-                <ActivityIndicator size="small" color="#ea580c" style={{ transform: [{ scale: 0.75 }], marginRight: 6 }} />
-                <Text style={[styles.resourceBarText, { color: '#64748b' }]}>
-                  Đang kiểm tra khả dụng gara...
-                </Text>
-              </>
-            ) : (
-              <Text style={[styles.resourceBarText, { color: '#64748b' }]}>
-                Chưa có dữ liệu ví gara (Kéo xuống để tải lại)
-              </Text>
-            )}
-          </View>
-        ) : (
-          <View style={[styles.resourceBar, !isReadyToAccept && styles.resourceBarWarning]}>
-            <View style={[styles.statusDot, { backgroundColor: isReadyToAccept ? '#16a34a' : (!isWalletEligible ? '#ea580c' : '#dc2626') }]} />
-            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Text style={[styles.resourceBarText, !isReadyToAccept && { color: !isWalletEligible ? '#c2410c' : '#b91c1c' }]}>
-                {isReadyToAccept
-                  ? `Sẵn sàng: ${freeStaffCount} thợ rảnh · ${freeVehicleCount} xe rảnh · Ví: ${formatVnd(creditBalance)}`
-                  : !isWalletEligible
-                    ? `Chưa đủ điều kiện: Ví có ${formatVnd(creditBalance)} (Cần tối thiểu 500.000đ)`
-                    : `Chưa thể nhận: ${freeStaffCount} thợ rảnh · ${freeVehicleCount} xe rảnh (Cần cả 2)`}
-              </Text>
-              {!isWalletEligible && (
-                <TouchableOpacity
-                  onPress={() => router.push('/garage-owner/wallet' as any)}
-                  style={styles.topupQuickBtn}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.topupQuickBtnText}>Nạp tiền</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          </View>
-        )
-      )}
-
-      {/* ── BỘ LỌC TIẾN ĐỘ CHO TAB "ĐANG XỬ LÝ" ── */}
       {activeTab === 'active' && (
-        <View style={styles.quickChipsWrapper}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={{ flexGrow: 0 }}
-            contentContainerStyle={styles.quickChipsBar}
-          >
-            {(
-              [
-                { key: 'ALL', label: `Tất cả (${active.length})` },
-                {
-                  key: 'NEED_ASSIGN',
-                  label: `⚠️ Chưa gán thợ (${active.filter((r) => r.status === 'ACCEPTED').length})`,
-                },
-                {
-                  key: 'EN_ROUTE',
-                  label: `Đang di chuyển (${active.filter((r) => r.status === 'ASSIGNED' || r.status === 'EN_ROUTE' || r.status === 'ARRIVED').length})`,
-                },
-                {
-                  key: 'IN_PROGRESS',
-                  label: `Đang sửa / kéo (${active.filter((r) => r.status === 'DIAGNOSED' || r.status === 'REPAIRING_ONSITE' || r.status === 'TOW_TO_GARAGE' || r.status === 'TOWING').length})`,
-                },
-                {
-                  key: 'AWAITING_PAY',
-                  label: `Chờ thanh toán (${active.filter((r) => r.status === 'AWAITING_PAYMENT' || r.status === 'COMPLETED').length})`,
-                },
-              ] as { key: ActiveStageFilter; label: string }[]
-            ).map((chip) => {
-              const isSelected = activeStageFilter === chip.key;
-              return (
-                <TouchableOpacity
-                  key={chip.key}
-                  style={[styles.quickChip, isSelected && styles.quickChipActive]}
-                  onPress={() => setActiveStageFilter(chip.key)}
-                  activeOpacity={0.8}
-                >
-                  <Text
-                    style={[styles.quickChipText, isSelected && styles.quickChipTextActive]}
-                  >
-                    {chip.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
-      )}
-
-      {/* ── BỘ LỌC NHANH CHO TAB "ĐÃ XỬ LÝ" ── */}
-      {activeTab === 'history' && (
-        <View style={styles.historyFilterWrap}>
-          {/* Hàng Quick Chips thời gian & trạng thái phổ biến */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={{ flexGrow: 0 }}
-            contentContainerStyle={styles.quickChipsBar}
-          >
-            {[
-              {
-                label: 'Tất cả',
-                active: dateFilter === 'ALL' && historyStatusFilter === 'ALL' && vehicleTypeFilter === 'ALL',
-                onPress: () => {
-                  setDateFilter('ALL');
-                  setHistoryStatusFilter('ALL');
-                  setVehicleTypeFilter('ALL');
-                },
-              },
-              {
-                label: 'Hôm nay',
-                active: dateFilter === 'TODAY',
-                onPress: () => setDateFilter(dateFilter === 'TODAY' ? 'ALL' : 'TODAY'),
-              },
-              {
-                label: '7 ngày qua',
-                active: dateFilter === 'WEEK',
-                onPress: () => setDateFilter(dateFilter === 'WEEK' ? 'ALL' : 'WEEK'),
-              },
-              {
-                label: 'Tháng này',
-                active: dateFilter === 'MONTH',
-                onPress: () => setDateFilter(dateFilter === 'MONTH' ? 'ALL' : 'MONTH'),
-              },
-              {
-                label: '✅ Hoàn thành',
-                active: historyStatusFilter === 'DONE',
-                onPress: () => setHistoryStatusFilter(historyStatusFilter === 'DONE' ? 'ALL' : 'DONE'),
-              },
-              {
-                label: '❌ Đã huỷ',
-                active: historyStatusFilter === 'CANCELLED',
-                onPress: () => setHistoryStatusFilter(historyStatusFilter === 'CANCELLED' ? 'ALL' : 'CANCELLED'),
-              },
-              {
-                label: '🚗 Ô tô',
-                active: vehicleTypeFilter === 'CAR',
-                onPress: () => setVehicleTypeFilter(vehicleTypeFilter === 'CAR' ? 'ALL' : 'CAR'),
-              },
-              {
-                label: '🛵 Xe máy',
-                active: vehicleTypeFilter === 'MOTORBIKE',
-                onPress: () => setVehicleTypeFilter(vehicleTypeFilter === 'MOTORBIKE' ? 'ALL' : 'MOTORBIKE'),
-              },
-            ].map((chip, idx) => (
-              <TouchableOpacity
-                key={idx}
-                style={[styles.quickChip, chip.active && styles.quickChipActive]}
-                onPress={chip.onPress}
-                activeOpacity={0.8}
-              >
-                <Text style={[styles.quickChipText, chip.active && styles.quickChipTextActive]}>
-                  {chip.label}
-                </Text>
-              </TouchableOpacity>
+        <View style={styles.chipsWrap}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsBar}>
+            {STAGE_CHIPS.map((chip) => (
+              <OptionChip
+                key={chip.key}
+                label={`${chip.label} ${stageCounts[chip.key]}`}
+                selected={activeStageFilter === chip.key}
+                onPress={() => setActiveStageFilter(chip.key)}
+              />
             ))}
           </ScrollView>
-
-          {/* Thanh tóm tắt kết quả lọc & Nút mở Popup bộ lọc chi tiết */}
-          <View style={styles.filterSummaryBar}>
-            <View style={{ flex: 1, marginRight: 8 }}>
-              <Text style={styles.filterSummaryText} numberOfLines={1}>
-                {isFiltered
-                  ? `Lọc: ${getFilterSummaryText()} (${filteredHistory.length})`
-                  : `Tất cả đơn (${history.length})`}
-              </Text>
-              {totalFilteredHistoryRevenue > 0 && (
-                <Text style={styles.filterRevenueText}>
-                  Doanh thu hoàn tất:{' '}
-                  <Text style={{ fontWeight: '800', color: '#16a34a' }}>
-                    {formatVnd(totalFilteredHistoryRevenue)}
-                  </Text>
-                </Text>
-              )}
-            </View>
-
-            <TouchableOpacity
-              style={[styles.filterTriggerBtn, isFiltered && styles.filterTriggerBtnActive]}
-              onPress={openFilterModal}
-              activeOpacity={0.8}
-            >
-              <Filter size={12} color={isFiltered ? '#ea580c' : '#64748b'} strokeWidth={2.4} />
-              <Text style={[styles.filterTriggerText, isFiltered && styles.filterTriggerTextActive]}>
-                Bộ lọc
-              </Text>
-              {isFiltered && <View style={styles.filterDot} />}
-            </TouchableOpacity>
-          </View>
         </View>
       )}
 
-      {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator color="#ea580c" />
+      {activeTab === 'history' && (
+        <View style={styles.chipsWrap}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsBar}>
+            <OptionChip
+              label={activeFilterCount > 0 ? `Bộ lọc · ${activeFilterCount}` : 'Bộ lọc'}
+              icon={SlidersHorizontal}
+              selected={isFiltered}
+              onPress={openFilterModal}
+            />
+            {HISTORY_QUICK_CHIPS.map((chip) => (
+              <OptionChip key={chip.label} label={chip.label} selected={chip.selected} onPress={chip.onPress} />
+            ))}
+          </ScrollView>
         </View>
-      ) : (
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#ea580c" />}
-        >
-          {list.length === 0 && (
-            <View style={styles.emptyBox}>
-              <Text style={styles.emptyText}>
-                {activeTab === 'offers'
-                  ? 'Chưa có yêu cầu nào đang chờ nhận.'
-                  : activeTab === 'active'
-                    ? 'Chưa có đơn nào đang xử lý.'
-                    : 'Không có đơn cứu hộ nào trong mục này.'}
-              </Text>
-            </View>
-          )}
+      )}
 
-          {list.map((req) => {
-            const historyBadge = activeTab === 'history' ? getHistoryStatusBadge(req.status) : null;
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} />}
+      >
+        {activeTab === 'offers' && renderReadiness()}
+        {activeTab === 'history' && !loading && renderHistorySummary()}
 
-            return (
-              <View key={req.id} style={styles.orderCard}>
-                <View style={styles.cardHeader}>
-                  <View style={[styles.badge, { backgroundColor: '#fff7ed' }]}>
-                    <Text style={[styles.badgeText, { color: '#ea580c' }]}>
-                      Cứu hộ {VEHICLE_LABEL[req.vehicleType] || req.vehicleType}
-                    </Text>
-                  </View>
-                  <Text style={styles.codeText}>#{req.code}</Text>
-                </View>
-
-                {/* Thời gian tạo & hoàn tất */}
-                {req.createdAt && (
-                  <View style={styles.timeRow}>
-                    <Clock size={11} color="#64748b" strokeWidth={2.2} />
-                    <Text style={styles.timeText}>
-                      Tạo: {formatDateTime(req.createdAt)}
-                      {req.completedAt ? ` · Xong: ${formatDateTime(req.completedAt)}` : ''}
-                    </Text>
-                  </View>
-                )}
-
-                <Text style={styles.issueText}>Sự cố: {req.symptom}</Text>
-
-                {/* Thông tin phương tiện khách */}
-                {req.customerVehicle?.licensePlate && (
-                  <View style={styles.vehicleRow}>
-                    <Text style={styles.vehicleText}>
-                      Xe: <Text style={{ fontWeight: '800', color: '#0f172a' }}>{req.customerVehicle.licensePlate}</Text>
-                      {req.customerVehicle.brand ? ` (${[req.customerVehicle.brand, req.customerVehicle.model].filter(Boolean).join(' ')})` : ''}
-                    </Text>
-                  </View>
-                )}
-
-                {(req.pickupAddress || req.locationNote) && (
-                  <View style={styles.addrRow}>
-                    <MapPin size={13} color="#64748b" strokeWidth={2.2} />
-                    <Text style={styles.addressText} numberOfLines={2}>
-                      {req.pickupAddress || req.locationNote}
-                    </Text>
-                  </View>
-                )}
-
-                {(() => {
-                  const custPhotos = Array.isArray(req.customerPhotos)
-                    ? req.customerPhotos
-                    : (req.photos || []).filter((p) => !(req.diagnosisPhotos || []).includes(p));
-                  if (custPhotos.length === 0) return null;
-                  return (
-                    <View style={styles.photoBlock}>
-                      <View style={styles.photoHead}>
-                        <Camera size={12.5} color="#64748b" strokeWidth={2.3} />
-                        <Text style={styles.photoHeadText}>Ảnh khách gửi</Text>
-                        <Text style={styles.photoCount}>{custPhotos.length}</Text>
-                      </View>
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
-                        {custPhotos.map((uri, i) => (
-                          <TouchableOpacity key={`${uri}-${i}`} activeOpacity={0.85} onPress={() => setViewPhoto(resolveFileUrl(uri) || null)}>
-                            <Image source={{ uri: resolveFileUrl(uri) }} style={styles.photoThumb} />
-                          </TouchableOpacity>
-                        ))}
-                      </ScrollView>
-                    </View>
-                  );
-                })()}
-
-                <View style={styles.customerRow}>
-                  <Text style={styles.customerName} numberOfLines={1}>
-                    Khách: {req.customer?.name || '—'}
-                  </Text>
-                  {req.customer?.phone && (
-                    <TouchableOpacity onPress={() => callPhone(req.customer?.phone)} activeOpacity={0.7}>
-                      <Text style={styles.customerPhone}>
-                        <Phone size={12} color="#ea580c" /> {req.customer.phone}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-
-                {activeTab === 'active' && (
-                  <Text style={styles.statusLine}>{STATUS_LABEL[req.status] || req.status}</Text>
-                )}
-
-                {activeTab === 'history' && historyBadge && (
-                  <View style={styles.historyStatusRow}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <View style={[styles.statusBadge, { backgroundColor: historyBadge.bg }]}>
-                        <Text style={[styles.statusBadgeText, { color: historyBadge.text }]}>
-                          {historyBadge.label}
-                        </Text>
-                      </View>
-                      {(req.status === 'PAID' || req.status === 'RATED') && req.paymentMethod && (
-                        <View style={styles.payMethodBadge}>
-                          <CreditCard size={10} color="#64748b" />
-                          <Text style={styles.payMethodText}>
-                            {req.paymentMethod === 'BANK_TRANSFER' ? 'Chuyển khoản' : 'Tiền mặt'}
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-                    {((req.totalAmount || 0) > 0 || (req.rescueFee || 0) > 0 || (req.serviceFee || 0) > 0) ? (
-                      <Text style={styles.historyFeeText}>
-                        {formatVnd(req.status === 'DECLINED' || req.quoteStatus === 'DECLINED'
-                          ? (req.rescueFee || 0)
-                          : (req.totalAmount && req.totalAmount > 0
-                            ? req.totalAmount
-                            : ((req.rescueFee || 0) + (req.towingFee || 0) + (req.serviceFee || 0))))}
-                      </Text>
-                    ) : null}
-                  </View>
-                )}
-
-                {/* Lý do huỷ nếu có */}
-                {req.cancelReason && (req.status === 'CANCELLED' || req.status === 'DECLINED') && (
-                  <View style={styles.cancelBox}>
-                    <AlertCircle size={12} color="#dc2626" />
-                    <Text style={styles.cancelText} numberOfLines={2}>
-                      Lý do: {req.cancelReason}
-                    </Text>
-                  </View>
-                )}
-
-                {/* Trạng thái bồi hoàn xăng xe nếu có */}
-                {req.gasCompensationStatus && (
-                  <View style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    backgroundColor: req.gasCompensationStatus === 'AUTO_CREDITED' || req.gasCompensationStatus === 'APPROVED' ? '#f0fdf4' : '#fffbeb',
-                    borderRadius: 6,
-                    paddingHorizontal: 8,
-                    paddingVertical: 4,
-                    marginTop: 6,
-                  }}>
-                    <Text style={{
-                      fontSize: 11.5,
-                      fontWeight: '700',
-                      color: req.gasCompensationStatus === 'AUTO_CREDITED' || req.gasCompensationStatus === 'APPROVED' ? '#16a34a' : '#d97706',
-                    }}>
-                      {req.gasCompensationStatus === 'AUTO_CREDITED'
-                        ? `⛽ Đã bồi hoàn xăng xe: +${formatVnd(req.gasCompensationAmount || 0)}`
-                        : req.gasCompensationStatus === 'PENDING_APPROVAL'
-                          ? '⏳ Chờ Admin duyệt bồi hoàn xăng (30%)'
-                          : req.gasCompensationStatus === 'APPROVED'
-                            ? `⛽ Admin đã duyệt bồi hoàn: +${formatVnd(req.gasCompensationAmount || 0)}`
-                            : 'Từ chối bồi hoàn hỗ trợ xăng xe'}
-                    </Text>
-                  </View>
-                )}
-
-                {req.staff && (
-                  <View style={styles.assignedRow}>
-                    <Truck size={13} color="#059669" strokeWidth={2.3} />
-                    <Text style={styles.assignedText}>
-                      {req.staff.name}
-                      {req.rescueVehicle?.licensePlate ? ` · ${req.rescueVehicle.licensePlate}` : ''}
-                    </Text>
-                  </View>
-                )}
-
-                {/* Actions */}
-                {activeTab === 'offers' ? (
-                  <TouchableOpacity
-                    style={[styles.primaryBtn, !isReadyToAccept && styles.primaryBtnDisabled]}
-                    onPress={() => onAccept(req)}
-                    activeOpacity={0.9}
-                  >
-                    <Text style={styles.primaryBtnText}>
-                      {isReadyToAccept ? 'Nhận yêu cầu' : 'Chưa đủ nhân viên / xe'}
-                    </Text>
-                  </TouchableOpacity>
-                ) : activeTab === 'active' && req.status === 'ACCEPTED' ? (
-                  <TouchableOpacity style={styles.primaryBtn} onPress={() => setAssignFor(req)} activeOpacity={0.9}>
-                    <Text style={styles.primaryBtnText}>Gán nhân viên & xe</Text>
-                  </TouchableOpacity>
-                ) : (
-                  // Đơn đang xử lý hoặc Đã xử lý → Xem chi tiết
-                  <TouchableOpacity style={styles.detailBtn} onPress={() => openDetail(req)} activeOpacity={0.85}>
-                    <Text style={styles.detailBtnText}>Xem chi tiết cứu hộ</Text>
-                    <ChevronRight size={14} color="#ea580c" strokeWidth={2.4} />
-                  </TouchableOpacity>
-                )}
-              </View>
-            );
-          })}
-        </ScrollView>
-      )
-      }
+        {loading ? (
+          [0, 1].map(renderSkeletonCard)
+        ) : list.length === 0 ? (
+          renderEmpty()
+        ) : (
+          list.map(renderCard)
+        )}
+      </ScrollView>
 
       <AssignStaffModal
         visible={assignFor !== null}
@@ -1004,118 +1041,80 @@ export default function GarageOrdersScreen() {
         onAssigned={() => { refresh(); loadStatic(); }}
       />
 
-      {/* Popup Modal Bộ lọc */}
-      < Modal
-        visible={showFilterModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowFilterModal(false)}
-      >
-        <TouchableOpacity
-          style={styles.modalOverlay}
-          activeOpacity={1}
-          onPress={() => setShowFilterModal(false)}
-        >
-          <TouchableOpacity style={styles.filterModalCard} activeOpacity={1}>
-            {/* Tiêu đề Modal */}
-            <View style={styles.modalHeader}>
-              <View style={styles.modalTitleWrap}>
-                <View style={styles.modalHeaderIconWrap}>
-                  <Filter size={15} color="#ea580c" strokeWidth={2.4} />
-                </View>
-                <View>
-                  <Text style={styles.modalTitle}>Bộ lọc đơn cứu hộ</Text>
-                  <Text style={styles.modalSubTitle}>Tùy chỉnh tiêu chí tìm kiếm đơn</Text>
-                </View>
-              </View>
-              <TouchableOpacity
+      {/* Bộ lọc chi tiết (bottom sheet) */}
+      <Modal visible={showFilterModal} transparent animationType="slide" onRequestClose={() => setShowFilterModal(false)}>
+        <View style={styles.sheetOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setShowFilterModal(false)}
+            accessibilityLabel="Đóng bộ lọc"
+          />
+          <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, S.lg) }]} accessibilityViewIsModal>
+            <View style={styles.grabber} />
+            <View style={styles.sheetHeader}>
+              <Txt variant="title" accessibilityRole="header" style={styles.flex}>Bộ lọc đơn</Txt>
+              <Pressable
                 onPress={() => setShowFilterModal(false)}
-                style={styles.modalCloseCircle}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Đóng bộ lọc"
+                style={styles.iconBtn}
               >
-                <X size={16} color="#64748b" strokeWidth={2.4} />
-              </TouchableOpacity>
+                <X size={22} color={C.ink} strokeWidth={2.2} />
+              </Pressable>
             </View>
 
             <ScrollView
               showsVerticalScrollIndicator={false}
-              style={{ maxHeight: 440 }}
-              contentContainerStyle={{ gap: 12, paddingBottom: 6 }}
+              style={{ maxHeight: winHeight * 0.6 }}
+              contentContainerStyle={styles.sheetBody}
             >
-              {/* Mục 1: Lọc thời gian */}
-              <View style={styles.modalSection}>
-                <View style={styles.modalSectionLabelRow}>
-                  <Calendar size={13} color="#ea580c" strokeWidth={2.4} />
-                  <Text style={styles.modalSectionTitle}>Thời gian</Text>
-                </View>
+              <View style={styles.sheetSection}>
+                <Txt variant="heading">Thời gian</Txt>
                 <View style={styles.chipGrid}>
-                  {DATE_OPTIONS.map((opt) => {
-                    const isSel = tempDateFilter === opt.key;
-                    return (
-                      <TouchableOpacity
-                        key={opt.key}
-                        style={[styles.popupChip, isSel && styles.popupChipActive]}
-                        onPress={() => setTempDateFilter(opt.key)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={[styles.popupChipText, isSel && styles.popupChipTextActive]}>
-                          {opt.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                  {DATE_OPTIONS.map((opt) => (
+                    <OptionChip
+                      key={opt.key}
+                      label={opt.label}
+                      selected={tempDateFilter === opt.key}
+                      onPress={() => setTempDateFilter(opt.key)}
+                    />
+                  ))}
                 </View>
 
-                {/* Nếu chọn ngày cụ thể -> hiển thị bộ chọn ngày trực quan */}
                 {tempDateFilter === 'CUSTOM' && (
-                  <View style={styles.customDateBox}>
-                    <View style={styles.dateStepperRow}>
-                      <TouchableOpacity
-                        style={styles.dateStepBtn}
+                  <View style={styles.datePicker}>
+                    <View style={styles.dateStepper}>
+                      <Pressable
+                        style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
                         onPress={() => {
                           const d = new Date(tempCustomDate);
                           d.setDate(d.getDate() - 1);
                           setTempCustomDate(d);
                         }}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityRole="button"
+                        accessibilityLabel="Ngày trước"
                       >
-                        <ChevronLeft size={16} color="#0f172a" strokeWidth={2.4} />
-                      </TouchableOpacity>
-
-                      <View style={styles.dateDisplayWrap}>
-                        <Calendar size={13} color="#ea580c" strokeWidth={2.4} />
-                        <Text style={styles.dateDisplayText}>
-                          {formatDateOnly(tempCustomDate)}
-                        </Text>
-                      </View>
-
-                      <TouchableOpacity
-                        style={styles.dateStepBtn}
+                        <ChevronLeft size={22} color={C.ink} strokeWidth={2.2} />
+                      </Pressable>
+                      <Txt variant="heading" num align="center" style={styles.flex} accessibilityLiveRegion="polite">
+                        {formatDateOnly(tempCustomDate)}
+                      </Txt>
+                      <Pressable
+                        style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
                         onPress={() => {
                           const d = new Date(tempCustomDate);
                           d.setDate(d.getDate() + 1);
                           setTempCustomDate(d);
                         }}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityRole="button"
+                        accessibilityLabel="Ngày sau"
                       >
-                        <ChevronRight size={16} color="#0f172a" strokeWidth={2.4} />
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={styles.todayQuickBtn}
-                        onPress={() => setTempCustomDate(new Date())}
-                      >
-                        <Text style={styles.todayQuickText}>Hôm nay</Text>
-                      </TouchableOpacity>
+                        <ChevronRight size={22} color={C.ink} strokeWidth={2.2} />
+                      </Pressable>
                     </View>
 
-                    {/* Hàng chọn nhanh các ngày gần nhất */}
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      style={{ flexGrow: 0 }}
-                      contentContainerStyle={styles.quickDaysRow}
-                    >
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsBarTight}>
                       {[0, 1, 2, 3, 4, 5, 6].map((daysAgo) => {
                         const target = new Date();
                         target.setDate(target.getDate() - daysAgo);
@@ -1124,17 +1123,8 @@ export default function GarageOrdersScreen() {
                           target.getMonth() === tempCustomDate.getMonth() &&
                           target.getDate() === tempCustomDate.getDate();
                         const label = daysAgo === 0 ? 'Hôm nay' : daysAgo === 1 ? 'Hôm qua' : `${target.getDate()}/${target.getMonth() + 1}`;
-
                         return (
-                          <TouchableOpacity
-                            key={daysAgo}
-                            style={[styles.quickDayChip, isSelected && styles.quickDayChipActive]}
-                            onPress={() => setTempCustomDate(target)}
-                          >
-                            <Text style={[styles.quickDayText, isSelected && styles.quickDayTextActive]}>
-                              {label}
-                            </Text>
-                          </TouchableOpacity>
+                          <OptionChip key={daysAgo} label={label} selected={isSelected} onPress={() => setTempCustomDate(target)} />
                         );
                       })}
                     </ScrollView>
@@ -1142,621 +1132,227 @@ export default function GarageOrdersScreen() {
                 )}
               </View>
 
-              {/* Mục 2: Lọc trạng thái */}
-              <View style={styles.modalSection}>
-                <View style={styles.modalSectionLabelRow}>
-                  <CheckCircle2 size={13} color="#ea580c" strokeWidth={2.4} />
-                  <Text style={styles.modalSectionTitle}>Trạng thái đơn</Text>
-                </View>
+              <View style={styles.sheetSection}>
+                <Txt variant="heading">Trạng thái đơn</Txt>
                 <View style={styles.chipGrid}>
-                  {STATUS_OPTIONS.map((opt) => {
-                    const isSel = tempStatusFilter === opt.key;
-                    return (
-                      <TouchableOpacity
-                        key={opt.key}
-                        style={[styles.popupChip, isSel && styles.popupChipActive]}
-                        onPress={() => setTempStatusFilter(opt.key)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={[styles.popupChipText, isSel && styles.popupChipTextActive]}>
-                          {opt.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                  {STATUS_OPTIONS.map((opt) => (
+                    <OptionChip
+                      key={opt.key}
+                      label={opt.label}
+                      selected={tempStatusFilter === opt.key}
+                      onPress={() => setTempStatusFilter(opt.key)}
+                    />
+                  ))}
                 </View>
               </View>
 
-              {/* Mục 3: Lọc loại phương tiện */}
-              <View style={styles.modalSection}>
-                <View style={styles.modalSectionLabelRow}>
-                  <Car size={13} color="#ea580c" strokeWidth={2.4} />
-                  <Text style={styles.modalSectionTitle}>Loại phương tiện cứu hộ</Text>
-                </View>
+              <View style={styles.sheetSection}>
+                <Txt variant="heading">Loại xe của khách</Txt>
                 <View style={styles.chipGrid}>
-                  {VEHICLE_FILTER_OPTIONS.map((opt) => {
-                    const isSel = tempVehicleTypeFilter === opt.key;
-                    return (
-                      <TouchableOpacity
-                        key={opt.key}
-                        style={[styles.popupChip, isSel && styles.popupChipActive]}
-                        onPress={() => setTempVehicleTypeFilter(opt.key)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={[styles.popupChipText, isSel && styles.popupChipTextActive]}>
-                          {opt.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                  {VEHICLE_FILTER_OPTIONS.map((opt) => (
+                    <OptionChip
+                      key={opt.key}
+                      label={opt.label}
+                      selected={tempVehicleTypeFilter === opt.key}
+                      onPress={() => setTempVehicleTypeFilter(opt.key)}
+                    />
+                  ))}
                 </View>
               </View>
 
-              {/* Mục 4: Lọc hình thức thanh toán */}
-              <View style={styles.modalSection}>
-                <View style={styles.modalSectionLabelRow}>
-                  <CreditCard size={13} color="#ea580c" strokeWidth={2.4} />
-                  <Text style={styles.modalSectionTitle}>Hình thức thanh toán</Text>
-                </View>
+              <View style={styles.sheetSection}>
+                <Txt variant="heading">Hình thức thanh toán</Txt>
                 <View style={styles.chipGrid}>
-                  {PAYMENT_FILTER_OPTIONS.map((opt) => {
-                    const isSel = tempPaymentMethodFilter === opt.key;
-                    return (
-                      <TouchableOpacity
-                        key={opt.key}
-                        style={[styles.popupChip, isSel && styles.popupChipActive]}
-                        onPress={() => setTempPaymentMethodFilter(opt.key)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={[styles.popupChipText, isSel && styles.popupChipTextActive]}>
-                          {opt.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                  {PAYMENT_FILTER_OPTIONS.map((opt) => (
+                    <OptionChip
+                      key={opt.key}
+                      label={opt.label}
+                      selected={tempPaymentMethodFilter === opt.key}
+                      onPress={() => setTempPaymentMethodFilter(opt.key)}
+                    />
+                  ))}
                 </View>
               </View>
 
-              {/* Mục 5: Lọc theo nhân viên cứu hộ */}
               {staffList.length > 0 && (
-                <View style={[styles.modalSection, { borderBottomWidth: 0, paddingBottom: 0 }]}>
-                  <View style={styles.modalSectionLabelRow}>
-                    <User size={13} color="#ea580c" strokeWidth={2.4} />
-                    <Text style={styles.modalSectionTitle}>Nhân viên phụ trách</Text>
-                  </View>
+                <View style={styles.sheetSection}>
+                  <Txt variant="heading">Thợ phụ trách</Txt>
                   <View style={styles.chipGrid}>
-                    <TouchableOpacity
-                      style={[styles.popupChip, tempStaffFilter === 'ALL' && styles.popupChipActive]}
+                    <OptionChip
+                      label="Tất cả thợ"
+                      selected={tempStaffFilter === 'ALL'}
                       onPress={() => setTempStaffFilter('ALL')}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={[styles.popupChipText, tempStaffFilter === 'ALL' && styles.popupChipTextActive]}>
-                        Tất cả nhân viên
-                      </Text>
-                    </TouchableOpacity>
-                    {staffList.map((st) => {
-                      const isSel = tempStaffFilter === st.id;
-                      return (
-                        <TouchableOpacity
-                          key={st.id}
-                          style={[styles.popupChip, isSel && styles.popupChipActive]}
-                          onPress={() => setTempStaffFilter(st.id)}
-                          activeOpacity={0.8}
-                        >
-                          <Text style={[styles.popupChipText, isSel && styles.popupChipTextActive]}>
-                            {st.fullName || st.name || 'Thợ'}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
+                    />
+                    {staffList.map((st) => (
+                      <OptionChip
+                        key={st.id}
+                        label={st.fullName || st.name || 'Thợ'}
+                        selected={tempStaffFilter === st.id}
+                        onPress={() => setTempStaffFilter(st.id)}
+                      />
+                    ))}
                   </View>
                 </View>
               )}
             </ScrollView>
 
-            {/* Nút thao tác dưới Modal */}
-            <View style={styles.modalFooter}>
-              <TouchableOpacity style={styles.resetBtn} onPress={resetFilter} activeOpacity={0.8}>
-                <RotateCcw size={14} color="#64748b" strokeWidth={2.2} />
-                <Text style={styles.resetBtnText}>Đặt lại</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity style={styles.applyBtn} onPress={applyFilter} activeOpacity={0.9}>
-                <Text style={styles.applyBtnText}>Áp dụng</Text>
-              </TouchableOpacity>
+            <View style={styles.sheetFooter}>
+              <Button label="Đặt lại" variant="secondary" onPress={resetFilter} style={styles.flex} />
+              <Button label="Áp dụng" onPress={applyFilter} style={styles.flex} />
             </View>
-          </TouchableOpacity>
-        </TouchableOpacity>
+          </View>
+        </View>
       </Modal>
 
       {/* Xem ảnh phóng to */}
       <Modal visible={!!viewPhoto} transparent animationType="fade" onRequestClose={() => setViewPhoto(null)}>
-        <TouchableOpacity style={styles.lightbox} activeOpacity={1} onPress={() => setViewPhoto(null)}>
-          <TouchableOpacity style={styles.lightboxClose} onPress={() => setViewPhoto(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <X size={22} color="#ffffff" strokeWidth={2.6} />
-          </TouchableOpacity>
+        <Pressable style={styles.lightbox} onPress={() => setViewPhoto(null)} accessibilityLabel="Đóng ảnh">
           {!!viewPhoto && <Image source={{ uri: viewPhoto }} style={styles.lightboxImg} resizeMode="contain" />}
-        </TouchableOpacity>
+          <Pressable
+            style={[styles.lightboxClose, { top: insets.top + S.md }]}
+            onPress={() => setViewPhoto(null)}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Đóng ảnh"
+          >
+            <X size={24} color={C.onFill} strokeWidth={2.4} />
+          </Pressable>
+        </Pressable>
       </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
-  header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10, backgroundColor: '#ffffff', borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
-  headerTitle: { fontSize: 18, fontWeight: '900', color: '#0f172a' },
-  headerSub: { fontSize: 12, color: '#64748b', marginTop: 2 },
-  tabsRow: {
-    flexDirection: 'row',
-    backgroundColor: '#ffffff',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    gap: 6,
+  safeArea: { flex: 1, backgroundColor: C.ground },
+  flex: { flex: 1 },
+
+  /* Đầu màn */
+  top: {
+    backgroundColor: C.surface,
+    paddingHorizontal: LAYOUT.gutter,
+    paddingTop: S.md,
+    paddingBottom: S.md,
+    gap: S.md,
     borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
+    borderBottomColor: C.border,
   },
-  tabBtn: {
-    flex: 1,
-    paddingVertical: 5.5,
-    paddingHorizontal: 2,
-    borderRadius: 8,
-    backgroundColor: '#f1f5f9',
-    alignItems: 'center',
-  },
-  tabBtnActive: { backgroundColor: '#ea580c' },
-  tabBtnText: { fontSize: 11, fontWeight: '700', color: '#64748b' },
-  tabBtnTextActive: { color: '#ffffff', fontWeight: '800' },
-
-  /* Thanh tìm kiếm nhanh */
-  searchBarBox: {
+  searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#ffffff',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-    gap: 8,
+    gap: S.sm,
+    minHeight: HIT.min,
+    paddingHorizontal: S.md,
+    borderRadius: R.pill,
+    backgroundColor: C.sunken,
   },
-  searchInput: {
-    flex: 1,
-    fontSize: 12.5,
-    color: '#0f172a',
-    paddingVertical: 2,
+  searchInput: { ...INPUT_TEXT, flex: 1, paddingVertical: S.sm },
+
+  chipsWrap: { backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border },
+  chipsBar: { paddingHorizontal: LAYOUT.gutter, paddingVertical: S.sm, gap: S.sm },
+  chipsBarTight: { gap: S.sm },
+
+  /* Danh sách */
+  scrollContent: { padding: LAYOUT.gutter, gap: S.md, paddingBottom: S.xxl },
+  readinessLoading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: S.sm,
+    minHeight: HIT.min,
+    paddingHorizontal: S.md,
+    borderRadius: R.field,
+    backgroundColor: C.sunken,
   },
 
-  /* Thanh Quick Chips cuộn ngang */
-  quickChipsWrapper: {
-    backgroundColor: '#ffffff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  quickChipsBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    gap: 7,
-  },
-  quickChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 11,
-    paddingVertical: 5.5,
-    borderRadius: 20,
-    backgroundColor: '#f8fafc',
+  summaryCard: {
+    backgroundColor: C.surface,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    alignSelf: 'center',
+    borderColor: C.border,
+    borderRadius: R.card,
+    padding: LAYOUT.cardPad,
+    gap: S.xs,
   },
-  quickChipActive: {
-    backgroundColor: '#fff7ed',
-    borderColor: '#ea580c',
-  },
-  quickChipText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#64748b',
-  },
-  quickChipTextActive: {
-    color: '#ea580c',
-    fontWeight: '800',
-  },
+  summaryRows: { marginTop: S.xs },
+  summaryFoot: { flexDirection: 'row', alignItems: 'center', minHeight: HIT.min, marginBottom: -S.sm },
 
-  historyFilterWrap: {
-    backgroundColor: '#ffffff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  filterSummaryBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#ffffff',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  filterSummaryText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  filterRevenueText: {
-    fontSize: 11,
-    color: '#64748b',
-    marginTop: 1,
-    fontWeight: '500',
-  },
-  filterTriggerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingVertical: 4.5,
-    paddingHorizontal: 9,
-    borderRadius: 8,
-    backgroundColor: '#f8fafc',
+  card: {
+    backgroundColor: C.surface,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: C.border,
+    borderRadius: R.card,
+    padding: LAYOUT.cardPad,
+    gap: S.sm,
   },
-  filterTriggerBtnActive: {
-    backgroundColor: '#fff7ed',
-    borderColor: '#fdba74',
-  },
-  filterTriggerText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#64748b',
-  },
-  filterTriggerTextActive: {
-    color: '#ea580c',
-    fontWeight: '800',
-  },
-  filterDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: '#ea580c',
-  },
-
-  /* Modal Popup styles */
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
-  filterModalCard: {
-    width: '100%',
-    maxWidth: 390,
-    maxHeight: '86%',
-    backgroundColor: '#ffffff',
-    borderRadius: 20,
-    padding: 16,
-    gap: 12,
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.16,
-    shadowRadius: 16,
-    elevation: 10,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  modalTitleWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  modalHeaderIconWrap: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: '#fff7ed',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modalTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#0f172a',
-  },
-  modalSubTitle: {
-    fontSize: 11,
-    color: '#94a3b8',
-    marginTop: 1,
-    fontWeight: '500',
-  },
-  modalCloseCircle: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#f1f5f9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modalSection: {
-    gap: 8,
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f8fafc',
-  },
-  modalSectionLabelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  modalSectionTitle: {
-    fontSize: 12.5,
-    fontWeight: '800',
-    color: '#334155',
-  },
-  chipGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  popupChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 20,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  popupChipActive: {
-    backgroundColor: '#fff7ed',
-    borderColor: '#ea580c',
-  },
-  popupChipText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#475569',
-  },
-  popupChipTextActive: {
-    color: '#ea580c',
-    fontWeight: '800',
-  },
-  modalFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#f1f5f9',
-  },
-  resetBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  resetBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#64748b',
-  },
-  applyBtn: {
-    flex: 2,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: '#ea580c',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#ea580c',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  applyBtnText: {
-    fontSize: 13.5,
-    fontWeight: '800',
-    color: '#ffffff',
-  },
-
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  scrollContent: { padding: 14, gap: 10 },
-  emptyBox: { padding: 28, alignItems: 'center' },
-  emptyText: { fontSize: 13, color: '#94a3b8', fontWeight: '600', textAlign: 'center' },
-
-  orderCard: { backgroundColor: '#ffffff', padding: 14, borderRadius: 14, borderWidth: 1, borderColor: '#e2e8f0', gap: 6 },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  badgeText: { fontSize: 11, fontWeight: '800' },
-  codeText: { fontSize: 11, color: '#94a3b8', fontWeight: '700' },
-  issueText: { fontSize: 14, fontWeight: '800', color: '#0f172a', marginTop: 2 },
-  addrRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
-  addressText: { flex: 1, fontSize: 12, color: '#64748b', lineHeight: 17 },
-  photoBlock: { gap: 8 },
-  photoHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  photoHeadText: { fontSize: 12, fontWeight: '800', color: '#64748b' },
-  photoCount: {
-    fontSize: 11, fontWeight: '800', color: '#64748b', backgroundColor: '#f1f5f9',
-    minWidth: 20, textAlign: 'center', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 9, overflow: 'hidden',
-  },
-  photoStrip: { gap: 8, paddingRight: 4 },
-  photoThumb: { width: 84, height: 84, borderRadius: 12, backgroundColor: '#e9eef4' },
-  lightbox: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', alignItems: 'center', justifyContent: 'center' },
-  lightboxImg: { width: '92%', height: '80%' },
-  lightboxClose: { position: 'absolute', top: 46, right: 20, width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
-  customerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 5, borderTopWidth: 1, borderTopColor: '#f1f5f9', marginTop: 2, gap: 8 },
-  customerName: { fontSize: 12, fontWeight: '700', color: '#334155', flex: 1 },
-  customerPhone: { fontSize: 12, fontWeight: '800', color: '#ea580c' },
-  statusLine: { fontSize: 12, fontWeight: '800', color: '#c2410c' },
-
-  historyStatusRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 2 },
-  statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  statusBadgeText: { fontSize: 11, fontWeight: '800' },
-  historyFeeText: { fontSize: 13, fontWeight: '900', color: '#0f172a' },
-
-  assignedRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  assignedText: { fontSize: 12, fontWeight: '700', color: '#059669' },
-  primaryBtn: {
-    paddingVertical: 8,
-    borderRadius: 9,
-    backgroundColor: '#ea580c',
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  primaryBtnText: { fontSize: 12, fontWeight: '800', color: '#ffffff' },
-  detailBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    paddingVertical: 7.5,
-    borderRadius: 9,
-    backgroundColor: '#fff7ed',
-    borderWidth: 1.2,
-    borderColor: '#fed7aa',
-    marginTop: 4,
-  },
-  detailBtnText: { fontSize: 12, fontWeight: '800', color: '#ea580c' },
-
-  timeRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 },
-  timeText: { fontSize: 11, color: '#64748b', fontWeight: '600' },
-  vehicleRow: { backgroundColor: '#f8fafc', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, alignSelf: 'flex-start', marginTop: 1 },
-  vehicleText: { fontSize: 11.5, color: '#475569' },
-  payMethodBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: '#f1f5f9', paddingHorizontal: 6, paddingVertical: 2.5, borderRadius: 6 },
-  payMethodText: { fontSize: 10.5, color: '#64748b', fontWeight: '700' },
-  cancelBox: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#fef2f2', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#fee2e2', marginTop: 2 },
-  cancelText: { fontSize: 11.5, color: '#dc2626', fontWeight: '600', flex: 1 },
-
-  customDateBox: {
-    backgroundColor: '#f8fafc',
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    padding: 10,
-    gap: 8,
-    marginTop: 4,
-  },
-  dateStepperRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
-  },
-  dateStepBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dateDisplayWrap: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    backgroundColor: '#ffffff',
-    paddingVertical: 5,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#fed7aa',
-  },
-  dateDisplayText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#0f172a',
-  },
-  todayQuickBtn: {
-    paddingVertical: 5.5,
-    paddingHorizontal: 8,
-    borderRadius: 8,
-    backgroundColor: '#fff7ed',
-    borderWidth: 1,
-    borderColor: '#fed7aa',
-  },
-  todayQuickText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#ea580c',
-  },
-  quickDaysRow: {
-    flexDirection: 'row',
-    gap: 6,
-    paddingVertical: 2,
-  },
-  quickDayChip: {
-    paddingVertical: 3.5,
-    paddingHorizontal: 9,
-    borderRadius: 12,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  quickDayChipActive: {
-    backgroundColor: '#fff7ed',
-    borderColor: '#ea580c',
-  },
-  quickDayText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: '#64748b',
-  },
-  quickDayTextActive: {
-    color: '#ea580c',
-    fontWeight: '800',
-  },
-
-  resourceBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#f0fdf4',
-    paddingHorizontal: 14,
-    paddingVertical: 5.5,
-    borderBottomWidth: 1,
-    borderBottomColor: '#dcfce7',
-  },
-  resourceBarWarning: {
-    backgroundColor: '#fef2f2',
-    borderBottomColor: '#fee2e2',
-  },
-  resourceBarText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#15803d',
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  topupQuickBtn: {
-    backgroundColor: '#ea580c',
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
+  cardPressed: { backgroundColor: C.sunken },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: S.sm },
+  inlineIcon: { flexDirection: 'row', alignItems: 'center', gap: S.xs },
+  iconRow: { flexDirection: 'row', alignItems: 'flex-start', gap: S.sm },
+  iconTop: { marginTop: 3 },
+  plateRow: { flexDirection: 'row', alignItems: 'center', gap: S.sm },
+  // Biển số hiển thị như biển thật: viền mực, số tabular (DS-CMP-13).
+  plate: {
+    borderWidth: 1.5,
+    borderColor: C.ink,
     borderRadius: 6,
-    marginLeft: 6,
+    paddingHorizontal: S.sm,
+    paddingVertical: 2,
+    backgroundColor: C.surface,
+    flexShrink: 0,
   },
-  topupQuickBtnText: {
-    color: '#ffffff',
-    fontSize: 10,
-    fontWeight: '800',
+
+  photoBlock: { gap: S.sm },
+  photoStrip: { gap: S.sm },
+  photoThumb: { width: 72, height: 72, borderRadius: R.field, backgroundColor: C.sunken },
+
+  divider: { height: 1, backgroundColor: C.rule, marginVertical: S.xs },
+  personRow: { flexDirection: 'row', alignItems: 'center', gap: S.md },
+  callBtn: { minHeight: HIT.contact },
+  statusRow: { flexDirection: 'row' },
+
+  moneyBlock: { gap: S.sm, marginTop: S.xs },
+  moneyHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: S.sm },
+  pillGroup: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: S.sm, flexWrap: 'wrap' },
+  commissionBox: { backgroundColor: C.ground, borderRadius: R.field, paddingHorizontal: S.md, paddingVertical: S.xs },
+
+  actionGap: { marginTop: S.xs },
+  detailLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: S.xs, paddingTop: S.xs },
+
+  /* Bottom sheet bộ lọc */
+  sheetOverlay: { flex: 1, backgroundColor: C.scrim, justifyContent: 'flex-end' },
+  sheet: {
+    backgroundColor: C.surface,
+    borderTopLeftRadius: R.sheet,
+    borderTopRightRadius: R.sheet,
+    paddingHorizontal: LAYOUT.gutter,
+    paddingTop: S.sm,
+    ...E.e3,
   },
-  primaryBtnDisabled: {
-    backgroundColor: '#94a3b8',
+  grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: R.pill, backgroundColor: C.borderStrong, marginBottom: S.sm },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: S.sm, marginBottom: S.sm },
+  sheetBody: { gap: LAYOUT.sectionGap, paddingBottom: S.lg },
+  sheetSection: { gap: S.md },
+  chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: S.sm },
+  datePicker: { gap: S.md, backgroundColor: C.ground, borderRadius: R.field, padding: S.md },
+  dateStepper: { flexDirection: 'row', alignItems: 'center', gap: S.sm },
+  iconBtn: { width: HIT.min, height: HIT.min, borderRadius: R.pill, alignItems: 'center', justifyContent: 'center' },
+  iconBtnPressed: { backgroundColor: C.sunken },
+  sheetFooter: {
+    flexDirection: 'row',
+    gap: S.md,
+    paddingTop: S.md,
+    borderTopWidth: 1,
+    borderTopColor: C.rule,
+  },
+
+  /* Xem ảnh */
+  lightbox: { flex: 1, backgroundColor: C.ink, alignItems: 'center', justifyContent: 'center' },
+  lightboxImg: { width: '100%', height: '80%' },
+  lightboxClose: {
+    position: 'absolute',
+    right: S.lg,
+    width: HIT.min,
+    height: HIT.min,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

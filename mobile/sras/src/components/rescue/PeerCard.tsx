@@ -76,7 +76,8 @@ export function ContactActions({
   phone,
 }: {
   onMessage: () => void;
-  onFreeCall: () => void;
+  /** Bỏ trống thì ẩn nút "Gọi miễn phí" (màn không có gọi trong app). */
+  onFreeCall?: () => void;
   freeCallDisabled?: boolean;
   onCall: () => void;
   phone?: string | null;
@@ -84,7 +85,9 @@ export function ContactActions({
   return (
     <View style={styles.actions}>
       <ContactButton label="Nhắn tin" icon={MessageCircle} onPress={onMessage} />
-      <ContactButton label="Gọi miễn phí" icon={PhoneCall} onPress={onFreeCall} disabled={freeCallDisabled} />
+      {onFreeCall ? (
+        <ContactButton label="Gọi miễn phí" icon={PhoneCall} onPress={onFreeCall} disabled={freeCallDisabled} />
+      ) : null}
       <ContactButton label="Gọi điện" icon={Phone} onPress={onCall} disabled={!phone} />
     </View>
   );

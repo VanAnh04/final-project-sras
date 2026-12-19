@@ -45,6 +45,15 @@ public class RescueRequestResponse {
     private Long repairFee;
     private BigDecimal dispatchDistanceKm;
 
+    /**
+     * Phí sử dụng ứng dụng (hoa hồng sàn) — chỉ có khi chuyến đã xong (COMPLETED → RATED).
+     * Tính trên tổng giá trị đơn gồm cả tiền cọc; trước khi PAID là số dự kiến.
+     */
+    private BigDecimal commissionPercent;
+    private Long commissionAmount;
+    /** Tổng giá trị đơn − phí sử dụng ứng dụng. */
+    private Long garageNetAmount;
+
     private OffsetDateTime createdAt;
     private OffsetDateTime enRouteAt;
     private OffsetDateTime arrivedAt;

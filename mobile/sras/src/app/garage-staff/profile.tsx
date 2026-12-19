@@ -349,13 +349,13 @@ export default function GarageStaffProfileScreen() {
           ) : (
             <>
               <View style={styles.garageLine}>
-                <Building2 size={20} color={C.muted} strokeWidth={2} />
+                <Building2 size={20} color={C.accent} strokeWidth={2} />
                 <Txt variant="heading" style={styles.flex1}>
                   {garageInfo.garageName || 'Chưa có thông tin gara'}
                 </Txt>
               </View>
               <View style={styles.garageLine}>
-                <MapPin size={18} color={C.iconFaint} strokeWidth={2} />
+                <MapPin size={18} color={C.accent} strokeWidth={2} />
                 <Txt variant="meta" tone="muted" numberOfLines={2} style={styles.flex1}>
                   {garageInfo.garageAddress || 'Chưa cập nhật địa chỉ'}
                 </Txt>

@@ -31,7 +31,7 @@ export function AccountTitleBar({
           accessibilityLabel={action.dot ? `${action.label}, có mục mới` : action.label}
           style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
         >
-          <ActionIcon size={24} color={C.ink} strokeWidth={2} />
+          <ActionIcon size={24} color={C.accent} strokeWidth={2} />
           {action.dot ? <View style={styles.dot} /> : null}
         </Pressable>
       ) : null}
@@ -82,14 +82,14 @@ export function ProfileSummary({
       </View>
       <View style={styles.contactLines}>
         <View style={styles.contactLine}>
-          <Phone size={16} color={C.iconFaint} strokeWidth={2} />
+          <Phone size={16} color={C.accent} strokeWidth={2} />
           <Txt variant="meta" num tone={phone ? 'ink' : 'faint'} style={styles.flex1}>
             {phone || 'Chưa có số điện thoại'}
           </Txt>
         </View>
         {email ? (
           <View style={styles.contactLine}>
-            <Mail size={16} color={C.iconFaint} strokeWidth={2} />
+            <Mail size={16} color={C.accent} strokeWidth={2} />
             <Txt variant="meta" numberOfLines={1} style={styles.flex1}>
               {email}
             </Txt>
@@ -159,7 +159,7 @@ export function SettingsRow({ icon: Icon, label, detail, value, badge, trailing,
   const danger = tone === 'danger';
   const content = (
     <>
-      <Icon size={22} color={danger ? C.negative : C.muted} strokeWidth={2} />
+      <Icon size={22} color={danger ? C.negative : C.accent} strokeWidth={2} />
       <View style={[styles.rowBody, divider && styles.rowDivider]}>
         <View style={styles.flex1}>
           <View style={styles.rowLabelLine}>

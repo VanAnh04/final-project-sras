@@ -184,6 +184,7 @@ export default function CustomerTabsLayout() {
       <Tabs.Screen name="register-partner" options={{ tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="rescue-garage-select" options={{ tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="rescue-quote" options={{ tabBarStyle: { display: 'none' } }} />
+      <Tabs.Screen name="garage-extra-quote" options={{ tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="rescue-options" options={{ tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="rescue-emergency" options={{ tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="rescue-describe" options={{ tabBarStyle: { display: 'none' } }} />

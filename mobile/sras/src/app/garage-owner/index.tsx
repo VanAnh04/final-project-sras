@@ -55,7 +55,7 @@ const formatVnd = (n: number) =>
 const avatarUri = (name: string) =>
   `https://ui-avatars.com/api/?name=${encodeURIComponent(name || "NV")}&background=ea580c&color=ffffff&bold=true&length=1&size=96`;
 
-// Map Goong: marker vị trí gara (xanh dương) + marker nhân viên online (xanh lá).
+// Map Goong: marker gara tại toạ độ đã đăng ký (xanh dương) + marker nhân viên online (xanh lá).
 // Setter khai báo trước khi tải goong-js để inject từ RN không bị mất.
 function buildHomeMapHtml(lat: number, lng: number) {
   return `<!DOCTYPE html>
@@ -105,7 +105,9 @@ export default function GarageOwnerHomeScreen() {
   // cấp module khiến map bị co lại khi Fast Refresh / xoay màn.
   const { height: winH } = useWindowDimensions();
   const mapH = Math.round(winH * 0.42);
-  const gpsRef = useRef<{ lat: number; lng: number } | null>(null);
+  // Vị trí đang ghim cho gara; garagePosRef là toạ độ gara đã đăng ký (null nếu gara chưa có).
+  const pinRef = useRef<{ lat: number; lng: number } | null>(null);
+  const garagePosRef = useRef<{ lat: number; lng: number } | null>(null);
   const togglingRef = useRef(false);
 
   const [isOnline, setIsOnline] = useState(false);
@@ -211,7 +213,16 @@ export default function GarageOwnerHomeScreen() {
     }
   };
 
-  const locateMe = async () => {
+  const pinAt = (c: { lat: number; lng: number }) => {
+    pinRef.current = c;
+    setCoord(c);
+    webRef.current?.injectJavaScript(
+      `window.recenter && window.recenter(${c.lat}, ${c.lng}); true;`,
+    );
+  };
+
+  // Dự phòng khi gara chưa có toạ độ đăng ký: ghim theo GPS điện thoại.
+  const locateByGps = async () => {
     try {
       setLocating(true);
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -219,17 +230,32 @@ export default function GarageOwnerHomeScreen() {
       const pos = await Location.getCurrentPositionAsync({
         accuracy: Location.Accuracy.Balanced,
       });
-      const c = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-      gpsRef.current = c;
-      setCoord(c);
-      webRef.current?.injectJavaScript(
-        `window.recenter && window.recenter(${c.lat}, ${c.lng}); true;`,
-      );
+      pinAt({ lat: pos.coords.latitude, lng: pos.coords.longitude });
     } catch {
       /* giữ vị trí mặc định */
     } finally {
       setLocating(false);
     }
+  };
+
+  // Ghim gara tại toạ độ đã đăng ký, không theo vị trí hiện tại của chủ gara.
+  const loadGarageLocation = async () => {
+    try {
+      const garage = await garageApi.getMyGarage();
+      if (garage?.lat != null && garage?.lng != null) {
+        garagePosRef.current = { lat: garage.lat, lng: garage.lng };
+        pinAt(garagePosRef.current);
+        return;
+      }
+    } catch {
+      /* lỗi mạng → dùng GPS */
+    }
+    locateByGps();
+  };
+
+  const locateMe = () => {
+    if (garagePosRef.current) pinAt(garagePosRef.current);
+    else locateByGps();
   };
 
   useEffect(() => {
@@ -241,7 +267,7 @@ export default function GarageOwnerHomeScreen() {
       } catch { }
       setIsOnline(false);
       fetchDashboard();
-      locateMe();
+      loadGarageLocation();
     })();
   }, []);
   // Làm mới dashboard định kỳ chỉ khi đang xem tab này và app ở foreground.
@@ -319,7 +345,7 @@ export default function GarageOwnerHomeScreen() {
   }, [staffPts]);
 
   const onMapLoadEnd = () => {
-    const c = gpsRef.current || coord;
+    const c = pinRef.current || coord;
     let js = `window.setMe && window.setMe(${c.lat}, ${c.lng});`;
     js += `window.setStaff && window.setStaff(${JSON.stringify(JSON.stringify(staffPts))});`;
     js += `window.recenter && window.recenter(${c.lat}, ${c.lng});`;
