@@ -672,6 +672,7 @@ export default function GarageOrderDetailScreen() {
             <PeerCard
               role="Khách hàng"
               name={data.customer?.name || 'Khách hàng'}
+              avatarUrl={data.customer?.avatarUrl}
               lines={[data.customer?.phone || 'Chưa có số điện thoại']}
               actions={
                 <ContactActions
@@ -689,6 +690,7 @@ export default function GarageOrderDetailScreen() {
               <PeerCard
                 role="Thợ cứu hộ"
                 name={data.staff.name || 'Thợ cứu hộ'}
+                avatarUrl={data.staff.avatarUrl}
                 plate={data.rescueVehicle?.licensePlate}
                 lines={[data.staff.phone || 'Chưa có số điện thoại']}
                 actions={

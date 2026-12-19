@@ -126,6 +126,8 @@ public class RescueRequestServiceImpl implements RescueRequestService {
     private static final double MEET_POINT_SHIFT_KM = 0.1;
     /** GPS kém hơn mức này thì một điểm nhảy cũng vượt ngưỡng trên, không đủ tin để đổi tuyến. */
     private static final double MEET_POINT_MAX_ACCURACY_M = 50;
+    /** Số ảnh hiện trường tối đa thợ gửi kèm một báo giá. */
+    static final int MAX_QUOTE_PHOTOS = 3;
 
     private final RescueRequestRepository rescueRequestRepository;
     private final DispatchOfferRepository dispatchOfferRepository;
@@ -1906,25 +1908,38 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         RescueRequest req = requireRequest(requestId);
         assertGarageSideAccess(actor, req);
 
+        // Ảnh hiện trường: danh sách gửi lên là toàn bộ ảnh của báo giá (tối đa MAX_QUOTE_PHOTOS).
+        // Gửi lại báo giá thì ảnh cũ không còn trong danh sách bị gỡ, ảnh đã có không lưu trùng.
+        List<String> quotePhotoUrls = new ArrayList<>();
         Object photoUrlsObj = body != null ? body.get("photoUrls") : null;
         if (photoUrlsObj instanceof List<?> list) {
             for (Object item : list) {
-                if (item instanceof String url && !url.isBlank()) {
-                    RescueRequestPhoto photo = new RescueRequestPhoto();
-                    photo.setRequest(req);
-                    photo.setPhotoUrl(url.trim());
-                    photo.setPhotoType(PhotoType.STAFF_DIAGNOSIS);
-                    photo.setUploadedBy(actor);
-                    photoRepository.save(photo);
+                if (item instanceof String url && !url.isBlank() && !quotePhotoUrls.contains(url.trim())) {
+                    quotePhotoUrls.add(url.trim());
                 }
             }
         } else if (body != null && body.get("photoUrl") instanceof String singleUrl && !singleUrl.isBlank()) {
-            RescueRequestPhoto photo = new RescueRequestPhoto();
-            photo.setRequest(req);
-            photo.setPhotoUrl(singleUrl.trim());
-            photo.setPhotoType(PhotoType.STAFF_DIAGNOSIS);
-            photo.setUploadedBy(actor);
-            photoRepository.save(photo);
+            quotePhotoUrls.add(singleUrl.trim());
+        }
+        if (quotePhotoUrls.size() > MAX_QUOTE_PHOTOS) {
+            throw new BadRequestException("Chỉ được gửi tối đa " + MAX_QUOTE_PHOTOS + " ảnh hiện trường cho mỗi báo giá");
+        }
+        if (!quotePhotoUrls.isEmpty()) {
+            Set<String> kept = new HashSet<>();
+            for (RescueRequestPhoto existing : photoRepository.findByRequestOrderByIdAsc(req)) {
+                if (existing.getPhotoType() != PhotoType.STAFF_DIAGNOSIS) continue;
+                if (quotePhotoUrls.contains(existing.getPhotoUrl()) && kept.add(existing.getPhotoUrl())) continue;
+                photoRepository.delete(existing);
+            }
+            for (String url : quotePhotoUrls) {
+                if (kept.contains(url)) continue;
+                RescueRequestPhoto photo = new RescueRequestPhoto();
+                photo.setRequest(req);
+                photo.setPhotoUrl(url);
+                photo.setPhotoType(PhotoType.STAFF_DIAGNOSIS);
+                photo.setUploadedBy(actor);
+                photoRepository.save(photo);
+            }
         }
 
         List<RescueRequestItem> oldItems = rescueRequestItemRepository.findByRequestOrderByIdAsc(req);

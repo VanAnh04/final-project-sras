@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { Image, Pressable, StyleSheet, View } from 'react-native';
 import { MessageCircle, Phone, PhoneCall, Star } from 'lucide-react-native';
+import { resolveFileUrl } from '@/api/axiosClient';
 import { C, HIT, MAX_FONT_SCALE, R, S } from '@/theme/tokens';
 import { Txt } from './Txt';
 
@@ -16,6 +17,8 @@ type Props = {
   name: string;
   /** "Thợ cứu hộ", "Gara tiếp nhận"... */
   role: string;
+  /** Ảnh đại diện (URL tuyệt đối hoặc /uploads/...); trống hoặc lỗi tải thì hiện chữ cái đầu. */
+  avatarUrl?: string | null;
   rating?: number | null;
   /** Biển số xe cứu hộ — hiển thị như biển số thật, đủ to để đối chiếu từ xa. */
   plate?: string | null;
@@ -25,12 +28,25 @@ type Props = {
   children?: ReactNode;
 };
 
-export function PeerCard({ name, role, rating, plate, lines, actions, children }: Props) {
+export function PeerCard({ name, role, avatarUrl, rating, plate, lines, actions, children }: Props) {
+  const uri = avatarUrl?.trim() ? resolveFileUrl(avatarUrl.trim()) : null;
+  // Nhớ URL tải lỗi (không dùng cờ boolean) để đổi sang ảnh khác thì tự thử tải lại.
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+
   return (
     <View style={styles.card}>
       <View style={styles.top}>
         <View style={styles.avatar}>
-          <Txt variant="heading">{initials(name)}</Txt>
+          {uri && uri !== failedUri ? (
+            <Image
+              source={{ uri }}
+              style={styles.avatarImg}
+              onError={() => setFailedUri(uri)}
+              accessibilityIgnoresInvertColors
+            />
+          ) : (
+            <Txt variant="heading">{initials(name)}</Txt>
+          )}
         </View>
         <View style={styles.info}>
           <Txt variant="meta" tone="muted">
@@ -143,7 +159,9 @@ const styles = StyleSheet.create({
     backgroundColor: C.sunken,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
+  avatarImg: { width: '100%', height: '100%' },
   info: { flex: 1, minWidth: 0 },
   rating: { flexDirection: 'row', alignItems: 'center', gap: S.xs, marginTop: 2 },
   plate: {

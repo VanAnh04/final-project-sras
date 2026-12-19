@@ -48,6 +48,7 @@ export default function RescueQuoteScreen() {
 
   const [data, setData] = useState<RescueRequestDto | null>(null);
   const [loading, setLoading] = useState(true);
+  const [evidenceIdx, setEvidenceIdx] = useState(0);
   const [rejectModalVisible, setRejectModalVisible] = useState(false);
   const [approveModalVisible, setApproveModalVisible] = useState(false);
   const [errorModalMsg, setErrorModalMsg] = useState<string | null>(null);
@@ -151,10 +152,10 @@ export default function RescueQuoteScreen() {
   const rejectPayable = Math.max(0, inspectionFee - depositDeduction);
 
   // Lấy ảnh minh chứng hiện trường do thợ chụp gửi qua (không lấy nhầm ảnh khách gửi ban đầu)
-  const evidencePhoto =
-    data?.diagnosisPhotos && data.diagnosisPhotos.length > 0
-      ? resolveFileUrl(data.diagnosisPhotos[0])
-      : null;
+  const evidencePhotos = (data?.diagnosisPhotos || [])
+    .map((p) => resolveFileUrl(p))
+    .filter((u): u is string => !!u);
+  const evidencePhoto = evidencePhotos[Math.min(evidenceIdx, evidencePhotos.length - 1)] ?? null;
 
   const staffName = data?.staff?.name || data?.garage?.name || 'Thợ cứu hộ SRAS';
   const staffPhone = data?.staff?.phone || data?.garage?.phone || '';
@@ -530,7 +531,25 @@ export default function RescueQuoteScreen() {
               Ảnh thợ chụp khi kiểm tra
             </Txt>
             {evidencePhoto ? (
-              <Image source={{ uri: evidencePhoto }} style={styles.evidenceImage} resizeMode="cover" />
+              <>
+                <Image source={{ uri: evidencePhoto }} style={styles.evidenceImage} resizeMode="cover" />
+                {evidencePhotos.length > 1 ? (
+                  <View style={styles.evidenceThumbs}>
+                    {evidencePhotos.map((uri, i) => (
+                      <Pressable
+                        key={uri}
+                        onPress={() => setEvidenceIdx(i)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Xem ảnh ${i + 1}`}
+                        accessibilityState={{ selected: uri === evidencePhoto }}
+                        style={[styles.evidenceThumb, uri === evidencePhoto && styles.evidenceThumbOn]}
+                      >
+                        <Image source={{ uri }} style={styles.evidenceThumbImg} resizeMode="cover" />
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+              </>
             ) : (
               <Txt variant="body" tone="muted">
                 Thợ chưa gửi ảnh.
@@ -752,6 +771,18 @@ const styles = StyleSheet.create({
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: S.md },
   reasonBox: { backgroundColor: C.sunken, borderRadius: R.field, padding: S.md, gap: S.xs },
   evidenceImage: { width: '100%', height: 200, borderRadius: R.field, backgroundColor: C.sunken },
+  evidenceThumbs: { flexDirection: 'row', gap: S.sm },
+  evidenceThumb: {
+    width: 64,
+    height: 64,
+    borderRadius: R.field,
+    overflow: 'hidden',
+    borderWidth: 2,
+    borderColor: 'transparent',
+    backgroundColor: C.sunken,
+  },
+  evidenceThumbOn: { borderColor: C.primary },
+  evidenceThumbImg: { width: '100%', height: '100%' },
   avatar: {
     width: 48,
     height: 48,

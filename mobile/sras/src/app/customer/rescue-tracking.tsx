@@ -1745,6 +1745,7 @@ export default function RescueTrackingScreen() {
                 <PeerCard
                   role="Thợ cứu hộ"
                   name={data.staff.name}
+                  avatarUrl={data.staff.avatarUrl}
                   rating={data.staff.ratingCount ? data.staff.rating : null}
                   plate={data.rescueVehicle?.licensePlate}
                   lines={[data.garage?.name ? `Thuộc gara ${data.garage.name}` : null]}
@@ -1772,6 +1773,7 @@ export default function RescueTrackingScreen() {
                 <PeerCard
                   role="Gara phụ trách"
                   name={data.garage.name}
+                  avatarUrl={data.garage.avatarUrl}
                   rating={data.garage.ratingCount ? data.garage.avgRating : null}
                   lines={[data.garage.address]}
                   actions={

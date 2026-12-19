@@ -55,6 +55,15 @@ import {
 } from '../../components/rescue';
 import { C, HIT, INPUT_TEXT, LAYOUT, R, S } from '../../theme/tokens';
 
+// Số ảnh hiện trường tối đa cho một báo giá (backend cũng chặn ở MAX_QUOTE_PHOTOS).
+const MAX_QUOTE_PHOTOS = 3;
+
+/** Ảnh hiện trường: uri để hiển thị; url là đường dẫn trên server (có sau khi tải lên xong). */
+type QuotePhoto = { key: string; uri: string; url?: string; uploading?: boolean };
+
+const toQuotePhotos = (paths?: string[] | null): QuotePhoto[] =>
+  (paths || []).slice(0, MAX_QUOTE_PHOTOS).map((p) => ({ key: p, uri: resolveFileUrl(p) ?? p, url: p }));
+
 // Hiện số tiền đang gõ có dấu chấm phân cách (300000 → 300.000) để thợ đọc đúng trước khi gửi khách.
 const groupThousands = (digits: string) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 
@@ -107,8 +116,9 @@ export default function CreateQuoteScreen() {
   const [selectedFilterChip, setSelectedFilterChip] = useState<'ALL' | 'SELECTED' | number>('ALL');
 
   // Ảnh minh chứng hiện trường
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photos, setPhotos] = useState<QuotePhoto[]>([]);
+  const uploadingPhoto = photos.some((p) => p.uploading);
+  const canAddPhoto = photos.length < MAX_QUOTE_PHOTOS;
 
   // Mốc tính giờ ở hiện trường khi đơn chưa có arrivedAt
   const [mountedAt] = useState<number>(() => Date.now());
@@ -189,7 +199,7 @@ export default function CreateQuoteScreen() {
     setTowingFeeInput('');
     setTowingReason('');
     // 4. Reset ảnh minh chứng hiện trường
-    setPhotoUri(null);
+    setPhotos([]);
     // 5. Reset tìm kiếm & các mục chuẩn bị
     setSearchQuery('');
     setSelectedFilterChip('ALL');
@@ -234,14 +244,7 @@ export default function CreateQuoteScreen() {
           setLoadError(false);
           // Chỉ lấy ảnh minh chứng do nhân viên đã chụp tại hiện trường (diagnosisPhotos),
           // KHÔNG lấy ảnh sự cố khách gửi ban đầu / gửi AI phân tích (res.photos / res.customerPhotos).
-          const staffDiagPhotos = Array.isArray((res as any)?.diagnosisPhotos)
-            ? (res as any).diagnosisPhotos
-            : [];
-          if (staffDiagPhotos.length > 0) {
-            setPhotoUri(resolveFileUrl(staffDiagPhotos[0]) ?? null);
-          } else {
-            setPhotoUri(null);
-          }
+          setPhotos(toQuotePhotos(res?.diagnosisPhotos));
         }
       } catch (e) {
         console.warn('Lỗi tải thông tin ca cứu hộ:', e);
@@ -265,8 +268,7 @@ export default function CreateQuoteScreen() {
       const res = await rescueApi.getOne(requestId);
       setJob(res);
       setLoadError(false);
-      const staffDiagPhotos = Array.isArray((res as any)?.diagnosisPhotos) ? (res as any).diagnosisPhotos : [];
-      setPhotoUri(staffDiagPhotos.length > 0 ? resolveFileUrl(staffDiagPhotos[0]) ?? null : null);
+      setPhotos(toQuotePhotos(res?.diagnosisPhotos));
     } catch {
       setLoadError(true);
     } finally {
@@ -582,6 +584,10 @@ export default function CreateQuoteScreen() {
 
   // Chụp ảnh trực tiếp bằng Camera
   const handleTakePhoto = async () => {
+    if (!canAddPhoto) {
+      Alert.alert('Đủ ảnh rồi', `Mỗi báo giá gửi tối đa ${MAX_QUOTE_PHOTOS} ảnh. Xoá bớt một ảnh để chụp ảnh khác.`);
+      return;
+    }
     try {
       const { status } = await ImagePicker.requestCameraPermissionsAsync();
       if (status !== 'granted') {
@@ -597,8 +603,11 @@ export default function CreateQuoteScreen() {
       });
       if (!res.canceled && res.assets[0]?.uri) {
         const uri = res.assets[0].uri;
-        setPhotoUri(uri);
-        uploadEvidencePhoto(uri);
+        const key = uri;
+        setPhotos((prev) =>
+          prev.length >= MAX_QUOTE_PHOTOS ? prev : [...prev, { key, uri, uploading: true }]
+        );
+        uploadEvidencePhoto(key, uri);
       }
     } catch (err) {
       console.warn('Lỗi khi mở camera:', err);
@@ -606,16 +615,18 @@ export default function CreateQuoteScreen() {
     }
   };
 
-  const uploadEvidencePhoto = async (uri: string) => {
+  // Tải ảnh lên ngay khi chụp; lỗi thì để trống url, lúc gửi báo giá sẽ thử tải lại.
+  const uploadEvidencePhoto = async (key: string, uri: string) => {
+    let url: string | undefined;
     try {
-      setUploadingPhoto(true);
-      await rescueApi.uploadPhoto(uri);
+      url = await rescueApi.uploadPhoto(uri);
     } catch (err) {
       console.warn('Lỗi tải ảnh lên server:', err);
-    } finally {
-      setUploadingPhoto(false);
     }
+    setPhotos((prev) => prev.map((p) => (p.key === key ? { ...p, url, uploading: false } : p)));
   };
+
+  const removePhoto = (key: string) => setPhotos((prev) => prev.filter((p) => p.key !== key));
 
   // Loại phương tiện của khách yêu cầu
   const isMotorbike = job?.vehicleType ? String(job.vehicleType).toUpperCase() === 'MOTORBIKE' : false;
@@ -649,7 +660,16 @@ export default function CreateQuoteScreen() {
 
   // Gửi báo giá tới khách hàng
   const handleSendQuote = async () => {
-    if (!photoUri) {
+    if (uploadingPhoto) {
+      setWarnModal({
+        visible: true,
+        title: 'Ảnh đang tải lên',
+        message: 'Chờ ảnh hiện trường tải xong rồi gửi báo giá.',
+        type: 'warn',
+      });
+      return;
+    }
+    if (photos.length === 0) {
       setWarnModal({
         visible: true,
         title: 'Chưa có ảnh minh chứng',
@@ -700,12 +720,27 @@ export default function CreateQuoteScreen() {
   const executeSendQuote = async () => {
     try {
       setSubmitting(true);
-      let serverPhotoUrl = photoUri;
-      if (photoUri && (photoUri.startsWith('file://') || photoUri.startsWith('ph://') || photoUri.startsWith('content://'))) {
+      // Ảnh nào tải lên lỗi lúc chụp thì tải lại; vẫn lỗi thì dừng để thợ không gửi thiếu ảnh.
+      const photoUrls: string[] = [];
+      for (const p of photos) {
+        if (p.url) {
+          photoUrls.push(p.url);
+          continue;
+        }
         try {
-          serverPhotoUrl = await rescueApi.uploadPhoto(photoUri);
+          const url = await rescueApi.uploadPhoto(p.uri);
+          setPhotos((prev) => prev.map((x) => (x.key === p.key ? { ...x, url } : x)));
+          photoUrls.push(url);
         } catch (upErr) {
           console.warn('Lỗi upload ảnh minh chứng:', upErr);
+          setConfirmQuoteModalVisible(false);
+          setWarnModal({
+            visible: true,
+            title: 'Không tải được ảnh',
+            message: 'Có ảnh hiện trường chưa tải lên được. Kiểm tra mạng rồi gửi lại.',
+            type: 'warn',
+          });
+          return;
         }
       }
 
@@ -713,7 +748,7 @@ export default function CreateQuoteScreen() {
 
       if (Number.isFinite(requestId)) {
         await rescueApi.submitQuote(requestId, {
-          photoUrls: serverPhotoUrl ? [serverPhotoUrl] : [],
+          photoUrls,
           repairFee: totalRepairPrice,
           inspectionFee: baseRescueFee,
           rescueFee: baseRescueFee,
@@ -876,39 +911,68 @@ export default function CreateQuoteScreen() {
             </Notice>
           )}
 
-          {/* Ảnh hiện trường (bắt buộc) */}
+          {/* Ảnh hiện trường (bắt buộc, tối đa MAX_QUOTE_PHOTOS ảnh) */}
           <View style={styles.section}>
             <SectionHeader
               title="Ảnh hiện trường"
-              aside="Bắt buộc"
-              asideTone={photoUri ? 'muted' : 'warning'}
-              action={{ label: photoUri ? 'Chụp lại' : 'Chụp ảnh', onPress: handleTakePhoto }}
+              aside={photos.length > 0 ? `${photos.length}/${MAX_QUOTE_PHOTOS} ảnh` : 'Bắt buộc'}
+              asideTone={photos.length > 0 ? 'muted' : 'warning'}
+              action={canAddPhoto ? { label: 'Chụp ảnh', onPress: handleTakePhoto } : undefined}
             />
-            <Pressable
-              style={({ pressed }) => [styles.photoBox, !photoUri && styles.photoBoxEmpty, pressed && { opacity: 0.9 }]}
-              onPress={handleTakePhoto}
-              accessibilityRole="button"
-              accessibilityLabel={photoUri ? 'Chụp lại ảnh hiện trường' : 'Chụp ảnh hiện trường'}
-            >
-              {uploadingPhoto ? (
-                <View style={styles.photoState}>
-                  <ActivityIndicator color={C.muted} />
-                  <Txt variant="meta" tone="muted">
-                    Đang tải ảnh lên…
-                  </Txt>
-                </View>
-              ) : photoUri ? (
-                <Image source={{ uri: photoUri }} style={styles.photo} resizeMode="cover" />
-              ) : (
+            {photos.length === 0 ? (
+              <Pressable
+                style={({ pressed }) => [styles.photoBox, styles.photoBoxEmpty, pressed && { opacity: 0.9 }]}
+                onPress={handleTakePhoto}
+                accessibilityRole="button"
+                accessibilityLabel="Chụp ảnh hiện trường"
+              >
                 <View style={styles.photoState}>
                   <Camera size={28} color={C.muted} strokeWidth={2.2} />
                   <Txt variant="label">Chạm để chụp ảnh xe của khách</Txt>
                   <Txt variant="meta" tone="muted" align="center">
-                    Khách xem ảnh này khi duyệt giá.
+                    {`Chụp tối đa ${MAX_QUOTE_PHOTOS} ảnh. Khách xem các ảnh này khi duyệt giá.`}
                   </Txt>
                 </View>
-              )}
-            </Pressable>
+              </Pressable>
+            ) : (
+              <View style={styles.photoGrid}>
+                {photos.map((p, i) => (
+                  <View key={p.key} style={styles.photoTile}>
+                    <Image source={{ uri: p.uri }} style={styles.photo} resizeMode="cover" />
+                    {p.uploading ? (
+                      <View style={styles.photoOverlay}>
+                        <ActivityIndicator color="#FFFFFF" />
+                      </View>
+                    ) : null}
+                    <Pressable
+                      onPress={() => removePhoto(p.key)}
+                      disabled={submitting}
+                      hitSlop={8}
+                      style={styles.photoRemove}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Xoá ảnh hiện trường ${i + 1}`}
+                    >
+                      <X size={14} color="#FFFFFF" strokeWidth={2.6} />
+                    </Pressable>
+                  </View>
+                ))}
+                {canAddPhoto ? (
+                  <Pressable
+                    style={({ pressed }) => [styles.photoTile, styles.photoBoxEmpty, pressed && { opacity: 0.9 }]}
+                    onPress={handleTakePhoto}
+                    accessibilityRole="button"
+                    accessibilityLabel="Chụp thêm ảnh hiện trường"
+                  >
+                    <View style={styles.photoState}>
+                      <Camera size={22} color={C.muted} strokeWidth={2.2} />
+                      <Txt variant="meta" tone="muted">
+                        Thêm ảnh
+                      </Txt>
+                    </View>
+                  </Pressable>
+                ) : null}
+              </View>
+            )}
           </View>
 
           {/* Dịch vụ của gara */}
@@ -1276,7 +1340,13 @@ export default function CreateQuoteScreen() {
 
         {/* Nút gửi luôn trong vùng ngón cái; lý do còn thiếu nằm ngay trên nút (DS-CMP-02) */}
         <StickyActionBar
-          hint={!photoUri ? 'Cần chụp ảnh hiện trường trước khi gửi.' : undefined}
+          hint={
+            photos.length === 0
+              ? 'Cần chụp ảnh hiện trường trước khi gửi.'
+              : uploadingPhoto
+                ? 'Đang tải ảnh hiện trường lên…'
+                : undefined
+          }
           hintTone="warning"
         >
           <Button
@@ -1400,6 +1470,32 @@ const styles = StyleSheet.create({
     backgroundColor: C.surface,
   },
   photo: { width: '100%', height: '100%' },
+  photoGrid: { flexDirection: 'row', gap: S.sm },
+  photoTile: {
+    flex: 1,
+    maxWidth: '33%',
+    aspectRatio: 1,
+    borderRadius: R.field,
+    overflow: 'hidden',
+    backgroundColor: C.sunken,
+  },
+  photoOverlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  photoRemove: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
   photoState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: S.sm, padding: S.lg },
   search: {
     flexDirection: 'row',

@@ -1308,6 +1308,7 @@ export default function GarageStaffHomeScreen() {
 
           <PeerCard
             role="Khách hàng"
+            avatarUrl={job.customer?.avatarUrl}
             name={job.customer?.name || (job.customer?.phone ? `Khách (${job.customer.phone})` : (job.code ? `Khách hàng #${job.code}` : 'Khách hàng'))}
             lines={[[VEHICLE_LABEL[job.vehicleType] || job.vehicleType, job.customer?.phone].filter(Boolean).join(' · ')]}
             actions={

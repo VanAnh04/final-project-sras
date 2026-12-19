@@ -417,6 +417,7 @@ export default function StaffOrderDetailScreen() {
             <PeerCard
               role="Khách hàng"
               name={data.customer?.name || 'Khách hàng'}
+              avatarUrl={data.customer?.avatarUrl}
               lines={[customerPhone || 'Chưa có số điện thoại']}
               actions={
                 <ContactActions

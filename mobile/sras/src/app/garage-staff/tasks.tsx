@@ -783,6 +783,7 @@ export default function GarageStaffTasksScreen() {
         <PeerCard
           role="Khách hàng"
           name={activeTask.customer?.name ?? 'Khách hàng'}
+          avatarUrl={activeTask.customer?.avatarUrl}
           lines={[activeTask.customer?.phone]}
           actions={
             <ContactActions
