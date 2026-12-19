@@ -1348,15 +1348,12 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         RescueRequest req = requireRequest(requestId);
         RescueStatus from = req.getStatus();
 
+        // Kiểm quyền trước mọi nhánh, kể cả trạng thái trùng — nếu không người lạ gửi đúng trạng thái hiện tại vẫn đọc
+        // được đơn (tên + SĐT khách). Khách duyệt báo giá qua /accept-quote, /decline-quote, không đi qua /status.
+        assertGarageSideAccess(actor, req);
+
         if (from == target) {
             return toResponseFor(actor, req);
-        }
-
-        if ((from == RescueStatus.DIAGNOSED || from == RescueStatus.ARRIVED)
-                && (target == RescueStatus.REPAIRING_ONSITE || target == RescueStatus.TOW_TO_GARAGE)) {
-            assertCanView(actor, req);
-        } else {
-            assertGarageSideAccess(actor, req);
         }
 
         boolean ok = (from == RescueStatus.ASSIGNED && target == RescueStatus.EN_ROUTE)
@@ -1473,8 +1470,7 @@ public class RescueRequestServiceImpl implements RescueRequestService {
             }
         }
 
-        ActorType actorType = actor.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF
-                : (actor.getRole() == UserRole.CUSTOMER ? ActorType.CUSTOMER : ActorType.GARAGE_OWNER);
+        ActorType actorType = actor.getRole() == UserRole.GARAGE_STAFF ? ActorType.GARAGE_STAFF : ActorType.GARAGE_OWNER;
 
         recordHistory(req, from, target, actor, actorType, historyNote);
         rescueNotifier.statusAdvanced(req, actor, target);
@@ -2696,6 +2692,11 @@ public class RescueRequestServiceImpl implements RescueRequestService {
         throw new UnauthorizedException("Bạn không có quyền xem yêu cầu này");
     }
 
+    /**
+     * "Phía gara" của một đơn = CHỈ chủ gara đã nhận đơn hoặc nhân viên được gán vào đơn (business-rules §1).
+     * Khách, nhân viên chưa được gán (kể cả cùng gara) và người của gara khác đều bị chặn — các thao tác dùng hàm này
+     * gồm thu tiền mặt, đổi trạng thái, báo giá, hạng mục phát sinh nên không được nới thêm ngoại lệ.
+     */
     private void assertGarageSideAccess(User user, RescueRequest req) {
         if (user.getRole() == UserRole.GARAGE_OWNER) {
             Garage g = garageRepository.findByOwner(user).orElse(null);
@@ -2706,16 +2707,6 @@ public class RescueRequestServiceImpl implements RescueRequestService {
             if (req.getStaff() != null && req.getStaff().getUser() != null
                     && req.getStaff().getUser().getId().equals(user.getId()))
                 return;
-            GarageStaff gs = garageStaffRepository.findByUserAndIsDeletedFalse(user).orElse(null);
-            if (gs != null && req.getGarage() != null && gs.getGarage() != null
-                    && gs.getGarage().getId().equals(req.getGarage().getId())) {
-                return;
-            }
-            if (gs != null)
-                return;
-        }
-        if (req.getCustomer() != null && req.getCustomer().getId().equals(user.getId())) {
-            return;
         }
         throw new UnauthorizedException("Bạn không có quyền cập nhật yêu cầu này");
     }
