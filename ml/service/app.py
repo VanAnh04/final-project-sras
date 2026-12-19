@@ -30,7 +30,7 @@ log = logging.getLogger("ml-service")
 class Settings(BaseModel):
     models_dir: Path = ML_DIR / "models"
     text_model: str = "text_v2"
-    image_model: str = "image_v2"
+    image_model: str = "image_v3"
     vehicle_model: str = "vehicle_v2"  # để trống = tắt kiểm tra loại xe trong ảnh
     api_key: str = ""
     max_image_mb: float = 8
@@ -70,6 +70,13 @@ class PredictionOut(Api):
     top: list[TopItem]
 
 
+class SecondaryOut(Api):
+    label: str
+    label_vi: str
+    source: str = Field(description="IMAGE (thấy trong ảnh) | TEXT (theo mô tả)")
+    uncertain: bool = Field(description="True khi nguồn này chưa đủ chắc (ảnh yếu / mô tả dưới ngưỡng)")
+
+
 class DiagnosisOut(Api):
     label: str = Field(description="DEAD_BATTERY | FLAT_TIRE | ENGINE_FAILURE | OUT_OF_FUEL | ACCIDENT | OTHER")
     label_vi: str
@@ -82,8 +89,10 @@ class DiagnosisOut(Api):
     image_vehicle_type: str = Field(description="Loại xe trong ảnh: CAR | MOTORBIKE | NOT_VEHICLE | UNCLEAR | NO_PHOTO")
     symptom_vehicle_type: str = Field(description="Loại xe mô tả nhắc tới: CAR | MOTORBIKE | NOT_MENTIONED")
     vehicles: list[PredictionOut] = Field(description="Loại xe của từng ảnh (rỗng khi chưa có mô hình loại xe)")
-    secondary_label: str | None = Field(None, description="Sự cố thứ hai thấy trong ảnh, khác sự cố mô tả (cờ MULTIPLE_ISSUES)")
+    secondary_label: str | None = Field(None, description="Sự cố phụ đầu tiên (cờ MULTIPLE_ISSUES) — xem secondaryLabels")
     secondary_label_vi: str | None = None
+    secondary_labels: list[SecondaryOut] = Field(default_factory=list, description="Mọi sự cố phụ, khác nhãn chính")
+    invalid_images: list[int] = Field(default_factory=list, description="Số thứ tự (từ 0) các ảnh không phải ảnh xe")
 
 
 class TextIn(Api):

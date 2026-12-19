@@ -26,6 +26,7 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 VERSIONS = {
     "v1": dict(text_model="text_v1", image_model="image_v1", vehicle_model="vehicle_v1"),
     "v2": dict(text_model="text_v2", image_model="image_v2", vehicle_model="vehicle_v2"),
+    "v3": dict(text_model="text_v2", image_model="image_v3", vehicle_model="vehicle_v2"),  # chỉ mô hình sự cố có v3
 }
 
 
@@ -59,7 +60,7 @@ def main() -> None:
     ap.add_argument("paths", nargs="+", help="file ảnh hoặc thư mục (quét cả thư mục con)")
     ap.add_argument("--vehicle", choices=["CAR", "MOTORBIKE"], required=True, help="loại xe khách chọn trong app")
     ap.add_argument("--text", default=None, help="mô tả khách gõ (mặc định: không có)")
-    ap.add_argument("--version", choices=list(VERSIONS), default="v2")
+    ap.add_argument("--version", choices=list(VERSIONS), default="v3")
     ap.add_argument("--compare", choices=list(VERSIONS), help="chạy thêm phiên bản này để so")
     args = ap.parse_args()
 

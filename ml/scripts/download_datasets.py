@@ -56,6 +56,9 @@ COMMONS = "commons"
 # Ảnh nhóm tự chụp, chép vào data/raw/self/<thư mục>/ (không có trên Kaggle / Commons) — xem SELF_FOLDERS
 SELF = "self"
 SELF_LICENSE = "Ảnh nhóm SRAS tự chụp"
+# Ảnh tự vẽ bằng scripts/make_synthetic_docs.py (giấy tờ, bảng giá, chụp màn hình app) — data/raw/synthetic/<thư mục>/
+SYNTHETIC = "synthetic"
+SYNTHETIC_LICENSE = "Ảnh tự sinh (scripts/make_synthetic_docs.py)"
 
 
 def raw(ref: str) -> Path:
@@ -300,6 +303,21 @@ SELF_FOLDERS = {
 }
 SOURCES += [Source(label, f"self_{folder}", SELF, folders(SELF, folder), 400) for folder, label in SELF_FOLDERS.items()]
 
+# Mô hình sự cố v3 (ảnh thật 2026-12-17):
+# (1) ảnh xe VinFast móp nát đuôi trong xưởng chỉ được v2 chấm "va chạm" 53% (< ngưỡng 0,7) ⇒ bị coi như không thấy gì.
+#     Chấm v2 trên 650 ảnh hư hỏng anujms CHƯA dùng: chỉ 78% đạt ≥ 0,7 ⇒ lớp ACCIDENT thiếu đa dạng (v2 chỉ lấy 500/1150
+#     ảnh anujms, còn lại là ảnh cận CarDD). v3 lấy hết ảnh anujms + thêm ảnh "xe nguyên vẹn" cho cân.
+# (2) ảnh bảng giá dịch vụ chỉ được chấm "không phải xe" 60% — lớp INVALID chưa có ảnh chữ / giao diện app nào.
+#     Thêm ảnh giấy tờ / bảng giá / màn hình chat tự sinh (không có dataset công khai tiếng Việt kiểu này).
+for src in SOURCES:
+    if src.name == "anujms_damage":
+        src.quota = 1150
+    elif src.name == "ripik_damage":
+        src.quota = 500
+    elif src.name == "anujms_whole":
+        src.quota = 650
+SOURCES += [Source("INVALID", "synthetic_docs", SYNTHETIC, folders(SYNTHETIC, "docs"), 350)]
+
 TASKS = {
     "damage": (SOURCES, OUT_DIR, SOURCES_CSV),
     "vehicle": (VEHICLE_SOURCES, VEHICLE_OUT_DIR, VEHICLE_SOURCES_CSV),
@@ -403,6 +421,8 @@ def build(sources: list[Source], out_dir: Path, sources_csv: Path, max_side: int
                 url, license_ = commons_meta(path)
             elif src.dataset == SELF:
                 url, license_ = "", SELF_LICENSE
+            elif src.dataset == SYNTHETIC:
+                url, license_ = "", SYNTHETIC_LICENSE
             else:
                 url, license_ = f"https://www.kaggle.com/datasets/{src.dataset}", DATASETS[src.dataset]
             rows.append({

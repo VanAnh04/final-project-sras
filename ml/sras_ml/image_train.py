@@ -53,3 +53,38 @@ class RandomGaussianNoise:
         if random.random() < self.p:
             t = (t + torch.randn_like(t) * random.uniform(*self.sigma)).clamp(0, 1)
         return t
+
+
+class RandomAppOverlay:
+    """Vẽ lớp giao diện app lên ảnh (nút tròn ở góc, watermark chữ, thanh trạng thái / thanh dưới) — áp lên ảnh PIL.
+
+    Ảnh thật khách gửi hay là ảnh lưu lại từ Facebook / Zalo / thư viện ảnh còn dính nút "..." "x", nút kính lúp và
+    watermark "@tên" (vd. ảnh xe móp đuôi 2026-12-17). Áp cho MỌI lớp để mô hình không học tắt "có nút / chữ = hư hỏng".
+    """
+
+    def __init__(self, p: float = 0.3):
+        self.p = p
+
+    def __call__(self, img):
+        if random.random() >= self.p:
+            return img
+        from PIL import Image, ImageDraw
+
+        img = img.convert("RGB")
+        w, h = img.size
+        layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        r = max(8, int(min(w, h) * random.uniform(0.04, 0.07)))
+        for _ in range(random.randint(1, 4)):  # nút tròn mờ ở 4 góc
+            cx = random.choice([r * 2, w - r * 2]) + random.randint(-r, r) * random.choice([0, 3])
+            cy = random.choice([r * 2, h - r * 2])
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(40, 40, 40, random.randint(90, 170)))
+            d.line((cx - r // 2, cy, cx + r // 2, cy), fill=(255, 255, 255, 230), width=max(2, r // 5))
+        if random.random() < 0.5:  # watermark chữ dọc / ngang ở mép
+            text = "@" + "".join(random.choice("abcdefghiklmnopqrstuvxy") for _ in range(random.randint(6, 14)))
+            d.text((w - random.randint(w // 3, w // 2), h - r * 3), text, fill=(255, 255, 255, 200))
+        if random.random() < 0.3:  # thanh trạng thái / thanh điều hướng
+            bar = int(h * random.uniform(0.04, 0.08))
+            y0 = 0 if random.random() < 0.5 else h - bar
+            d.rectangle((0, y0, w, y0 + bar), fill=random.choice([(0, 0, 0, 200), (255, 255, 255, 220)]))
+        return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")

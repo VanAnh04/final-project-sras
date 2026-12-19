@@ -799,6 +799,15 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             return withMlSource(irrelevant, ml);
         }
 
+        // 1a'. Gửi lẫn ảnh không phải xe (bảng giá, giấy tờ, màn hình...) cùng ảnh xe: báo ảnh đó không khớp mô tả, không
+        //      lặng lẽ bỏ qua (ảnh thật 2026-12-17: ảnh xe máy + ảnh bảng giá + "hết bình" vẫn ra hết bình 61%).
+        //      Mọi ảnh đều không phải xe ⇒ đi tiếp xuống 1b (báo "ảnh không phải xe" như Gemini).
+        List<Integer> invalidPhotos = ml.invalidImages().stream().filter(i -> i >= 0 && i < photoCount).distinct().sorted().toList();
+        if (photosSent && !invalidPhotos.isEmpty() && invalidPhotos.size() < photoCount) {
+            log.info("[ml-service] Ảnh {} không phải ảnh xe (gửi {} ảnh), mô tả: {}", invalidPhotos, photoCount, symptom);
+            return withMlSource(strayPhotoResponse(invalidPhotos, symptom, ml.imageVehicleType(), ml.symptomVehicleType()), ml);
+        }
+
         // 1b. Ảnh / mô tả không khớp loại xe / dòng xe khách chọn (dùng chung luật với Gemini)
         AiDiagnosisResponse mlResult = buildMlDiagnosis(ml, vehicleType, vehicleModel, symptom, energyType);
         if ("MOTORBIKE".equals(vehicleType)) {
@@ -808,7 +817,10 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         }
         String imageType = ml.imageVehicleType();
         boolean imageEvidence = ml.decidedBy() != null && ml.decidedBy().contains("IMAGE");
-        if (photosSent && !imageEvidence && ml.hasFlag(MlServiceClient.FLAG_INVALID_IMAGE)
+        if (photosSent && !invalidPhotos.isEmpty()) {
+            // Mọi ảnh đều không phải ảnh xe (ml-service gộp mô hình sự cố + mô hình loại xe cho từng ảnh)
+            imageType = "NOT_VEHICLE";
+        } else if (photosSent && !imageEvidence && ml.hasFlag(MlServiceClient.FLAG_INVALID_IMAGE)
                 && !"CAR".equals(imageType) && !"MOTORBIKE".equals(imageType)) {
             // Mô hình sự cố chắc ảnh không phải xe, mô hình loại xe không thấy xe nào ⇒ coi là ảnh không phải xe
             imageType = "NOT_VEHICLE";
@@ -834,12 +846,19 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
 
         // 2. ML chắc chắn — trừ khi có ảnh mà ML không nhận ra xe trong ảnh và ảnh cũng không góp vào kết luận
         //    (kết luận chỉ dựa vào chữ): ảnh có thể không phải xe (chụp màn hình, đồ vật...) ⇒ để Gemini xem ảnh
-        boolean photoUnverified = photosSent && !imageEvidence && !"CAR".equals(imageType) && !"MOTORBIKE".equals(imageType);
+        //    Cũng hỏi Gemini khi có ảnh xe mô hình không đọc rõ (UNCLEAR_IMAGE): vd. xe đang sửa dở, cản đã tháo — mô hình
+        //    chấm "xe lành" 0,52 rồi kết luận chỉ theo chữ kèm câu "AI chưa thấy vết va chạm" (ảnh thật 2026-12-17)
+        boolean unclearPhoto = photosSent && ml.hasFlag(MlServiceClient.FLAG_UNCLEAR_IMAGE);
+        boolean photoUnverified = unclearPhoto
+                || (photosSent && !imageEvidence && !"CAR".equals(imageType) && !"MOTORBIKE".equals(imageType));
         if (photosSent && !imageEvidence && checked.getTroubleshootingSteps() != null) {
             // Ảnh đã được phân tích nhưng không thấy lốp xẹp / va chạm — nói rõ để khách không nghĩ ảnh bị bỏ qua
             List<String> steps = new ArrayList<>(checked.getTroubleshootingSteps());
-            steps.add(0, "Ảnh: AI chưa thấy lốp xẹp hay vết va chạm rõ ràng — kết luận dựa trên mô tả. "
-                    + "Nếu xe có hư hỏng nhìn thấy được, hãy chụp cận cảnh đúng chỗ đó.");
+            steps.add(0, unclearPhoto
+                    ? "Ảnh: AI chưa đọc rõ ảnh (góc chụp xa / xe đang tháo dỡ) nên chưa xác nhận được hư hỏng — kết luận "
+                      + "dựa trên mô tả. Hãy chụp cận cảnh đúng chỗ hư hỏng để chẩn đoán chính xác hơn."
+                    : "Ảnh: AI chưa thấy lốp xẹp hay vết va chạm rõ ràng — kết luận dựa trên mô tả. "
+                      + "Nếu xe có hư hỏng nhìn thấy được, hãy chụp cận cảnh đúng chỗ đó.");
             checked.setTroubleshootingSteps(steps);
         }
         if (!ml.uncertain() && !photoUnverified) {
@@ -869,6 +888,39 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         response.setDiagnosisSource(SOURCE_ML);
         response.setAiFlags(ml.flags());
         return response;
+    }
+
+    /**
+     * Khách gửi lẫn ảnh không phải xe cùng ảnh xe. Cùng kiểu trả về với nhánh Gemini (validateMultiPhotoConsistency):
+     * invalidImage + hasIrrelevantPhotoInBatch để mobile hiện "ảnh không hợp lệ" và cho khách xoá ảnh đó.
+     */
+    static AiDiagnosisResponse strayPhotoResponse(List<Integer> invalidPhotos, String symptom,
+                                                  String imageVehicleType, String symptomVehicleType) {
+        String photos = invalidPhotos.stream().map(i -> "Ảnh " + (i + 1))
+                .collect(java.util.stream.Collectors.joining(", "));
+        String against = StringUtils.hasText(symptom)
+                ? " nên không khớp với mô tả \"" + (symptom.length() > 60 ? symptom.substring(0, 60) + "…" : symptom) + "\""
+                : "";
+        return AiDiagnosisResponse.builder()
+                .diagnosedIssue("Ảnh và mô tả không khớp — có ảnh không phải ảnh xe")
+                .confidence("THAP")
+                .confidenceScore(10)
+                .severity("NHE")
+                .emergencyAdvice(photos + " không phải ảnh xe (giấy tờ, bảng giá, màn hình, phong cảnh...)" + against
+                        + ". Vui lòng xóa ảnh đó và chỉ gửi ảnh của phương tiện đang gặp sự cố rồi chẩn đoán lại.")
+                .suggestedIssueType("OTHER")
+                .suggestedService("Chỉ gửi ảnh phương tiện gặp sự cố")
+                .autoFilledNote("Cần thợ kiểm tra trực tiếp (có ảnh không liên quan đến phương tiện)")
+                .troubleshootingSteps(List.of(
+                        "Xóa " + photos.toLowerCase() + " (không phải ảnh xe)",
+                        "Chỉ gửi ảnh chụp xe / chỗ hư hỏng, kèm mô tả rồi bấm chẩn đoán lại"))
+                .imageVehicleType(imageVehicleType)
+                .symptomVehicleType(symptomVehicleType)
+                .hasIrrelevantPhotoInBatch(true)
+                .multipleVehicleTypesInPhotos(false)
+                .invalidImage(true)
+                .invalidDescription(false)
+                .build();
     }
 
     /** Giống TRƯỜNG HỢP 1 trong prompt Gemini: mô tả không nói gì về xe và không có ảnh làm bằng chứng. */
@@ -2293,27 +2345,33 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         }
         List<JsonNode> candidates = new ArrayList<>();
         List<Set<String>> candidateTerms = new ArrayList<>();
+        // Độ hiếm của từ tính trên MỌI ca bệnh cùng loại xe / động cơ (không chỉ ca cùng nhãn): nhóm va chạm của ô tô
+        // xăng chỉ có 1 ca (đèn cảnh báo túi khí) ⇒ tính trong nhóm thì "đèn", "chạm" đều "hiếm" và câu "móp xe, vỡ
+        // đèn" bị gán nhầm thành lỗi túi khí (ảnh thật 2026-12-17)
+        List<Set<String>> poolTerms = new ArrayList<>();
         for (JsonNode node : faultKnowledgeBase) {
             String nodeVehicle = node.path("vehicle_type").asText("");
             if (!"BOTH".equalsIgnoreCase(nodeVehicle) && StringUtils.hasText(vehicleType) && !vehicleType.equalsIgnoreCase(nodeVehicle)) {
                 continue;
             }
-            if (requiredIssueType != null && !requiredIssueType.equals(node.path("suggested_issue_type").asText())) {
-                continue;
-            }
             if (!powertrainMatches(node, electric)) {
                 continue;
             }
+            Set<String> terms = knowledgeTerms(node.path("symptom").asText("") + " . "
+                    + node.path("diagnosed_issue").asText("") + " . " + node.path("category").asText(""));
+            poolTerms.add(terms);
+            if (requiredIssueType != null && !requiredIssueType.equals(node.path("suggested_issue_type").asText())) {
+                continue;
+            }
             candidates.add(node);
-            candidateTerms.add(knowledgeTerms(node.path("symptom").asText("") + " . "
-                    + node.path("diagnosed_issue").asText("") + " . " + node.path("category").asText("")));
+            candidateTerms.add(terms);
         }
         if (candidates.isEmpty()) {
             return null;
         }
 
         // Từ / cụm có mặt ở quá nhiều ca bệnh không giúp phân biệt nguyên nhân → bỏ qua
-        int maxDf = Math.max(2, candidates.size() / 4);
+        int maxDf = Math.max(2, poolTerms.size() / 4);
         JsonNode bestMatch = null;
         int maxScore = 0;
         Set<String> queryTerms = knowledgeTerms(lower);
@@ -2321,7 +2379,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
             int score = 0;
             for (String term : queryTerms) {
                 if (!candidateTerms.get(i).contains(term)) continue;
-                long df = candidateTerms.stream().filter(t -> t.contains(term)).count();
+                long df = poolTerms.stream().filter(t -> t.contains(term)).count();
                 if (df > maxDf) continue;
                 // Cụm 2 âm tiết ("ngập nước", "dây curoa") mới là từ có nghĩa; âm tiết hiếm được cộng thêm
                 score += term.indexOf(' ') >= 0 ? 3 : (df <= 2 ? 2 : 1);
@@ -2461,17 +2519,41 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
         String confidence = ml.uncertain() ? "CAN_KIEM_TRA" : (score >= 75 ? "CAO" : "TRUNG_BINH");
 
         String service = match != null ? match.path("suggested_service").asText(template.service()) : template.service();
-        String secondary = ml.hasFlag(MlServiceClient.FLAG_MULTIPLE_ISSUES) && ISSUE_TYPES.contains(ml.secondaryLabel())
-                && !ml.secondaryLabel().equals(issueType) ? ml.secondaryLabel() : null;
-        if (secondary != null) {
-            // Ảnh thấy thêm một sự cố khác sự cố khách kể (vd. đề không nổ + ảnh lốp xẹp): báo cả hai để thợ mang đủ đồ
-            IssueTemplate extra = templateFor(secondary, vehicleType, energyType);
+        String severity = match != null ? match.path("severity").asText(template.severity()) : template.severity();
+        // Sự cố phụ (ảnh thấy sự cố khác mô tả, 2 ảnh 2 sự cố, hoặc mô tả gợi ý sự cố khác ảnh): báo hết để thợ mang đủ đồ
+        List<MlServiceClient.Secondary> extras = new ArrayList<>();
+        if (ml.hasFlag(MlServiceClient.FLAG_MULTIPLE_ISSUES)) {
+            Set<String> seen = new HashSet<>(Set.of(issueType));
+            for (MlServiceClient.Secondary sec : ml.secondaryLabels()) {
+                if (ISSUE_TYPES.contains(sec.label()) && seen.add(sec.label())) {
+                    extras.add(sec);
+                }
+            }
+        }
+        if (!extras.isEmpty()) {
+            // Nhãn chính lấy từ ảnh khi mô tả chỉ là sự cố phụ, hoặc khi ml-service kết luận theo ảnh
+            boolean primaryFromImage = "IMAGE".equals(ml.decidedBy())
+                    || extras.stream().anyMatch(e -> MlServiceClient.SOURCE_TEXT.equals(e.source()));
             String primaryIssue = diagnosedIssue;
-            diagnosedIssue = primaryIssue + " + " + extra.diagnosedIssue() + " (thấy trong ảnh)";
-            service = service + " + " + extra.service();
-            extra.steps().forEach(step -> steps.add("[" + extra.diagnosedIssue() + "] " + step));
-            steps.add(0, "Xe có thể gặp 2 sự cố: theo mô tả là " + primaryIssue + ", theo ảnh là "
-                    + extra.diagnosedIssue() + " — thợ sẽ kiểm tra và xử lý cả hai khi tới nơi.");
+            List<String> parts = new ArrayList<>();
+            parts.add(primaryIssue + (primaryFromImage ? " (thấy trong ảnh)" : " (theo mô tả)"));
+            StringBuilder title = new StringBuilder(primaryIssue);
+            for (MlServiceClient.Secondary sec : extras) {
+                IssueTemplate extra = templateFor(sec.label(), vehicleType, energyType);
+                String where = MlServiceClient.SOURCE_TEXT.equals(sec.source())
+                        ? "theo mô tả, cần kiểm tra"
+                        : sec.uncertain() ? "ảnh có dấu hiệu, cần kiểm tra" : "thấy trong ảnh";
+                title.append(" + ").append(extra.diagnosedIssue()).append(" (").append(where).append(")");
+                parts.add(extra.diagnosedIssue() + " (" + where + ")");
+                service = service + " + " + extra.service();
+                extra.steps().forEach(step -> steps.add("[" + extra.diagnosedIssue() + "] " + step));
+                if (!sec.uncertain() && severityRank(extra.severity()) > severityRank(severity)) {
+                    severity = extra.severity();
+                }
+            }
+            diagnosedIssue = title.toString();
+            steps.add(0, "Xe có thể gặp " + parts.size() + " sự cố: " + String.join("; ", parts)
+                    + " — thợ sẽ kiểm tra và xử lý " + (parts.size() == 2 ? "cả hai" : "tất cả") + " khi tới nơi.");
         } else if (ml.uncertain()) {
             // Lời nhắc đặt lên đầu danh sách để khách thấy trước
             steps.add(0, "AI chưa chắc chắn về sự cố này — hãy mô tả rõ hơn (tiếng kêu, đèn báo, lúc nào bị) hoặc tự chọn loại sự cố.");
@@ -2488,7 +2570,7 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 .diagnosedIssue(diagnosedIssue)
                 .confidence(confidence)
                 .confidenceScore(score)
-                .severity(match != null ? match.path("severity").asText(template.severity()) : template.severity())
+                .severity(severity)
                 .emergencyAdvice(match != null ? match.path("emergency_advice").asText(template.advice()) : template.advice())
                 .suggestedIssueType(issueType)
                 .suggestedService(service)
@@ -2497,6 +2579,14 @@ public class GeminiAiDiagnosisServiceImpl implements AiDiagnosisService {
                 .diagnosisSource(SOURCE_ML)
                 .aiFlags(ml.flags())
                 .build();
+    }
+
+    private static int severityRank(String severity) {
+        return switch (severity == null ? "" : severity) {
+            case "NGUY_HIEM" -> 2;
+            case "CANH_BAO" -> 1;
+            default -> 0;
+        };
     }
 
     /**

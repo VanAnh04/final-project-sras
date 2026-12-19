@@ -60,14 +60,22 @@ luận cuối + `imageVehicleType` + `symptomVehicleType`).
 |---|---|---|---|
 | Chỉ có chữ | theo chữ | `TEXT` | `LOW_CONFIDENCE` nếu dưới ngưỡng |
 | Ảnh thấy rõ lốp xẹp / va chạm, trùng chữ | theo chữ, tự tin = 1 − (1 − p_chữ)(1 − p_ảnh) | `TEXT+IMAGE` | — |
-| Ảnh thấy rõ, chữ không chắc | theo ảnh | `IMAGE` | — |
-| Ảnh thấy rõ, chữ chắc nhưng khác (xe gặp cả hai sự cố) | theo chữ, sự cố ảnh vào `secondaryLabel` | `TEXT+IMAGE` | `MULTIPLE_ISSUES` |
-| Ảnh "xe bình thường" / ảnh không chắc | theo chữ | `TEXT` | — |
-| Có ảnh "không phải xe" | theo chữ | `TEXT` | `INVALID_IMAGE` |
+| Ảnh chỉ "nghiêng về" lốp xẹp / va chạm (0,5–0,7), trùng chữ | theo chữ, cộng độ tự tin như trên | `TEXT+IMAGE` | — |
+| Ảnh thấy rõ, chữ không chắc | theo ảnh; nhãn chữ (≠ `OTHER`) giữ làm sự cố phụ `source=TEXT, uncertain` | `TEXT+IMAGE` | `MULTIPLE_ISSUES` |
+| Ảnh thấy rõ / nghiêng về, chữ chắc nhưng khác (xe gặp cả hai sự cố) | theo chữ, sự cố ảnh vào `secondaryLabels` | `TEXT+IMAGE` | `MULTIPLE_ISSUES` |
+| Nhiều ảnh thấy các sự cố khác nhau (lốp xẹp + va chạm) | sự cố mạnh nhất, các sự cố còn lại vào `secondaryLabels` | `IMAGE` | `MULTIPLE_ISSUES` |
+| Ảnh "xe bình thường" / ảnh không chắc (< 0,5) | theo chữ | `TEXT` | — |
+| Có ảnh "không phải xe" (không dùng làm bằng chứng) | theo chữ, số thứ tự ảnh vào `invalidImages` | `TEXT` | `INVALID_IMAGE` |
+| Chỉ có ảnh, ảnh chỉ nghiêng về một sự cố | theo ảnh, `uncertain` | `IMAGE` | `LOW_CONFIDENCE` |
 | Chỉ có ảnh, không thấy sự cố | `OTHER`, `uncertain` | `NONE` | `LOW_CONFIDENCE` |
 | Câu không nhắc gì tới xe / sự cố, ảnh không có bằng chứng (kể cả khi chữ tự tin) | theo chữ | `TEXT` | `IRRELEVANT_TEXT` |
 | Câu nói về xe nhưng không nêu triệu chứng ("xe bị hư"), ảnh không có bằng chứng | theo chữ, `uncertain` | `TEXT` | `VAGUE_TEXT` |
 | Câu lạc đề / mơ hồ + ảnh thấy rõ sự cố | theo ảnh | `IMAGE` | — |
+
+Ảnh "không phải xe" (`invalid_images`, 2026-12-18): mô hình sự cố chắc `INVALID`, **hoặc** mô hình sự cố nghiêng
+về `INVALID` và mô hình loại xe nghiêng về `NOT_VEHICLE` (2 mô hình độc lập cùng một hướng — ảnh bảng giá thật chỉ được
+chấm 0,60 / 0,66, từng lọt qua), hoặc mô hình loại xe chắc `NOT_VEHICLE` mà mô hình sự cố không phản bác. Backend
+báo "Ảnh N không phải ảnh xe… không khớp với mô tả" khi gửi lẫn ảnh linh tinh với ảnh xe.
 
 Nhận câu lạc đề (`is_relevant`): câu phải chứa từ về xe / sự cố. Từ khóa 1 âm tiết so **theo dấu** khi khách có
 gõ dấu ("lốp" tính, "lớp" không; "hơi" tính, "hỏi" không) — bỏ dấu thì "hỏi quán phở", "bài tập lớp 10" trùng từ
@@ -97,7 +105,7 @@ Kèm theo kết luận: `imageVehicleType` — gộp loại xe các ảnh mô h�
 
 Bảo mật: chỉ chạy nội bộ (không mở cổng ra Internet), khóa `X-ML-Key` so bằng `hmac.compare_digest`, giới hạn
 dung lượng / số ảnh. Đổi phiên bản mô hình bằng `ML_TEXT_MODEL` / `ML_IMAGE_MODEL` / `ML_VEHICLE_MODEL` (mặc định
-`text_v2` / `image_v2` / `vehicle_v2` từ 2026-12-16; các file `*_v1` vẫn giữ để quay lại nếu bản mới kém).
+`text_v2` / `image_v3` / `vehicle_v2`, `image_v3` từ 2026-12-18; các file `*_v1` vẫn giữ để quay lại nếu bản mới kém).
 
 **Thử nhanh ảnh thật** (không cần app / backend) — chạy đúng chuỗi ml-service + luật chặn ảnh của backend:
 
@@ -162,6 +170,24 @@ học tắt). Chạy lại ~25–35 phút:
 Kết quả lưu ở `models/image_v2.onnx` (17 MB, chạy bằng onnxruntime — không cần PyTorch) + `models/image_v2.json`.
 `sras_ml/image.py` chứa `preprocess()` dùng chung cho đánh giá và ml-service (đã kiểm khớp torchvision tuyệt đối).
 Bản PyTorch `data/image_v2_best.pt` không đưa lên git.
+
+**v3 (2026-12-18, mặc định):** ảnh thật khách test — ảnh **bảng giá dịch vụ** chỉ được v2 chấm "không phải xe" 60%
+(lớp `INVALID` chưa có ảnh chữ / giao diện app nào) và v2 chỉ chắc chắn (≥ 0,7) ở 78% ảnh va chạm anujms chưa dùng.
+v3: `ACCIDENT` lấy hết 1.133 ảnh anujms (v2: 500) + ripik 500; `INVALID` thêm 350 ảnh giấy tờ / bảng giá / màn hình
+chat tự vẽ (`scripts/make_synthetic_docs.py --count 400` → `data/raw/synthetic/docs/`, nguồn `synthetic_docs`); tăng
+cường `RandomAppOverlay` (nút tròn, watermark, thanh trạng thái như ảnh lưu từ Facebook / Zalo) cho mọi lớp.
+
+| Đo | v2 | v3 |
+|---|---|---|
+| Cùng tập test v3 (808 ảnh; v2 có thể đã thấy một phần khi train) | 94,3% | **96,5%** |
+| Ảnh giấy tờ tự sinh (test) | 64% | **100%** |
+| 300 ảnh ô tô lành chưa dùng train — báo sự cố ≥ 0,5 / ≥ 0,7 | 28 / 4 | **6 / 0** |
+| 300 ảnh xe máy lành chưa dùng train — báo sự cố / coi là không phải xe | 0 / 0 | 0 / 0 |
+| Ảnh bảng giá thật — "không phải xe" | 0,60 | **0,90** |
+
+Chưa giải được: ảnh xe **đang sửa dở** (VF5 tháo cản, gò hông) v3 chấm "xe lành" 0,52 (v2: va chạm 0,53) — nhìn tổng
+thể xe gần như nguyên. Không chỉnh mô hình theo riêng ảnh này (là ảnh test); luật gộp gắn cờ `UNCLEAR_IMAGE` để
+backend hỏi Gemini xem ảnh. Ảnh thật khách gửi nằm ở `data/real_test/` (không dùng train).
 
 **v2 (2026-12-16)** — lỗi gặp khi chạy thật: ảnh cận **khối máy xe máy** (cũ, bám bẩn) bị v1 đoán *va chạm* 80%.
 Lớp `NO_VISIBLE_DAMAGE` của v1 chưa có ảnh cận bộ phận nào không hư hỏng. v2 thêm 664 ảnh: cắt vùng máy từ ảnh xe

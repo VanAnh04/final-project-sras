@@ -1,8 +1,8 @@
 """Luật gộp kết quả chữ + ảnh — test bằng dự đoán giả, không cần nạp mô hình."""
 
-from service.predictor import (FLAG_INVALID_IMAGE, FLAG_IRRELEVANT_TEXT, FLAG_LOW_CONFIDENCE, FLAG_MULTIPLE_ISSUES,
+from service.predictor import (FLAG_INVALID_IMAGE, FLAG_UNCLEAR_IMAGE, FLAG_IRRELEVANT_TEXT, FLAG_LOW_CONFIDENCE, FLAG_MULTIPLE_ISSUES,
                                FLAG_VAGUE_TEXT,
-                               Prediction, fuse, vehicle_type)
+                               Prediction, fuse, invalid_images, vehicle_type)
 
 
 def pred(label: str, confidence: float, threshold: float) -> Prediction:
@@ -34,9 +34,18 @@ def test_image_agrees_with_text_raises_confidence():
     assert not d.uncertain and d.flags == []
 
 
-def test_image_decides_when_text_unsure():
+def test_image_decides_when_text_unsure_but_text_is_kept():
+    # Trước 2026-12-18 mô tả chưa chắc bị bỏ hẳn ⇒ khách thấy AI "chỉ phân tích ảnh, không đọc mô tả"
     d = fuse(text("ENGINE_FAILURE", 0.35), [image("ACCIDENT", 0.92)])
-    assert (d.label, d.decided_by, d.confidence, d.uncertain) == ("ACCIDENT", "IMAGE", 0.92, False)
+    assert (d.label, d.decided_by, d.confidence, d.uncertain) == ("ACCIDENT", "TEXT+IMAGE", 0.92, False)
+    assert d.secondary_labels == [{"label": "ENGINE_FAILURE", "labelVi": "Hỏng động cơ", "source": "TEXT",
+                                   "uncertain": True}]
+    assert d.flags == [FLAG_MULTIPLE_ISSUES]
+
+
+def test_unsure_other_text_is_not_reported_as_second_issue():
+    d = fuse(text("OTHER", 0.3), [image("FLAT_TIRE", 0.9)])
+    assert (d.label, d.secondary_labels, d.flags) == ("FLAT_TIRE", [], [])
 
 
 def test_confident_text_and_image_disagree_reports_both_issues():
@@ -51,9 +60,30 @@ def test_no_visible_damage_trusts_text():
     assert (d.label, d.decided_by, d.flags) == ("DEAD_BATTERY", "TEXT", [])
 
 
-def test_unsure_image_is_not_evidence():
+def test_weak_image_is_reported_as_unsure_second_issue():
+    # Ảnh chỉ nghiêng về va chạm (0.5-0.7): không tự kết luận, nhưng vẫn báo là sự cố phụ chưa chắc
     d = fuse(text("DEAD_BATTERY", 0.85), [image("ACCIDENT", 0.6)])
-    assert (d.label, d.decided_by, d.flags) == ("DEAD_BATTERY", "TEXT", [])
+    assert (d.label, d.decided_by, d.uncertain) == ("DEAD_BATTERY", "TEXT+IMAGE", False)
+    assert d.secondary_labels == [{"label": "ACCIDENT", "labelVi": "Tai nạn / va chạm", "source": "IMAGE",
+                                   "uncertain": True}]
+
+
+def test_very_weak_image_is_not_evidence():
+    d = fuse(text("DEAD_BATTERY", 0.85), [image("ACCIDENT", 0.45)])
+    assert (d.label, d.decided_by, d.flags) == ("DEAD_BATTERY", "TEXT", [FLAG_UNCLEAR_IMAGE])
+
+
+def test_weak_image_agreeing_with_text_raises_confidence():
+    # Ảnh xe móp đuôi được chấm va chạm 0.53 + "xe ca chạm, móp xe, vỡ đèn" 0.54 (ảnh thật 2026-12-17): trước đây ảnh
+    # bị coi là "không thấy gì" ⇒ 54% kèm dòng "AI chưa thấy vết va chạm"
+    d = fuse(text("ACCIDENT", 0.54), [image("ACCIDENT", 0.53)])
+    assert (d.label, d.decided_by, d.uncertain, d.flags) == ("ACCIDENT", "TEXT+IMAGE", False, [])
+    assert d.confidence == round(1 - 0.46 * 0.47, 4)
+
+
+def test_weak_image_and_unsure_text_stay_unsure():
+    d = fuse(text("ACCIDENT", 0.3), [image("ACCIDENT", 0.55)])
+    assert (d.label, d.uncertain) == ("ACCIDENT", True) and FLAG_LOW_CONFIDENCE in d.flags
 
 
 def test_invalid_image_is_flagged_but_text_still_used():
@@ -61,9 +91,38 @@ def test_invalid_image_is_flagged_but_text_still_used():
     assert d.label == "FLAT_TIRE" and d.flags == [FLAG_INVALID_IMAGE]
 
 
-def test_strongest_image_evidence_wins():
+def test_two_photos_with_different_issues_report_both():
+    # Ảnh 1 lốp xẹp + ảnh 2 xe móp (2026-12-17): trước đây chỉ lấy ảnh mạnh nhất ⇒ mất sự cố va chạm
     d = fuse(None, [image("ACCIDENT", 0.75), image("FLAT_TIRE", 0.93)])
-    assert (d.label, d.decided_by, d.confidence) == ("FLAT_TIRE", "IMAGE", 0.93)
+    assert (d.label, d.decided_by, d.confidence, d.uncertain) == ("FLAT_TIRE", "IMAGE", 0.93, False)
+    assert [(e["label"], e["uncertain"]) for e in d.secondary_labels] == [("ACCIDENT", False)]
+    assert d.secondary_label == "ACCIDENT" and d.flags == [FLAG_MULTIPLE_ISSUES]
+
+
+def test_text_plus_two_photos_reports_three_issues():
+    d = fuse(text("DEAD_BATTERY", 0.9), [image("FLAT_TIRE", 0.93), image("ACCIDENT", 0.58)])
+    assert d.label == "DEAD_BATTERY"
+    assert [(e["label"], e["uncertain"]) for e in d.secondary_labels] == [("FLAT_TIRE", False), ("ACCIDENT", True)]
+
+
+def test_weak_photo_only_is_unsure():
+    d = fuse(None, [image("ACCIDENT", 0.55)])
+    assert (d.label, d.decided_by, d.uncertain) == ("ACCIDENT", "IMAGE", True)
+
+
+def test_invalid_photo_is_not_evidence():
+    d = fuse(text("DEAD_BATTERY", 0.9), [image("ACCIDENT", 0.8)], invalid=[True])
+    assert (d.label, d.decided_by, d.flags) == ("DEAD_BATTERY", "TEXT", [FLAG_INVALID_IMAGE])
+
+
+def test_invalid_images_needs_both_models_when_unsure():
+    # Ảnh bảng giá: INVALID 0.60 + NOT_VEHICLE 0.66 — mỗi mô hình dưới ngưỡng nhưng cùng một hướng
+    assert invalid_images([image("INVALID", 0.6)], [vehicle("NOT_VEHICLE", 0.66)]) == [True]
+    assert invalid_images([image("INVALID", 0.6)], [vehicle("MOTORBIKE", 0.8)]) == [False]
+    assert invalid_images([image("NO_VISIBLE_DAMAGE", 0.6)], [vehicle("NOT_VEHICLE", 0.66)]) == [False]
+    assert invalid_images([image("INVALID", 0.9)], []) == [True]
+    assert invalid_images([image("NO_VISIBLE_DAMAGE", 0.65), image("INVALID", 0.6)],
+                          [vehicle("MOTORBIKE", 0.84), vehicle("NOT_VEHICLE", 0.66)]) == [False, True]
 
 
 def test_images_only_without_evidence_is_unsure_other():
@@ -169,3 +228,17 @@ def test_screen_photo_is_not_vehicle_even_when_damage_model_unsure():
 
 def test_vehicle_kind_does_not_need_damage_model():
     assert vehicle_type([vehicle("CAR", 0.95)], 1, [image("NO_VISIBLE_DAMAGE", 0.9)]) == "CAR"
+
+
+def test_unreadable_photo_is_flagged_unclear():
+    # Xe đang sửa dở bị chấm "xe lành" 0,52: chưa biết ảnh có sự cố hay không ⇒ cờ để backend hỏi Gemini
+    d = fuse(text("ACCIDENT", 0.54), [image("NO_VISIBLE_DAMAGE", 0.52)])
+    assert d.label == "ACCIDENT" and FLAG_UNCLEAR_IMAGE in d.flags
+    d = fuse(None, [image("FLAT_TIRE", 0.95), image("NO_VISIBLE_DAMAGE", 0.52)])
+    assert d.label == "FLAT_TIRE" and FLAG_UNCLEAR_IMAGE in d.flags
+
+
+def test_clear_or_weak_evidence_photo_is_not_unclear():
+    assert FLAG_UNCLEAR_IMAGE not in fuse(text("DEAD_BATTERY", 0.9), [image("NO_VISIBLE_DAMAGE", 0.9)]).flags
+    assert FLAG_UNCLEAR_IMAGE not in fuse(text("DEAD_BATTERY", 0.9), [image("ACCIDENT", 0.6)]).flags
+    assert FLAG_UNCLEAR_IMAGE not in fuse(text("DEAD_BATTERY", 0.9), [image("INVALID", 0.6)], invalid=[True]).flags

@@ -24,6 +24,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -712,5 +713,134 @@ class MlDiagnosisFlowTest {
 
         String all = (res.getEmergencyAdvice() + " " + String.join(" ", res.getTroubleshootingSteps())).toLowerCase();
         assertFalse(all.contains("chân chống"), all);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Lỗi khách test thật 2026-12-17 (đợt 2): ảnh lẫn ảnh không phải xe, 2 ảnh 2 sự cố, mô tả chưa chắc bị bỏ
+    // ---------------------------------------------------------------------------------------------------------
+
+    /** Khách gửi 2 ảnh (đã upload) kèm mô tả. */
+    private AiDiagnosisRequest withTwoPhotos(String vehicleType, String vehicleModel, String symptom) {
+        when(fileStorageService.getFileData("a.jpg")).thenReturn(new byte[]{1, 2, 3});
+        when(fileStorageService.getFileData("b.jpg")).thenReturn(new byte[]{4, 5, 6});
+        AiDiagnosisRequest req = request(vehicleType, vehicleModel, symptom);
+        req.setPhotoUrls(List.of("/uploads/a.jpg", "/uploads/b.jpg"));
+        return req;
+    }
+
+    private static MlServiceClient.MlDiagnosis mlMulti(String label, double confidence, String decidedBy, String imageType,
+                                                       List<MlServiceClient.Secondary> secondaries, List<Integer> invalid,
+                                                       String... flags) {
+        return new MlServiceClient.MlDiagnosis(label, label, confidence, false, decidedBy, List.of(flags), imageType,
+                "NOT_MENTIONED", secondaries, invalid);
+    }
+
+    @Test
+    void strayNonVehiclePhotoIsReportedAsMismatchWithoutGemini() throws Exception {
+        // Ảnh xe máy + ảnh bảng giá dịch vụ + "hết bình" — trước đây vẫn ra "hết bình 61%", không nhắc gì ảnh 2
+        mlReturns(mlMulti("DEAD_BATTERY", 0.64, "TEXT", "MOTORBIKE", List.of(), List.of(1),
+                MlServiceClient.FLAG_INVALID_IMAGE));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withTwoPhotos("MOTORBIKE", "Honda Vision", "Hết bình"));
+
+        assertTrue(res.getInvalidImage());
+        assertTrue(res.getHasIrrelevantPhotoInBatch());
+        assertEquals("Ảnh và mô tả không khớp — có ảnh không phải ảnh xe", res.getDiagnosedIssue());
+        assertTrue(res.getEmergencyAdvice().startsWith("Ảnh 2 không phải ảnh xe"), res.getEmergencyAdvice());
+        assertTrue(res.getEmergencyAdvice().contains("\"Hết bình\""), res.getEmergencyAdvice());
+        verify(geminiApiKeyProvider, never()).executeWithFailover(any());
+    }
+
+    @Test
+    void allPhotosNotVehicleStillUsesNotVehicleCheck() {
+        mlReturns(mlMulti("DEAD_BATTERY", 0.64, "TEXT", "UNCLEAR", List.of(), List.of(0, 1),
+                MlServiceClient.FLAG_INVALID_IMAGE));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withTwoPhotos("MOTORBIKE", "Honda Vision", "Hết bình"));
+
+        assertTrue(res.getInvalidImage());
+        assertEquals("NOT_VEHICLE", res.getImageVehicleType());
+    }
+
+    @Test
+    void twoPhotosWithTwoIssuesReportBoth() {
+        // Ảnh 1 lốp xẹp + ảnh 2 xe móp, không mô tả — trước đây chỉ ra "thủng lốp"
+        mlReturns(mlMulti("FLAT_TIRE", 0.93, "IMAGE", "CAR",
+                List.of(new MlServiceClient.Secondary("ACCIDENT", MlServiceClient.SOURCE_IMAGE, false)), List.of(),
+                MlServiceClient.FLAG_MULTIPLE_ISSUES));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withTwoPhotos("CAR", "Toyota Vios", ""));
+
+        assertEquals("FLAT_TIRE", res.getSuggestedIssueType());
+        assertTrue(res.getDiagnosedIssue().contains("Tai nạn giao thông (thấy trong ảnh)"), res.getDiagnosedIssue());
+        assertTrue(res.getTroubleshootingSteps().get(0).startsWith("Xe có thể gặp 2 sự cố:"));
+        assertTrue(res.getTroubleshootingSteps().get(0).contains("(thấy trong ảnh); "), res.getTroubleshootingSteps().get(0));
+        assertEquals("NGUY_HIEM", res.getSeverity()); // va chạm nặng hơn thủng lốp
+        assertFalse(res.getInvalidImage());
+    }
+
+    @Test
+    void unsureTextIsKeptAsSecondIssueWhenPhotoDecides() {
+        // Ảnh thấy rõ lốp xẹp, mô tả nghiêng về hỏng động cơ nhưng chưa chắc — trước đây mô tả bị bỏ hẳn
+        mlReturns(mlMulti("FLAT_TIRE", 0.9, "TEXT+IMAGE", "CAR",
+                List.of(new MlServiceClient.Secondary("ENGINE_FAILURE", MlServiceClient.SOURCE_TEXT, true)), List.of(),
+                MlServiceClient.FLAG_MULTIPLE_ISSUES));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("CAR", "Toyota Vios", "máy kêu lạ, khựng khựng"));
+
+        assertEquals("FLAT_TIRE", res.getSuggestedIssueType());
+        assertTrue(res.getDiagnosedIssue().contains("(theo mô tả, cần kiểm tra)"), res.getDiagnosedIssue());
+        assertTrue(res.getTroubleshootingSteps().get(0).contains("(thấy trong ảnh)"), res.getTroubleshootingSteps().get(0));
+        assertTrue(res.getTroubleshootingSteps().stream().noneMatch(s -> s.startsWith("Ảnh: AI chưa thấy")));
+    }
+
+    @Test
+    void weakPhotoSecondIssueIsMarkedForChecking() {
+        mlReturns(mlMulti("OUT_OF_FUEL", 0.99, "TEXT+IMAGE", "CAR",
+                List.of(new MlServiceClient.Secondary("ACCIDENT", MlServiceClient.SOURCE_IMAGE, true)), List.of(),
+                MlServiceClient.FLAG_MULTIPLE_ISSUES));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null, withPhoto("CAR", "Toyota Vios", "xe hết xăng giữa đường"));
+
+        assertEquals("OUT_OF_FUEL", res.getSuggestedIssueType());
+        assertTrue(res.getDiagnosedIssue().contains("(ảnh có dấu hiệu, cần kiểm tra)"), res.getDiagnosedIssue());
+        assertNotEquals("NGUY_HIEM", res.getSeverity()); // sự cố phụ chưa chắc không đẩy mức nguy hiểm
+    }
+
+    @Test
+    void crashDescriptionIsNotMatchedToAirbagWarningLight() {
+        // "móp xe, vỡ đèn" từng khớp ca "đèn cảnh báo túi khí" — ca va chạm duy nhất của ô tô xăng trong kho tri thức
+        mlReturns(mlv("ACCIDENT", 0.78, false, "TEXT+IMAGE", "CAR", "NOT_MENTIONED"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null,
+                withPhoto("CAR", "Toyota Vios", "Xe ca chạm,móp xe ,vỡ đèn đi ko được"));
+
+        assertEquals("ACCIDENT", res.getSuggestedIssueType());
+        assertFalse(res.getDiagnosedIssue().toLowerCase().contains("túi khí"), res.getDiagnosedIssue());
+    }
+
+    @Test
+    void parseReadsSecondaryLabelsAndInvalidImages() throws Exception {
+        MlServiceClient.MlDiagnosis legacy = new MlServiceClient.MlDiagnosis("DEAD_BATTERY", "x", 0.8, false, "TEXT+IMAGE",
+                List.of(), "CAR", "NOT_MENTIONED", "FLAT_TIRE");
+        assertEquals("FLAT_TIRE", legacy.secondaryLabel());
+        assertEquals(List.of(), legacy.invalidImages());
+    }
+
+    @Test
+    void unclearPhotoAsksGeminiToLookAtIt() throws Exception {
+        // Xe đang sửa dở, ML chấm "xe lành" 0,52 ⇒ kết luận theo chữ nhưng cờ UNCLEAR_IMAGE ⇒ hỏi Gemini xem ảnh
+        mlReturns(mlv("ACCIDENT", 0.54, false, "TEXT", "CAR", "NOT_MENTIONED", MlServiceClient.FLAG_UNCLEAR_IMAGE));
+        when(mlServiceClient.isEscalateToGemini()).thenReturn(true);
+        when(geminiApiKeyProvider.hasKeys()).thenReturn(true);
+        when(geminiApiKeyProvider.executeWithFailover(any())).thenThrow(new RuntimeException("Gemini lỗi"));
+
+        AiDiagnosisResponse res = service.diagnoseBreakdown(null,
+                withPhoto("CAR", "Toyota Vios", "Xe ca chạm,móp xe ,vỡ đèn đi ko được"));
+
+        verify(geminiApiKeyProvider).executeWithFailover(any());
+        // Gemini lỗi ⇒ vẫn trả kết quả ML, câu nhắc nói rõ ảnh chưa đọc được (không phải "không thấy va chạm")
+        assertEquals("ACCIDENT", res.getSuggestedIssueType());
+        assertTrue(res.getTroubleshootingSteps().get(0).startsWith("Ảnh: AI chưa đọc rõ ảnh"));
     }
 }

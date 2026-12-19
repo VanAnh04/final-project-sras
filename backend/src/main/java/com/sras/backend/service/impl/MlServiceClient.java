@@ -32,15 +32,28 @@ public class MlServiceClient {
      * Kết luận cuối của ml-service sau khi gộp chữ + ảnh, kèm loại xe nhìn thấy trong ảnh
      * ({@code CAR | MOTORBIKE | NOT_VEHICLE | UNCLEAR | NO_PHOTO}) và loại xe mô tả nhắc tới
      * ({@code CAR | MOTORBIKE | NOT_MENTIONED}) — cùng ý nghĩa với 2 trường Gemini trả về.
-     * {@code secondaryLabel}: sự cố thứ hai ảnh thấy được, khác sự cố mô tả (cờ {@link #FLAG_MULTIPLE_ISSUES}), hoặc null.
+     * {@code secondaryLabels}: các sự cố phụ khác nhãn chính (cờ {@link #FLAG_MULTIPLE_ISSUES}) — thấy trong ảnh
+     * (kể cả 2 ảnh 2 sự cố) hoặc theo mô tả khi ảnh quyết định nhãn chính. {@code invalidImages}: số thứ tự (từ 0, theo
+     * danh sách ảnh gửi sang) các ảnh không phải ảnh xe.
      */
     public record MlDiagnosis(String label, String labelVi, double confidence, boolean uncertain,
                               String decidedBy, List<String> flags,
-                              String imageVehicleType, String symptomVehicleType, String secondaryLabel) {
+                              String imageVehicleType, String symptomVehicleType,
+                              List<Secondary> secondaryLabels, List<Integer> invalidImages) {
+
+        /** ml-service bản 2026-12-17: chỉ có 1 sự cố phụ (luôn thấy trong ảnh, chắc chắn). */
+        public MlDiagnosis(String label, String labelVi, double confidence, boolean uncertain,
+                           String decidedBy, List<String> flags, String imageVehicleType, String symptomVehicleType,
+                           String secondaryLabel) {
+            this(label, labelVi, confidence, uncertain, decidedBy, flags, imageVehicleType, symptomVehicleType,
+                    secondaryLabel != null ? List.of(new Secondary(secondaryLabel, SOURCE_IMAGE, false)) : List.of(),
+                    List.of());
+        }
 
         public MlDiagnosis(String label, String labelVi, double confidence, boolean uncertain,
                            String decidedBy, List<String> flags, String imageVehicleType, String symptomVehicleType) {
-            this(label, labelVi, confidence, uncertain, decidedBy, flags, imageVehicleType, symptomVehicleType, null);
+            this(label, labelVi, confidence, uncertain, decidedBy, flags, imageVehicleType, symptomVehicleType,
+                    (String) null);
         }
 
         /** ml-service bản cũ (chưa có kiểm tra loại xe): coi như không có ảnh để so và mô tả không nêu loại xe. */
@@ -52,7 +65,22 @@ public class MlServiceClient {
         public boolean hasFlag(String flag) {
             return flags.contains(flag);
         }
+
+        /** Sự cố phụ đầu tiên (hoặc null) — giữ cho chỗ gọi cũ. */
+        public String secondaryLabel() {
+            return secondaryLabels.isEmpty() ? null : secondaryLabels.get(0).label();
+        }
     }
+
+    /**
+     * Sự cố phụ: {@code source} = {@link #SOURCE_IMAGE} (thấy trong ảnh) | {@link #SOURCE_TEXT} (theo mô tả);
+     * {@code uncertain} = nguồn đó chưa đủ chắc (ảnh chỉ nghiêng về sự cố / mô tả dưới ngưỡng) ⇒ ghi "cần kiểm tra".
+     */
+    public record Secondary(String label, String source, boolean uncertain) {
+    }
+
+    public static final String SOURCE_IMAGE = "IMAGE";
+    public static final String SOURCE_TEXT = "TEXT";
 
     public static final String VEHICLE_UNCLEAR = "UNCLEAR";
     public static final String NOT_MENTIONED = "NOT_MENTIONED";
@@ -61,12 +89,14 @@ public class MlServiceClient {
     }
 
     public static final String FLAG_LOW_CONFIDENCE = "LOW_CONFIDENCE";
-    /** Ảnh thấy một sự cố khác sự cố mô tả (vd. lốp xẹp + đề không nổ) ⇒ xe gặp cả hai, xem {@code secondaryLabel}. */
+    /** Xe có nhiều sự cố (ảnh ≠ mô tả, hoặc 2 ảnh 2 sự cố) ⇒ xem {@code secondaryLabels}. */
     public static final String FLAG_MULTIPLE_ISSUES = "MULTIPLE_ISSUES";
     public static final String FLAG_INVALID_IMAGE = "INVALID_IMAGE";
     public static final String FLAG_IRRELEVANT_TEXT = "IRRELEVANT_TEXT";
     /** Mô tả nói về xe nhưng không nêu triệu chứng nào ("xe bị hư", "xe đẹp"). */
     public static final String FLAG_VAGUE_TEXT = "VAGUE_TEXT";
+    /** Có ảnh xe mô hình không đọc rõ (dưới ngưỡng, không nghiêng về sự cố nào) ⇒ nhờ Gemini xem ảnh. */
+    public static final String FLAG_UNCLEAR_IMAGE = "UNCLEAR_IMAGE";
 
     private final MlServiceProperties props;
     private final ObjectMapper objectMapper;
@@ -153,6 +183,19 @@ public class MlServiceClient {
         }
         List<String> flags = new ArrayList<>();
         root.path("flags").forEach(f -> flags.add(f.asText()));
+        List<Secondary> secondaries = new ArrayList<>();
+        root.path("secondaryLabels").forEach(n -> {
+            if (StringUtils.hasText(n.path("label").asText(null))) {
+                secondaries.add(new Secondary(n.path("label").asText(), n.path("source").asText(SOURCE_IMAGE),
+                        n.path("uncertain").asBoolean(false)));
+            }
+        });
+        if (secondaries.isEmpty() && StringUtils.hasText(root.path("secondaryLabel").asText(null))) {
+            // ml-service bản cũ chỉ trả secondaryLabel
+            secondaries.add(new Secondary(root.path("secondaryLabel").asText(), SOURCE_IMAGE, false));
+        }
+        List<Integer> invalidImages = new ArrayList<>();
+        root.path("invalidImages").forEach(n -> invalidImages.add(n.asInt()));
         return new MlDiagnosis(
                 label,
                 root.path("labelVi").asText(label),
@@ -162,7 +205,8 @@ public class MlServiceClient {
                 List.copyOf(flags),
                 root.path("imageVehicleType").asText(VEHICLE_UNCLEAR),
                 root.path("symptomVehicleType").asText(NOT_MENTIONED),
-                StringUtils.hasText(root.path("secondaryLabel").asText(null)) ? root.path("secondaryLabel").asText() : null);
+                List.copyOf(secondaries),
+                List.copyOf(invalidImages));
     }
 
     private static MediaType guessImageType(String fileName) {

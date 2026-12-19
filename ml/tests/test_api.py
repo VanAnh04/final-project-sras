@@ -142,4 +142,4 @@ def test_diagnosis_too_many_images(client):
 
 def test_model_info(client):
     body = client.get("/model-info", **auth()).json()
-    assert body["text"]["name"] == "text_v2" and body["image"]["name"] == "image_v2"
+    assert body["text"]["name"] == "text_v2" and body["image"]["name"] == "image_v3"
