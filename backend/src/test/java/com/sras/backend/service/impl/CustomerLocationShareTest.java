@@ -20,9 +20,12 @@ import com.sras.backend.repository.GarageStaffRepository;
 import com.sras.backend.repository.RescueRequestRepository;
 import com.sras.backend.repository.RescueStatusHistoryRepository;
 import com.sras.backend.repository.UserRepository;
+import com.sras.backend.service.DispatchScoringService;
+import com.sras.backend.service.InventoryService;
 import com.sras.backend.service.NotificationService;
 import com.sras.backend.service.RescuePricingConfigService;
 import com.sras.backend.service.RescueRequestService;
+import com.sras.backend.service.RoutingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -70,6 +73,9 @@ class CustomerLocationShareTest {
 
     @MockBean NotificationService notificationService;
     @MockBean RescuePricingConfigService pricingConfigService;
+    @MockBean RoutingService routingService;
+    @MockBean DispatchScoringService dispatchScoringService;
+    @MockBean InventoryService inventoryService;
 
     private User customer;
     private User owner;

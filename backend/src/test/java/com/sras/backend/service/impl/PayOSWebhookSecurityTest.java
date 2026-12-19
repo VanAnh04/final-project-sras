@@ -91,6 +91,7 @@ class PayOSWebhookSecurityTest {
         garage = new Garage();
         garage.setId(5L);
         garage.setName("Gara");
+        garage.setCreditBalance(500_000L); // ký quỹ đủ ⇒ hoa hồng không bị cấn trừ vào ví tiền mặt
         request = new RescueRequest();
         request.setId(77L);
         request.setCode("R77");

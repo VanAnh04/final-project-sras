@@ -50,9 +50,23 @@ export interface GarageWalletData {
   transactions: GarageTxn[];
 }
 
+export interface GarageRevenueChart {
+  year: number;
+  month?: number | null; // null ⇒ biểu đồ cả năm (12 tháng)
+  total: number;
+  points: DailyChartPoint[];
+}
+
 export const garageWalletApi = {
   getOverview: async (): Promise<GarageWalletData> => {
     const res: any = await axiosClient.get('/garages/me/wallet/overview');
+    return res?.data?.data || res?.data || res;
+  },
+
+  getRevenueChart: async (year: number, month?: number): Promise<GarageRevenueChart> => {
+    const res: any = await axiosClient.get('/garages/me/wallet/revenue-chart', {
+      params: month != null ? { year, month } : { year },
+    });
     return res?.data?.data || res?.data || res;
   },
 
